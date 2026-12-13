@@ -106,6 +106,7 @@ just perf     # performance tests only
 just package  # installers and archives in dist/
 just release  # formatting, clippy, tests and package
 just build    # release binary
+just run      # start the app; rebuilds in seconds, without LTO
 ```
 
 The workspace keeps the domain and UI-independent state free of GUI, GPU,

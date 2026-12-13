@@ -33,9 +33,9 @@ build:
 build-target target:
     cargo build --release --locked --target {{ target }} -p scan-to-img
 
-# Run the application.
+# Run the application. Skips release LTO for fast rebuilds.
 run:
-    cargo run --release -p scan-to-img
+    cargo run --profile fast -p scan-to-img
 
 # Full release pipeline: deterministic checks and host installers.
 release: fmt-check lint test package
