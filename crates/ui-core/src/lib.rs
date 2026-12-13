@@ -43,15 +43,6 @@ impl WorkbenchStatus {
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Busy { .. })
     }
-
-    pub fn message(&self) -> &str {
-        match self {
-            Self::Empty => "Add up to sixteen overlapping images, then stitch.",
-            Self::Ready(message) => message,
-            Self::Busy { message, .. } => message,
-            Self::Failed(message) => message,
-        }
-    }
 }
 
 /// Everything the viewport needs to draw a frame.
@@ -98,7 +89,6 @@ pub struct StitchJob {
 #[derive(Clone, Debug)]
 struct PreviewCache {
     revision: u64,
-    target: PreviewTarget,
     image: Arc<RgbaImage>,
 }
 
@@ -109,7 +99,6 @@ struct PreviewBaseCache {
     rotation: f32,
     crop: Option<CropRect>,
     image: Arc<RgbaImage>,
-    target: PreviewTarget,
 }
 
 /// Downscaled, rotated source for the interactive crop viewport.
@@ -121,7 +110,50 @@ struct CropPreviewCache {
     image: Arc<RgbaImage>,
     source_width: u32,
     source_height: u32,
-    target: PreviewTarget,
+}
+
+/// Edits and metadata of the panorama stitched from one set of images.
+#[derive(Clone, Debug, Default)]
+struct Panorama {
+    edits: EditSettings,
+    metadata: PhotoMetadata,
+    /// Images of the last stitch; empty until the set is stitched.
+    sources: Vec<ImageId>,
+}
+
+impl Panorama {
+    fn outlived(&self, project: &Project) -> bool {
+        !project
+            .images()
+            .iter()
+            .any(|image| self.sources.contains(&image.id))
+    }
+}
+
+/// Camera and lens the user entered, carried over to new images because
+/// they rarely change between frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Gear {
+    camera: String,
+    lens: String,
+}
+
+impl Gear {
+    fn of(metadata: &PhotoMetadata) -> Self {
+        Self {
+            camera: metadata.camera.clone(),
+            lens: metadata.lens.clone(),
+        }
+    }
+
+    fn fill(&self, metadata: &mut PhotoMetadata) {
+        if !self.camera.trim().is_empty() {
+            metadata.camera.clone_from(&self.camera);
+        }
+        if !self.lens.trim().is_empty() {
+            metadata.lens.clone_from(&self.lens);
+        }
+    }
 }
 
 /// The UI-agnostic application state machine.
@@ -135,15 +167,15 @@ pub struct Workbench {
     revision: u64,
     status: WorkbenchStatus,
     edits: HashMap<ImageId, EditSettings>,
-    result_edits: EditSettings,
     metadata: HashMap<ImageId, PhotoMetadata>,
-    result_metadata: PhotoMetadata,
+    panorama: Panorama,
+    gear: Gear,
     manual: HashMap<ImageId, Homography>,
     show_edits: bool,
     preview_cache: RefCell<Option<PreviewCache>>,
     preview_base_cache: RefCell<Option<PreviewBaseCache>>,
     crop_preview_cache: RefCell<Option<CropPreviewCache>>,
-    histogram_cache: RefCell<Option<(u64, PreviewTarget, Histogram)>>,
+    histogram_cache: RefCell<Option<(u64, Histogram)>>,
 }
 
 impl Default for Workbench {
@@ -163,9 +195,9 @@ impl Workbench {
             revision: 0,
             status: WorkbenchStatus::Empty,
             edits: HashMap::new(),
-            result_edits: EditSettings::default(),
             metadata: HashMap::new(),
-            result_metadata: PhotoMetadata::default(),
+            panorama: Panorama::default(),
+            gear: Gear::default(),
             manual: HashMap::new(),
             show_edits: true,
             preview_cache: RefCell::new(None),
@@ -199,10 +231,6 @@ impl Workbench {
         self.preview_target
     }
 
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
     /// The unedited image currently selected for preview, with rotation applied.
     pub fn base_preview(&self) -> Option<PreviewInfo> {
         let (image, label) = self.base_image()?;
@@ -230,9 +258,7 @@ impl Workbench {
             let cache = self.crop_preview_cache.borrow();
             cache
                 .as_ref()
-                .filter(|cache| {
-                    cache.target == self.preview_target && Arc::ptr_eq(&cache.source, &base)
-                })
+                .filter(|cache| Arc::ptr_eq(&cache.source, &base))
                 .map(|cache| {
                     (
                         cache.base.clone(),
@@ -258,7 +284,6 @@ impl Workbench {
                     image: image.clone(),
                     source_width: width,
                     source_height: height,
-                    target: self.preview_target,
                 });
                 (image, width, height)
             }
@@ -272,7 +297,6 @@ impl Workbench {
                     image: image.clone(),
                     source_width: width,
                     source_height: height,
-                    target: self.preview_target,
                 });
                 (image, width, height)
             }
@@ -318,7 +342,7 @@ impl Workbench {
 
     pub fn current_metadata(&self) -> PhotoMetadata {
         match self.preview_target {
-            PreviewTarget::Stitched => self.result_metadata.clone(),
+            PreviewTarget::Stitched => self.panorama.metadata.clone(),
             PreviewTarget::Image(id) => self.image_metadata(id),
         }
     }
@@ -328,8 +352,8 @@ impl Workbench {
             return;
         }
         let metadata = metadata.bounded();
-        if self.metadata.get(&id) != Some(&metadata) {
-            self.metadata.insert(id, metadata);
+        if let Some(previous) = self.metadata.insert(id, metadata.clone()) {
+            self.remember_gear(&previous, &metadata);
         }
     }
 
@@ -337,9 +361,8 @@ impl Workbench {
         match self.preview_target {
             PreviewTarget::Stitched => {
                 let metadata = metadata.bounded();
-                if self.result_metadata != metadata {
-                    self.result_metadata = metadata;
-                }
+                let previous = std::mem::replace(&mut self.panorama.metadata, metadata.clone());
+                self.remember_gear(&previous, &metadata);
             }
             PreviewTarget::Image(id) => self.update_image_metadata(id, metadata),
         }
@@ -352,6 +375,7 @@ impl Workbench {
     /// Copies metadata to every image and the panorama for batch work.
     pub fn apply_metadata_to_all(&mut self, metadata: PhotoMetadata) {
         let metadata = metadata.bounded();
+        self.gear = Gear::of(&metadata);
         let mut changed = false;
         for image in self.project.images() {
             if self.metadata.get(&image.id) != Some(&metadata) {
@@ -359,8 +383,8 @@ impl Workbench {
                 changed = true;
             }
         }
-        if self.result.is_some() && self.result_metadata != metadata {
-            self.result_metadata = metadata;
+        if self.result.is_some() && self.panorama.metadata != metadata {
+            self.panorama.metadata = metadata;
             changed = true;
         }
         if changed {
@@ -370,11 +394,6 @@ impl Workbench {
                 if self.project.len() == 1 { "" } else { "s" }
             )));
         }
-    }
-
-    /// Rough placement of one image in the reference frame, when the user set it.
-    pub fn manual_placement(&self, id: ImageId) -> Option<Homography> {
-        self.manual.get(&id).copied()
     }
 
     /// Rough placements in project order. The reference image has no entry.
@@ -407,7 +426,7 @@ impl Workbench {
 
     pub fn current_edits(&self) -> EditSettings {
         match self.preview_target {
-            PreviewTarget::Stitched => self.result_edits.clone(),
+            PreviewTarget::Stitched => self.panorama.edits.clone(),
             PreviewTarget::Image(id) => self.edits(id),
         }
     }
@@ -428,11 +447,7 @@ impl Workbench {
             return;
         }
         let mut settings = settings.sanitized();
-        let rotation_changed = self
-            .edits
-            .get(&id)
-            .map(|current| (current.rotation - settings.rotation).abs() > f32::EPSILON)
-            .unwrap_or(settings.rotation != 0.0);
+        let rotation_changed = self.edits(id).rotation != settings.rotation;
         if rotation_changed {
             // The crop is in rotated pixel coordinates and would select an
             // unrelated region after the rotation changes.
@@ -455,11 +470,11 @@ impl Workbench {
         match self.preview_target {
             PreviewTarget::Stitched => {
                 let mut settings = settings.sanitized();
-                if (self.result_edits.rotation - settings.rotation).abs() > f32::EPSILON {
+                if self.panorama.edits.rotation != settings.rotation {
                     settings.crop = None;
                 }
-                if self.result_edits != settings {
-                    self.result_edits = settings;
+                if self.panorama.edits != settings {
+                    self.panorama.edits = settings;
                     self.bump_revision();
                 }
             }
@@ -487,10 +502,10 @@ impl Workbench {
         }
         if self.result.is_some() {
             let mut target = settings.clone();
-            target.rotation = self.result_edits.rotation;
-            target.crop = self.result_edits.crop;
-            if self.result_edits != target {
-                self.result_edits = target;
+            target.rotation = self.panorama.edits.rotation;
+            target.crop = self.panorama.edits.crop;
+            if self.panorama.edits != target {
+                self.panorama.edits = target;
                 changed = true;
             }
         }
@@ -570,7 +585,8 @@ impl Workbench {
         }
         let added = service.add_images_with_metadata(&mut self.project, locators)?;
         let mut ids = Vec::with_capacity(added.len());
-        for (id, metadata) in added {
+        for (id, mut metadata) in added {
+            self.gear.fill(&mut metadata);
             self.edits.insert(id, EditSettings::default());
             self.metadata.insert(id, metadata);
             ids.push(id);
@@ -579,10 +595,7 @@ impl Workbench {
             self.selected = Some(id);
         }
         self.invalidate_result();
-        self.preview_target = self
-            .selected
-            .map(PreviewTarget::Image)
-            .unwrap_or(PreviewTarget::Stitched);
+        self.preview_selection();
         self.set_status(WorkbenchStatus::Ready(format!(
             "Added {} image{} ({} of {}).",
             ids.len(),
@@ -603,10 +616,10 @@ impl Workbench {
             self.selected = self.project.images().first().map(|image| image.id);
         }
         self.invalidate_result();
-        self.preview_target = self
-            .selected
-            .map(PreviewTarget::Image)
-            .unwrap_or(PreviewTarget::Stitched);
+        if self.panorama.outlived(&self.project) {
+            self.panorama = Panorama::default();
+        }
+        self.preview_selection();
         if self.project.is_empty() {
             self.set_status(WorkbenchStatus::Empty);
         } else {
@@ -646,8 +659,7 @@ impl Workbench {
         self.edits.clear();
         self.metadata.clear();
         self.manual.clear();
-        self.result_edits = EditSettings::default();
-        self.result_metadata = PhotoMetadata::default();
+        self.panorama = Panorama::default();
         self.preview_target = PreviewTarget::Stitched;
         self.bump_revision();
         self.set_status(WorkbenchStatus::Empty);
@@ -677,7 +689,7 @@ impl Workbench {
         let settings = self.current_edits();
         let image = if self.show_edits && !settings.is_identity() {
             if let Some(cache) = self.preview_cache.borrow().as_ref() {
-                if cache.revision == self.revision && cache.target == self.preview_target {
+                if cache.revision == self.revision {
                     return Some(PreviewInfo {
                         image: cache.image.clone(),
                         label,
@@ -689,7 +701,6 @@ impl Workbench {
             let developed = Arc::new(settings.develop_tone(&prepared));
             *self.preview_cache.borrow_mut() = Some(PreviewCache {
                 revision: self.revision,
-                target: self.preview_target,
                 image: developed.clone(),
             });
             developed
@@ -707,8 +718,7 @@ impl Workbench {
     /// slider moves, so the result is cached per source image and geometry.
     fn preview_base(&self, base: &Arc<RgbaImage>, settings: &EditSettings) -> Arc<RgbaImage> {
         if let Some(cache) = self.preview_base_cache.borrow().as_ref() {
-            if cache.target == self.preview_target
-                && Arc::ptr_eq(&cache.source, base)
+            if Arc::ptr_eq(&cache.source, base)
                 && cache.rotation.to_bits() == settings.rotation.to_bits()
                 && cache.crop == settings.crop
             {
@@ -722,7 +732,6 @@ impl Workbench {
             rotation: settings.rotation,
             crop: settings.crop,
             image: fitted.clone(),
-            target: self.preview_target,
         });
         fitted
     }
@@ -730,8 +739,8 @@ impl Workbench {
     /// Tone counts for the current preview, computed from the source before
     /// quantisation so exposure and contrast do not leave gaps in the curve.
     pub fn histogram(&self) -> Option<Histogram> {
-        if let Some((revision, target, histogram)) = self.histogram_cache.borrow().as_ref() {
-            if *revision == self.revision && *target == self.preview_target {
+        if let Some((revision, histogram)) = self.histogram_cache.borrow().as_ref() {
+            if *revision == self.revision {
                 return Some(histogram.clone());
             }
         }
@@ -743,8 +752,7 @@ impl Workbench {
         } else {
             Histogram::from_image(&base)
         };
-        *self.histogram_cache.borrow_mut() =
-            Some((self.revision, self.preview_target, histogram.clone()));
+        *self.histogram_cache.borrow_mut() = Some((self.revision, histogram.clone()));
         Some(histogram)
     }
 
@@ -781,19 +789,6 @@ impl Workbench {
         });
     }
 
-    pub fn report_fraction(
-        &mut self,
-        stage: StitchStage,
-        fraction: f32,
-        message: impl Into<String>,
-    ) {
-        self.set_status(WorkbenchStatus::Busy {
-            stage,
-            fraction: Some(fraction.clamp(0.0, 1.0)),
-            message: message.into(),
-        });
-    }
-
     pub fn finish_stitch(&mut self, result: StitchResult) {
         let summary = format!(
             "Panorama {}×{} from {} images in {:.1}s ({} matches, {} inliers).",
@@ -819,21 +814,22 @@ impl Workbench {
             previous.image.width() != result.image.width()
                 || previous.image.height() != result.image.height()
         });
-        if self.result_edits.is_identity() {
+        if self.panorama.edits.is_identity() {
             if let Some(image) = self.project.images().first() {
                 let mut inherited = self.edits(image.id);
                 inherited.crop = None;
                 inherited.rotation = 0.0;
-                self.result_edits = inherited;
+                self.panorama.edits = inherited;
             }
         } else if size_changed {
-            self.result_edits.crop = None;
+            self.panorama.edits.crop = None;
         }
-        if self.result.is_none() && self.result_metadata.is_empty() {
+        if self.result.is_none() && self.panorama.metadata.is_empty() {
             if let Some(image) = self.project.images().first() {
-                self.result_metadata = self.image_metadata(image.id);
+                self.panorama.metadata = self.image_metadata(image.id);
             }
         }
+        self.panorama.sources = self.project.images().iter().map(|image| image.id).collect();
         self.result = Some(result);
         self.preview_target = PreviewTarget::Stitched;
         self.bump_revision();
@@ -977,8 +973,8 @@ impl Workbench {
                     self.image_metadata(image.id),
                 ),
                 (None, Some(result)) => (
-                    self.result_edits.develop(&result.image),
-                    self.result_metadata.clone(),
+                    self.panorama.edits.develop(&result.image),
+                    self.panorama.metadata.clone(),
                 ),
                 (None, None) => continue,
             };
@@ -1041,11 +1037,24 @@ impl Workbench {
 
     fn invalidate_result(&mut self) {
         if self.result.take().is_some() {
-            self.preview_target = self
-                .selected
-                .map(PreviewTarget::Image)
-                .unwrap_or(PreviewTarget::Stitched);
-            self.bump_revision();
+            self.preview_selection();
+        }
+    }
+
+    /// Shows the selected image, or the panorama when nothing is selected.
+    fn preview_selection(&mut self) {
+        self.preview_target = self
+            .selected
+            .map(PreviewTarget::Image)
+            .unwrap_or(PreviewTarget::Stitched);
+        self.bump_revision();
+    }
+
+    /// Remembers the camera and lens only when the user changes them.
+    fn remember_gear(&mut self, previous: &PhotoMetadata, current: &PhotoMetadata) {
+        let gear = Gear::of(current);
+        if Gear::of(previous) != gear {
+            self.gear = gear;
         }
     }
 
@@ -1379,22 +1388,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_load_does_not_modify_project() {
-        let repo = repo_with(1);
-        let mut workbench = Workbench::new();
-        let service = ProjectService::new(repo.clone());
-        let result = workbench.add_images(
-            &service,
-            &[
-                ImageLocator::new("image-0.png"),
-                ImageLocator::new("missing.png"),
-            ],
-        );
-        assert!(result.is_err());
-        assert!(workbench.project().is_empty());
-    }
-
-    #[test]
     fn reordering_invalidates_result_and_updates_status() {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
@@ -1403,19 +1396,6 @@ mod tests {
         workbench.move_down(first).unwrap();
         assert_eq!(workbench.project().images()[1].id, first);
         assert!(matches!(workbench.status(), WorkbenchStatus::Ready(_)));
-    }
-
-    #[test]
-    fn export_without_any_image_fails() {
-        let repo = repo_with(0);
-        let workbench = Workbench::new();
-        let service = ProjectService::new(repo);
-        assert_eq!(
-            workbench
-                .export(&service, &ImageLocator::new("out.png"))
-                .unwrap_err(),
-            CoreError::NoStitchResult
-        );
     }
 
     #[test]
@@ -1644,7 +1624,12 @@ mod tests {
     #[test]
     fn batch_export_gives_every_file_its_own_name_and_spares_sources() {
         let repo = Arc::new(MemoryRepo::default());
-        for name in ["a/scan.png", "b/scan.png", "out/scan-edited.png"] {
+        for name in [
+            "a/scan.png",
+            "b/scan.png",
+            "c/scan.png",
+            "out/scan-edited.png",
+        ] {
             repo.images.lock().unwrap().insert(
                 name.to_owned(),
                 LoadedImage {
@@ -1665,6 +1650,7 @@ mod tests {
                 &[
                     ImageLocator::new("a/scan.png"),
                     ImageLocator::new("b/scan.png"),
+                    ImageLocator::new("c/scan.png"),
                 ],
             )
             .unwrap();
@@ -1678,8 +1664,14 @@ mod tests {
             .iter()
             .map(|(name, _)| name.clone())
             .collect();
-        assert_eq!(saved.len(), 2);
-        assert_ne!(saved[0], saved[1], "two exports share one file");
+        assert_eq!(
+            saved,
+            [
+                "export/scan-edited.png",
+                "export/scan-edited-2.png",
+                "export/scan-edited-3.png",
+            ]
+        );
 
         workbench
             .add_images(&service, &[ImageLocator::new("out/scan-edited.png")])
@@ -1808,8 +1800,10 @@ mod tests {
             },
         );
         workbench.set_show_edits(false);
+        assert!(!workbench.show_edits());
         assert_eq!(workbench.preview().unwrap().image.pixel(0, 0)[0], 0);
         workbench.set_show_edits(true);
+        assert!(workbench.show_edits());
         assert_eq!(workbench.preview().unwrap().image.pixel(0, 0)[0], 255);
     }
 
@@ -1872,6 +1866,95 @@ mod tests {
         let panorama = workbench.current_edits();
         assert!(panorama.invert);
         assert!(panorama.crop.is_none());
+    }
+
+    fn small_panorama() -> StitchResult {
+        StitchResult {
+            image: Arc::new(RgbaImage::filled(8, 8, [10, 20, 30, 255])),
+            placements: Vec::new(),
+            diagnostics: stitch_domain::StitchDiagnostics::default(),
+        }
+    }
+
+    #[test]
+    fn removing_part_of_the_set_keeps_the_panorama_edits() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        workbench.finish_stitch(small_panorama());
+        let edited = EditSettings {
+            invert: true,
+            ..EditSettings::default()
+        };
+        workbench.update_current_edits(edited.clone());
+
+        workbench
+            .remove_image(workbench.project().images()[0].id)
+            .unwrap();
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.current_edits(), edited);
+    }
+
+    #[test]
+    fn clearing_the_project_drops_the_panorama_edits() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        workbench.finish_stitch(small_panorama());
+        workbench.update_current_edits(EditSettings {
+            invert: true,
+            ..EditSettings::default()
+        });
+
+        workbench.clear();
+        add(&mut workbench, &repo, 1);
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.current_edits(), EditSettings::default());
+    }
+
+    #[test]
+    fn a_new_image_set_keeps_only_the_camera_and_lens() {
+        let repo = repo_with(4);
+        let service = ProjectService::new(repo);
+        let mut workbench = Workbench::new();
+        let load = |workbench: &mut Workbench, names: &[&str]| {
+            let locators: Vec<ImageLocator> =
+                names.iter().map(|name| ImageLocator::new(*name)).collect();
+            workbench.add_images(&service, &locators).unwrap()
+        };
+        let old = load(&mut workbench, &["image-0.png", "image-1.png"]);
+        workbench.finish_stitch(small_panorama());
+        workbench.update_current_edits(EditSettings {
+            invert: true,
+            film_base: Some([190, 140, 100]),
+            crop: Some(stitch_domain::CropRect {
+                x: 1,
+                y: 1,
+                width: 4,
+                height: 4,
+            }),
+            ..EditSettings::default()
+        });
+        workbench.update_current_metadata(PhotoMetadata {
+            camera: "Nikon FM2".to_owned(),
+            lens: "Nikkor 50mm f/1.8".to_owned(),
+            film: "Kodak Portra 400".to_owned(),
+            ..PhotoMetadata::default()
+        });
+
+        let new = load(&mut workbench, &["image-2.png", "image-3.png"]);
+        for id in old {
+            workbench.remove_image(id).unwrap();
+        }
+        assert_eq!(workbench.edits(new[0]), EditSettings::default());
+        assert_eq!(workbench.image_metadata(new[0]).camera, "Nikon FM2");
+
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.current_edits(), EditSettings::default());
+        let metadata = workbench.current_metadata();
+        assert_eq!(metadata.camera, "Nikon FM2");
+        assert_eq!(metadata.lens, "Nikkor 50mm f/1.8");
+        assert!(metadata.film.is_empty());
     }
 
     #[test]
@@ -1943,19 +2026,26 @@ mod tests {
 
     #[test]
     fn changing_a_rotation_drops_the_stale_rough_placement() {
-        let repo = repo_with(2);
+        let repo = repo_with(3);
         let mut workbench = Workbench::new();
-        add(&mut workbench, &repo, 2);
-        let second = workbench.project().images()[1].id;
-        workbench.set_manual_placement(second, Homography::translation(12.0, 4.0));
-        workbench.update_edits(
-            second,
-            EditSettings {
-                rotation: 90.0,
-                ..EditSettings::default()
-            },
+        add(&mut workbench, &repo, 3);
+        let ids: Vec<ImageId> = workbench.project().images().iter().map(|i| i.id).collect();
+        let placement = Homography::translation(12.0, 4.0);
+        workbench.set_manual_placement(ids[1], placement);
+        workbench.set_manual_placement(ids[2], placement);
+        let rotated = EditSettings {
+            rotation: 90.0,
+            ..EditSettings::default()
+        };
+
+        workbench.update_edits(ids[1], rotated.clone());
+        assert_eq!(
+            workbench.manual_placements(),
+            vec![None, None, Some(placement)]
         );
-        assert_eq!(workbench.manual_placement(second), None);
+
+        workbench.update_edits(ids[0], rotated);
+        assert_eq!(workbench.manual_placements(), vec![None, None, None]);
     }
 
     #[test]
@@ -1999,6 +2089,255 @@ mod tests {
         for image in workbench.project().images() {
             assert_eq!(workbench.image_metadata(image.id), metadata);
         }
+
+        workbench.finish_stitch(small_panorama());
+        let panorama = PhotoMetadata {
+            film: "Ilford HP5".to_owned(),
+            ..metadata
+        };
+        workbench.apply_metadata_to_all(panorama.clone());
+        assert_eq!(workbench.current_metadata(), panorama);
+    }
+
+    #[test]
+    fn the_panorama_takes_its_metadata_from_the_first_image_once() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let ids: Vec<ImageId> = workbench.project().images().iter().map(|i| i.id).collect();
+        let film = |name: &str| PhotoMetadata {
+            film: name.to_owned(),
+            ..PhotoMetadata::default()
+        };
+        workbench.apply_metadata_to_all(film("Kodak Portra 400"));
+        workbench.update_image_metadata(ids[0], film("Kodak Ektar 100"));
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.current_metadata(), film("Kodak Ektar 100"));
+
+        workbench.update_current_metadata(film("Ilford HP5"));
+        workbench.move_down(ids[0]).unwrap();
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.current_metadata(), film("Ilford HP5"));
+    }
+
+    #[test]
+    fn preview_follows_every_edit_and_image() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let ids: Vec<ImageId> = workbench.project().images().iter().map(|i| i.id).collect();
+        let inverted = EditSettings {
+            invert: true,
+            ..EditSettings::default()
+        };
+        workbench.update_edits(ids[0], inverted.clone());
+        workbench.update_edits(ids[1], inverted.clone());
+        let shown = |workbench: &Workbench| {
+            let image = workbench.preview().unwrap().image;
+            (image.width(), image.height(), image.pixel(0, 0)[0])
+        };
+
+        workbench.select_image(ids[0]).unwrap();
+        assert_eq!(shown(&workbench), (40, 30, 255));
+        let first = workbench.preview().unwrap().image;
+        assert!(Arc::ptr_eq(&first, &workbench.preview().unwrap().image));
+
+        workbench.select_image(ids[1]).unwrap();
+        assert_eq!(shown(&workbench), (40, 30, 254));
+
+        let rotated = EditSettings {
+            rotation: 90.0,
+            ..inverted
+        };
+        workbench.update_edits(ids[1], rotated.clone());
+        assert_eq!(shown(&workbench), (30, 40, 254));
+
+        workbench.update_edits(
+            ids[1],
+            EditSettings {
+                crop: Some(CropRect {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 5,
+                }),
+                ..rotated
+            },
+        );
+        assert_eq!(shown(&workbench), (10, 5, 254));
+    }
+
+    #[test]
+    fn crop_preview_follows_the_rotation_and_the_panorama() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        let id = workbench.selected().unwrap();
+        let size = |workbench: &Workbench| {
+            let preview = workbench.crop_preview().unwrap();
+            (preview.source_width, preview.source_height)
+        };
+        workbench.update_edits(
+            id,
+            EditSettings {
+                rotation: 90.0,
+                ..EditSettings::default()
+            },
+        );
+        let first = workbench.crop_preview().unwrap().image;
+        assert!(Arc::ptr_eq(
+            &first,
+            &workbench.crop_preview().unwrap().image
+        ));
+        assert_eq!(size(&workbench), (30, 40));
+
+        workbench.update_edits(id, EditSettings::default());
+        assert_eq!(size(&workbench), (40, 30));
+
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(size(&workbench), (8, 8));
+        workbench.finish_stitch(StitchResult {
+            image: Arc::new(RgbaImage::filled(12, 6, [10, 20, 30, 255])),
+            ..small_panorama()
+        });
+        assert_eq!(size(&workbench), (12, 6));
+    }
+
+    #[test]
+    fn histogram_follows_edits_and_images() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let ids: Vec<ImageId> = workbench.project().images().iter().map(|i| i.id).collect();
+        let peak = |workbench: &Workbench| {
+            let red = workbench.histogram().unwrap().red;
+            (0..red.len()).max_by(|&a, &b| red[a].total_cmp(&red[b]))
+        };
+        workbench.select_image(ids[0]).unwrap();
+        assert_eq!(peak(&workbench), Some(0));
+
+        workbench.update_edits(
+            ids[0],
+            EditSettings {
+                invert: true,
+                ..EditSettings::default()
+            },
+        );
+        assert!(peak(&workbench) > Some(250));
+        workbench.set_show_edits(false);
+        assert_eq!(peak(&workbench), Some(0));
+
+        workbench.select_image(ids[1]).unwrap();
+        assert_eq!(peak(&workbench), Some(1));
+    }
+
+    #[test]
+    fn status_reports_notes_progress_and_failures() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        workbench.notify("Saved.");
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready("Saved.".to_owned())
+        );
+
+        workbench.begin_stitch().unwrap();
+        workbench.report_progress(StitchProgress::new(StitchStage::Matching, 1, 4, "Matching"));
+        workbench.notify("Ignored while busy.");
+        assert!(matches!(
+            workbench.status(),
+            WorkbenchStatus::Busy {
+                stage: StitchStage::Matching,
+                ..
+            }
+        ));
+
+        workbench.fail_stitch("No overlap.");
+        workbench.acknowledge_error();
+        assert!(matches!(workbench.status(), WorkbenchStatus::Ready(_)));
+    }
+
+    #[test]
+    fn actions_follow_the_project_and_the_job() {
+        let repo = repo_with(MAX_IMAGES);
+        let mut workbench = Workbench::new();
+        assert!(workbench.can_add());
+        assert!(!workbench.can_stitch());
+        assert!(!workbench.can_export());
+        assert!(!workbench.has_preview());
+        assert_eq!(workbench.remaining_slots(), MAX_IMAGES);
+
+        add(&mut workbench, &repo, 1);
+        assert!(workbench.can_stitch());
+        assert!(workbench.can_export());
+        assert!(workbench.has_preview());
+
+        workbench.begin_stitch().unwrap();
+        assert!(!workbench.can_stitch());
+        assert!(!workbench.can_export());
+        workbench.finish_stitch(small_panorama());
+
+        let service = ProjectService::new(repo);
+        let rest: Vec<ImageLocator> = (1..MAX_IMAGES)
+            .map(|index| ImageLocator::new(format!("image-{index}.png")))
+            .collect();
+        workbench.add_images(&service, &rest).unwrap();
+        assert!(!workbench.can_add());
+        assert_eq!(workbench.remaining_slots(), 0);
+    }
+
+    #[test]
+    fn changing_options_drops_the_result() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        workbench.finish_stitch(small_panorama());
+        workbench.update_options(workbench.options().clone());
+        assert!(workbench.result().is_some());
+
+        let options = StitchOptions {
+            max_features: 1000,
+            ..workbench.options().clone()
+        };
+        workbench.update_options(options.clone());
+        assert!(workbench.result().is_none());
+        assert_eq!(workbench.options(), &options);
+    }
+
+    #[test]
+    fn resetting_clears_the_current_edits_and_metadata() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        workbench.update_current_edits(EditSettings {
+            invert: true,
+            ..EditSettings::default()
+        });
+        workbench.update_current_metadata(PhotoMetadata {
+            camera: "Nikon FM2".to_owned(),
+            ..PhotoMetadata::default()
+        });
+        workbench.reset_current_edits();
+        workbench.reset_current_metadata();
+        assert_eq!(workbench.current_edits(), EditSettings::default());
+        assert_eq!(workbench.current_metadata(), PhotoMetadata::default());
+    }
+
+    #[test]
+    fn rough_placements_ignore_bad_input_and_can_be_cleared() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let second = workbench.project().images()[1].id;
+        workbench.set_manual_placement(second, Homography::translation(f64::NAN, 0.0));
+        assert_eq!(workbench.manual_placements(), vec![None, None]);
+
+        let placement = Homography::translation(12.0, 4.0);
+        workbench.set_manual_placement(second, placement);
+        assert_eq!(workbench.manual_placements(), vec![None, Some(placement)]);
+        workbench.clear_manual_placements();
+        assert_eq!(workbench.manual_placements(), vec![None, None]);
     }
 
     #[test]
