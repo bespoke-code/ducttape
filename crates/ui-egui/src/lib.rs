@@ -25,7 +25,7 @@ use stitch_application::{ProjectService, StitchService};
 use stitch_domain::{
     normalized_rotation, rotation_is_identity, CoreResult, CurvePoint, EditSettings, Histogram,
     Homography, ImageId, ImageLocator, RgbaImage, SaveOptions, SourceImage, StitchOptions,
-    StitchProgress, StitchResult, ToneCurve,
+    StitchProgress, StitchResult, ToneCurve, TonePoint,
 };
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{PreviewTarget, Workbench, WorkbenchStatus};
@@ -244,6 +244,13 @@ impl egui_wgpu::CallbackTrait for PreviewCallback {
     }
 }
 
+/// What a click in the preview picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picker {
+    FilmBase,
+    Tone(TonePoint),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LevelChannel {
     Red,
@@ -431,7 +438,7 @@ pub struct ScanToImgApp {
     preview: PreviewState,
     gpu_available: bool,
     pending_paths: Vec<PathBuf>,
-    picking_film_base: bool,
+    picker: Option<Picker>,
     level_channel: LevelChannel,
     tone_open: bool,
     curve_drag: Option<usize>,
@@ -475,7 +482,7 @@ impl ScanToImgApp {
             preview: PreviewState::default(),
             gpu_available,
             pending_paths,
-            picking_film_base: false,
+            picker: None,
             level_channel: LevelChannel::Red,
             tone_open: false,
             curve_drag: None,
@@ -552,7 +559,7 @@ impl ScanToImgApp {
             }
             Command::ShowPanorama => {
                 let _ = self.workbench.show_stitched();
-                self.picking_film_base = false;
+                self.picker = None;
             }
             Command::ZoomIn => self.preview.zoom = (self.preview.zoom * 1.25).min(20.0),
             Command::ZoomOut => self.preview.zoom = (self.preview.zoom / 1.25).max(0.1),
@@ -604,7 +611,7 @@ impl ScanToImgApp {
     fn toggle_crop(&mut self) {
         self.crop_mode = !self.crop_mode;
         self.crop_drag = None;
-        self.picking_film_base = false;
+        self.picker = None;
         self.crop_draft = if self.crop_mode {
             let crop = self.workbench.current_edits().crop;
             self.workbench.crop_preview().and_then(|preview| {
@@ -981,7 +988,7 @@ impl ScanToImgApp {
                     let is_selected = selected == Some(image.id);
                     if source_row(ui, &texture, image, is_selected).clicked() {
                         let _ = self.workbench.select_image(image.id);
-                        self.picking_film_base = false;
+                        self.picker = None;
                     }
                 }
             });
@@ -1131,6 +1138,20 @@ impl ScanToImgApp {
         ui.weak("Settings changes discard the current panorama.");
     }
 
+    fn picker_toggle(&mut self, ui: &mut egui::Ui, picker: Picker, label: &str, hint: &str) {
+        let active = self.picker == Some(picker);
+        if ui
+            .selectable_label(active, label)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            if !active && self.crop_mode {
+                self.toggle_crop();
+            }
+            self.picker = (!active).then_some(picker);
+        }
+    }
+
     fn develop(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("Develop").strong());
         if !self.workbench.has_preview() {
@@ -1151,12 +1172,12 @@ impl ScanToImgApp {
                     ui.weak("none");
                 }
             }
-            if ui
-                .selectable_label(self.picking_film_base, "Pick")
-                .clicked()
-            {
-                self.picking_film_base = !self.picking_film_base;
-            }
+            self.picker_toggle(
+                ui,
+                Picker::FilmBase,
+                "Pick",
+                "Click the film base in the preview",
+            );
             if ui.button("Auto").clicked() {
                 if let Some(preview) = self.workbench.base_preview() {
                     edits.film_base = Some(stitch_domain::suggest_film_base(&preview.image));
@@ -1168,8 +1189,48 @@ impl ScanToImgApp {
                 changed = true;
             }
         });
-        if self.picking_film_base {
-            ui.weak("Click the orange film base in the preview.");
+        ui.horizontal(|ui| {
+            ui.label("Tone range");
+            self.picker_toggle(
+                ui,
+                Picker::Tone(TonePoint::Black),
+                "Black Point",
+                "Click the darkest part of the photo to make it pure black",
+            );
+            self.picker_toggle(
+                ui,
+                Picker::Tone(TonePoint::White),
+                "White Point",
+                "Click the lightest part of the photo to make it pure white",
+            );
+            if ui
+                .button("Reset")
+                .on_hover_text("Reset the black and white levels")
+                .clicked()
+            {
+                for levels in [
+                    &mut edits.levels.red,
+                    &mut edits.levels.green,
+                    &mut edits.levels.blue,
+                    &mut edits.levels.gray,
+                ] {
+                    levels.black = 0.0;
+                    levels.white = 1.0;
+                }
+                changed = true;
+            }
+        });
+        match self.picker {
+            Some(Picker::FilmBase) => {
+                ui.weak("Click the orange film base in the preview.");
+            }
+            Some(Picker::Tone(TonePoint::Black)) => {
+                ui.weak("Click the darkest point of the photo.");
+            }
+            Some(Picker::Tone(TonePoint::White)) => {
+                ui.weak("Click the lightest point of the photo.");
+            }
+            None => {}
         }
 
         changed |= ui
@@ -1706,7 +1767,7 @@ impl ScanToImgApp {
             }
             if self.workbench.result().is_some() && ui.button("Show Panorama").clicked() {
                 let _ = self.workbench.show_stitched();
-                self.picking_film_base = false;
+                self.picker = None;
             }
             ui.separator();
             if ui.button("−").clicked() {
@@ -1814,7 +1875,7 @@ impl ScanToImgApp {
             let gesture = ViewGesture::read(ui);
             let anchor = gesture.pointer.unwrap_or(viewport.center());
             let mut zoom = self.preview.zoom * gesture.zoom;
-            if response.double_clicked() && !self.crop_mode && !self.picking_film_base {
+            if response.double_clicked() && !self.crop_mode && self.picker.is_none() {
                 // Like Photos and Preview: double-click toggles between the
                 // fitted view and actual pixels around the clicked point.
                 let actual = (1.0 / fit).max(1.0);
@@ -1846,45 +1907,23 @@ impl ScanToImgApp {
             .pan
             .clamp(-limit.max(egui::Vec2::ZERO), limit.max(egui::Vec2::ZERO));
 
-        if self.picking_film_base && !self.crop_mode && response.hovered() {
+        if self.picker.is_some() && !self.crop_mode && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        if self.picking_film_base && !self.crop_mode && response.clicked() {
+        if let Some(picker) = self
+            .picker
+            .filter(|_| !self.crop_mode && response.clicked())
+        {
             if let Some(position) = response.interact_pointer_pos() {
                 if image_rect.contains(position) {
-                    let normalized_x = (position.x - image_rect.left()) / image_rect.width();
-                    let normalized_y = (position.y - image_rect.top()) / image_rect.height();
-                    // With edits shown, the viewport shows the rotated and
-                    // cropped source; "Original" shows the untouched source.
-                    let showing_edits = self.workbench.show_edits();
-                    let base = if showing_edits {
-                        self.workbench.base_preview()
-                    } else {
-                        self.workbench.preview()
+                    let x = (position.x - image_rect.left()) / image_rect.width();
+                    let y = (position.y - image_rect.top()) / image_rect.height();
+                    let picked = match picker {
+                        Picker::FilmBase => self.workbench.pick_film_base(x, y),
+                        Picker::Tone(point) => self.workbench.pick_tone_point(point, x, y),
                     };
-                    if let Some(base) = base {
-                        let settings = self.workbench.current_edits();
-                        let crop = settings
-                            .crop
-                            .filter(|_| showing_edits)
-                            .and_then(|crop| crop.clamped(base.image.width(), base.image.height()));
-                        let (x, y) = match crop {
-                            Some(crop) => (
-                                crop.x as f32 + normalized_x * crop.width as f32,
-                                crop.y as f32 + normalized_y * crop.height as f32,
-                            ),
-                            None => (
-                                normalized_x * base.image.width() as f32,
-                                normalized_y * base.image.height() as f32,
-                            ),
-                        };
-                        let x = x.clamp(0.0, base.image.width().saturating_sub(1) as f32) as u32;
-                        let y = y.clamp(0.0, base.image.height().saturating_sub(1) as f32) as u32;
-                        let pixel = base.image.pixel(x, y);
-                        let mut edits = settings;
-                        edits.film_base = Some([pixel[0], pixel[1], pixel[2]]);
-                        self.workbench.update_current_edits(edits);
-                        self.picking_film_base = false;
+                    if picked {
+                        self.picker = None;
                     }
                 }
             }

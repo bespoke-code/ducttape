@@ -24,8 +24,8 @@ pub mod quality;
 pub mod stitch;
 
 pub use edit::{
-    normalized_rotation, rotation_is_identity, suggest_film_base, ChannelLevels, CropRect,
-    CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve,
+    normalized_rotation, rotation_is_identity, sample_color, suggest_film_base, ChannelLevels,
+    CropRect, CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve, TonePoint,
 };
 pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};

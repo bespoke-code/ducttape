@@ -47,6 +47,15 @@ impl ChannelLevels {
             && (self.gamma - 1.0).abs() <= f32::EPSILON
     }
 
+    /// Moves one end of the range to `value` and keeps the range valid.
+    fn set_end(&mut self, point: TonePoint, value: f32) {
+        let value = value.clamp(0.0, 1.0);
+        match point {
+            TonePoint::Black => self.black = value.min(self.white - 0.01).clamp(0.0, 0.98),
+            TonePoint::White => self.white = value.max(self.black + 0.01).min(1.0),
+        }
+    }
+
     fn apply(self, value: f32) -> f32 {
         let normalized = ((value - self.black) / (self.white - self.black)).clamp(0.0, 1.0);
         normalized.powf(1.0 / self.gamma)
@@ -78,6 +87,13 @@ impl Levels {
             && self.blue.is_identity()
             && self.gray.is_identity()
     }
+}
+
+/// The end of the tone range that a picked sample defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TonePoint {
+    Black,
+    White,
 }
 
 /// One control point on a tone curve in normalized input/output space.
@@ -490,6 +506,43 @@ impl EditSettings {
             && self.curves.is_identity()
     }
 
+    /// Sets the levels so that a sampled source color becomes pure black or
+    /// pure white, which stretches the tones between the two picked points
+    /// over the full output range.
+    ///
+    /// A color photo gets one value per channel, so the picked tone also
+    /// becomes neutral. A monochrome photo sets the gray levels from the luma
+    /// that the color pipeline produces for the sample.
+    pub fn set_tone_point(&mut self, point: TonePoint, sample: [f32; 3]) {
+        let settings = self.clone().sanitized();
+        if settings.monochrome {
+            let rgb_tangents = settings.curves.rgb.tangents();
+            let luma: f32 = (0..3)
+                .map(|channel| {
+                    let (_, curve) = channel_parts(&settings, channel);
+                    let value = channel_transform(
+                        &settings,
+                        channel,
+                        sample[channel],
+                        &curve.tangents(),
+                        &rgb_tangents,
+                    );
+                    LUMA_WEIGHTS[channel] * value
+                })
+                .sum();
+            self.levels.gray.set_end(point, luma);
+        } else {
+            let levels = [
+                &mut self.levels.red,
+                &mut self.levels.green,
+                &mut self.levels.blue,
+            ];
+            for (channel, (levels, value)) in levels.into_iter().zip(sample).enumerate() {
+                levels.set_end(point, levels_input(&settings, channel, value));
+            }
+        }
+    }
+
     /// Applies all adjustments at full resolution.
     pub fn develop(&self, image: &RgbaImage) -> RgbaImage {
         if self.is_identity() {
@@ -659,8 +712,10 @@ fn apply_luts(row: &mut [u8], luts: &[[u8; 256]; 3], gray_lut: Option<&[u8; 256]
         let b = luts[2][chunk[2] as usize];
         match gray_lut {
             Some(gray_lut) => {
-                // Fixed-point Rec. 709 weights: 0.2126/0.7152/0.0722 scaled by 2^16.
-                let luma = (13933 * r as u32 + 46871 * g as u32 + 4732 * b as u32) >> 16;
+                // Fixed-point Rec. 709 weights: 0.2126/0.7152/0.0722 scaled by 2^16,
+                // rounded to the nearest level.
+                let luma =
+                    (13933 * r as u32 + 46871 * g as u32 + 4732 * b as u32 + (1 << 15)) >> 16;
                 let value = gray_lut[luma as usize];
                 chunk[0] = value;
                 chunk[1] = value;
@@ -717,6 +772,32 @@ pub fn suggest_film_base(image: &RgbaImage) -> [u8; 3] {
     out
 }
 
+/// Mean color of the opaque pixels in a square around a point, in `0..=1`.
+///
+/// One pixel would pick up film grain or dust, so pickers average a small area.
+pub fn sample_color(image: &RgbaImage, x: u32, y: u32, radius: u32) -> Option<[f32; 3]> {
+    if image.width() == 0 || image.height() == 0 {
+        return None;
+    }
+    let x = x.min(image.width() - 1);
+    let y = y.min(image.height() - 1);
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    for sy in y.saturating_sub(radius)..=(y + radius).min(image.height() - 1) {
+        for sx in x.saturating_sub(radius)..=(x + radius).min(image.width() - 1) {
+            let pixel = image.pixel(sx, sy);
+            if pixel[3] == 0 {
+                continue;
+            }
+            for channel in 0..3 {
+                sum[channel] += pixel[channel] as u64;
+            }
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum.map(|total| total as f32 / (count as f32 * 255.0)))
+}
+
 fn channel_lut(settings: &EditSettings, channel: usize) -> [u8; 256] {
     let (_, curve) = channel_parts(settings, channel);
     let tangents = curve.tangents();
@@ -769,13 +850,8 @@ fn channel_parts(settings: &EditSettings, channel: usize) -> (ChannelLevels, &To
     (levels, curve)
 }
 
-fn channel_transform(
-    settings: &EditSettings,
-    channel: usize,
-    mut normalized: f32,
-    curve_tangents: &[f32],
-    rgb_tangents: &[f32],
-) -> f32 {
+/// A channel value after inversion, contrast and exposure: the input of levels.
+fn levels_input(settings: &EditSettings, channel: usize, mut normalized: f32) -> f32 {
     if settings.invert {
         // The film base is the clearest part of the negative and marks scene
         // black. Dividing by it removes the orange mask per channel, so the
@@ -790,9 +866,18 @@ fn channel_transform(
     // at the ends of the range.
     let contrast = 2f32.powf(3.0 * settings.contrast);
     normalized = (normalized - 0.5) * contrast + 0.5;
-    normalized *= 2f32.powf(settings.exposure);
+    normalized * 2f32.powf(settings.exposure)
+}
+
+fn channel_transform(
+    settings: &EditSettings,
+    channel: usize,
+    normalized: f32,
+    curve_tangents: &[f32],
+    rgb_tangents: &[f32],
+) -> f32 {
     let (levels, curve) = channel_parts(settings, channel);
-    normalized = levels.apply(normalized);
+    let mut normalized = levels.apply(levels_input(settings, channel, normalized));
     normalized = curve.evaluate_with(normalized, curve_tangents);
     settings.curves.rgb.evaluate_with(normalized, rgb_tangents)
 }
@@ -1057,6 +1142,93 @@ mod tests {
         let pixel = settings.develop(&image).pixel(0, 0);
         assert_eq!(pixel[0], 255);
         assert_eq!(pixel[1], 128);
+    }
+
+    fn sample_of(pixel: [u8; 4]) -> [f32; 3] {
+        sample_color(&RgbaImage::filled(1, 1, pixel), 0, 0, 0).expect("opaque sample")
+    }
+
+    fn picked(mut settings: EditSettings, dark: [u8; 4], light: [u8; 4]) -> EditSettings {
+        settings.set_tone_point(TonePoint::Black, sample_of(dark));
+        settings.set_tone_point(TonePoint::White, sample_of(light));
+        settings
+    }
+
+    #[test]
+    fn picked_points_stretch_the_tones_to_the_full_range() {
+        let dark = [50, 60, 70, 255];
+        let light = [200, 190, 180, 255];
+        let mid = [125, 125, 125, 255];
+        let image = RgbaImage::from_fn(3, 1, |x, _| [dark, mid, light][x as usize]);
+        let developed = picked(EditSettings::default(), dark, light).develop(&image);
+        assert_eq!(developed.pixel(0, 0), [0, 0, 0, 255]);
+        assert_eq!(developed.pixel(2, 0), [255, 255, 255, 255]);
+        let mid = developed.pixel(1, 0);
+        assert!(mid[0] > 100 && mid[0] < 160, "{mid:?}");
+    }
+
+    #[test]
+    fn picked_points_follow_the_inverted_negative() {
+        let thin = [60, 40, 30, 255];
+        let dense = [180, 120, 90, 255];
+        let image = RgbaImage::from_fn(2, 1, |x, _| if x == 0 { thin } else { dense });
+        let settings = EditSettings {
+            invert: true,
+            film_base: Some([200, 140, 100]),
+            exposure: 0.3,
+            contrast: 0.2,
+            ..EditSettings::default()
+        };
+        // After inversion the dense negative is the dark end of the positive.
+        let developed = picked(settings, dense, thin).develop(&image);
+        assert_eq!(developed.pixel(0, 0), [255, 255, 255, 255]);
+        assert_eq!(developed.pixel(1, 0), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn picked_points_set_the_gray_levels_of_a_monochrome_photo() {
+        let dark = [40, 70, 20, 255];
+        let light = [210, 180, 230, 255];
+        let image = RgbaImage::from_fn(2, 1, |x, _| if x == 0 { dark } else { light });
+        let settings = EditSettings {
+            monochrome: true,
+            ..EditSettings::default()
+        };
+        let settings = picked(settings, dark, light);
+        assert_eq!(settings.levels.red, ChannelLevels::default());
+        let developed = settings.develop(&image);
+        assert!(developed.pixel(0, 0)[0] <= 1, "{:?}", developed.pixel(0, 0));
+        assert!(
+            developed.pixel(1, 0)[0] >= 254,
+            "{:?}",
+            developed.pixel(1, 0)
+        );
+    }
+
+    #[test]
+    fn a_black_point_above_the_white_point_keeps_a_valid_range() {
+        let mut settings = EditSettings::default();
+        settings.set_tone_point(TonePoint::White, sample_of([100, 100, 100, 255]));
+        settings.set_tone_point(TonePoint::Black, sample_of([220, 220, 220, 255]));
+        let red = settings.levels.red;
+        assert!(red.black < red.white, "{red:?}");
+        assert_eq!(settings.clone().sanitized().levels, settings.levels);
+    }
+
+    #[test]
+    fn sample_color_averages_opaque_pixels_only() {
+        let image = RgbaImage::from_fn(3, 3, |x, y| match (x, y) {
+            (0, 0) => [255, 255, 255, 0],
+            (1, 1) => [90, 90, 90, 255],
+            _ => [0, 0, 0, 255],
+        });
+        let sample = sample_color(&image, 1, 1, 1).expect("opaque pixels");
+        assert!(
+            (sample[0] - 90.0 / (8.0 * 255.0)).abs() < 1e-6,
+            "{sample:?}"
+        );
+        let corner = sample_color(&image, 0, 0, 0);
+        assert_eq!(corner, None);
     }
 
     #[test]

@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use stitch_application::{ProjectService, StitchService};
 use stitch_domain::{
-    suggest_film_base, CoreError, CoreResult, CropRect, EditSettings, Histogram, Homography,
-    ImageId, ImageLocator, PhotoMetadata, Project, RgbaImage, SaveOptions, SourceImage,
-    StitchOptions, StitchProgress, StitchResult, StitchStage, DEFAULT_JPEG_QUALITY, MAX_IMAGES,
+    sample_color, suggest_film_base, CoreError, CoreResult, CropRect, EditSettings, Histogram,
+    Homography, ImageId, ImageLocator, PhotoMetadata, Project, RgbaImage, SaveOptions, SourceImage,
+    StitchOptions, StitchProgress, StitchResult, StitchStage, TonePoint, DEFAULT_JPEG_QUALITY,
+    MAX_IMAGES,
 };
 
 /// Longest side used for an edited preview.
@@ -537,6 +538,65 @@ impl Workbench {
         settings.film_base = Some(base);
         self.update_current_edits(settings);
         Ok(base)
+    }
+
+    /// Stores the source color under a point of the preview as the film base.
+    ///
+    /// The point is in normalized coordinates of the shown preview.
+    pub fn pick_film_base(&mut self, x: f32, y: f32) -> bool {
+        let Some((image, x, y)) = self.source_point(x, y) else {
+            return false;
+        };
+        let pixel = image.pixel(x, y);
+        let mut settings = self.current_edits();
+        settings.film_base = Some([pixel[0], pixel[1], pixel[2]]);
+        self.update_current_edits(settings);
+        true
+    }
+
+    /// Makes the tone under a point of the preview pure black or pure white.
+    ///
+    /// The point is in normalized coordinates of the shown preview. A small
+    /// area is averaged so film grain does not decide the result.
+    pub fn pick_tone_point(&mut self, point: TonePoint, x: f32, y: f32) -> bool {
+        let Some((image, x, y)) = self.source_point(x, y) else {
+            return false;
+        };
+        let radius = (image.width().max(image.height()) / 1000).max(2);
+        let Some(sample) = sample_color(&image, x, y, radius) else {
+            return false;
+        };
+        let mut settings = self.current_edits();
+        settings.set_tone_point(point, sample);
+        self.update_current_edits(settings);
+        true
+    }
+
+    /// The full-resolution source pixel under a normalized preview point.
+    ///
+    /// With edits shown, the preview is the rotated and cropped source;
+    /// "Original" shows the untouched source.
+    fn source_point(&self, x: f32, y: f32) -> Option<(Arc<RgbaImage>, u32, u32)> {
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return None;
+        }
+        let image = if self.show_edits {
+            self.base_preview()?.image
+        } else {
+            self.base_image()?.0
+        };
+        let crop = self
+            .current_edits()
+            .crop
+            .filter(|_| self.show_edits)
+            .and_then(|crop| crop.clamped(image.width(), image.height()));
+        let (left, top, width, height) = match crop {
+            Some(crop) => (crop.x, crop.y, crop.width, crop.height),
+            None => (0, 0, image.width(), image.height()),
+        };
+        let px = (left as f32 + x * width as f32).min((left + width).saturating_sub(1) as f32);
+        let py = (top as f32 + y * height as f32).min((top + height).saturating_sub(1) as f32);
+        Some((image, px as u32, py as u32))
     }
 
     pub fn is_busy(&self) -> bool {
@@ -1167,6 +1227,74 @@ mod tests {
         let preview = workbench.crop_preview().unwrap();
         assert_eq!((preview.source_width, preview.source_height), (200, 400));
         assert_eq!((preview.image.width(), preview.image.height()), (200, 400));
+    }
+
+    fn workbench_with(image: RgbaImage) -> Workbench {
+        let repo = Arc::new(MemoryRepo::default());
+        let name = "frame.png".to_owned();
+        repo.images.lock().unwrap().insert(
+            name.clone(),
+            LoadedImage {
+                locator: ImageLocator::new(name.clone()),
+                name,
+                image,
+                thumbnail: RgbaImage::filled(4, 4, [0, 0, 0, 255]),
+                metadata: PhotoMetadata::default(),
+                jpeg_quality: None,
+            },
+        );
+        let mut workbench = Workbench::new();
+        let service = ProjectService::new(repo);
+        workbench
+            .add_images(&service, &[ImageLocator::new("frame.png")])
+            .unwrap();
+        workbench
+    }
+
+    #[test]
+    fn picked_black_and_white_points_give_the_full_range() {
+        // Left half dark grey, right half light grey.
+        let mut workbench = workbench_with(RgbaImage::from_fn(100, 50, |x, _| {
+            if x < 50 {
+                [60, 70, 80, 255]
+            } else {
+                [190, 180, 170, 255]
+            }
+        }));
+        assert!(workbench.pick_tone_point(TonePoint::Black, 0.2, 0.5));
+        assert!(workbench.pick_tone_point(TonePoint::White, 0.8, 0.5));
+        let preview = workbench.preview().unwrap();
+        assert_eq!(preview.image.pixel(10, 25), [0, 0, 0, 255]);
+        let last = preview.image.width() - 1;
+        assert_eq!(preview.image.pixel(last, 25), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn picking_follows_the_crop_of_the_shown_preview() {
+        let mut workbench = workbench_with(RgbaImage::from_fn(100, 50, |x, _| {
+            if x < 50 {
+                [60, 60, 60, 255]
+            } else {
+                [190, 190, 190, 255]
+            }
+        }));
+        let id = workbench.selected().unwrap();
+        workbench.update_edits(
+            id,
+            EditSettings {
+                crop: Some(CropRect {
+                    x: 60,
+                    y: 0,
+                    width: 40,
+                    height: 50,
+                }),
+                ..EditSettings::default()
+            },
+        );
+        // The left edge of the crop is light, although the source is dark there.
+        assert!(workbench.pick_film_base(0.0, 0.5));
+        assert_eq!(workbench.current_edits().film_base, Some([190, 190, 190]));
+        assert!(!workbench.pick_tone_point(TonePoint::White, 1.5, 0.5));
     }
 
     #[test]

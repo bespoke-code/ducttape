@@ -73,6 +73,9 @@ scan-to-img scans/*.jpg
    trackpad, use the mouse wheel, or double-click for actual pixels. Rotate the
    panorama if needed.
    Use **Crop** to drag a selection, move or resize it, then press **Apply crop**.
+   For full contrast, press **Black Point** and click the darkest part of the
+   photo, then **White Point** and click the lightest part. The tones between
+   them stretch over the full range.
 5. Existing EXIF details appear automatically. Add or change camera, lens, film and
    exposure details in the **Metadata** pane. PNG, JPEG and WebP exports embed them
    as EXIF; TIFF and BMP do not.
