@@ -1,14 +1,29 @@
 # Guidelines
 
-- Prefer standard libraries.
-- Do not go overboard with crates.
-- The software must be supported on Linux and Mac (x86-64 and ARM architectures). Desktop app, no cloud deployments.
+## Code
+- Desktop app for Linux and macOS on x86-64 and ARM; no cloud.
+- Prefer the standard library; add a crate only when it clearly pays off.
+- Performance first: fast, low memory, responsive UI; use threads and parallelism.
 - Avoid comment bloat.
-- Performance is key. Optimize for speed and low memory usage while keeping the app responsive. Utilize multi-threading and parallelism wherever possible.
-- Use conventional commits. Full commit messages explain WHY something was done and use up to 10 bullet points to explain what was done.
-- No upstream CI/CD pipeline configurations. Locally, define pipelines in a file and prefer using "just" to run parts or the full pipelines.
+- Tests check structure and behavior: state, types, API boundaries and lint configuration. Never test by matching strings in source or UI text; such tests go stale and add no value.
+- Naming: model code uses film digitization and panorama stitching terms (roll, frame, scan, preview, panorama, canvas, corners, crop, film base), never generic jargon such as `quad`. UI code uses Apple HIG component terms (toolbar, sidebar, inspector, segmented control, disclosure group, popover, HUD panel, sheet, pull-down button).
+
+## UI
+- Follow the Apple Human Interface Guidelines; read the actual pages. On Linux, use the GNOME equivalent where macOS has none, such as a header-bar main menu.
+- Show photos, controls and results only. Stitching internals (matches, inliers, reprojection error, timings, canvas scale, tuning, layout) go to the log, and to the screen only with Show Stitching Details. Dialogs carry no explanatory or diagnostic text.
+
+## Product
+- A scanned film roll is the unit of work: its name is in the window title, frames count from 1 in import order, and export writes one folder named after the roll. The export prefix `FSC` means Film Stills Camera, after `DSC`; keep it.
+- A roll holds several panoramas, each a sidebar group; Stitch All stitches every group, and a drag's drop target decides grouping. Never show or ask for the panorama layout (row, 2×2, 3×2); the stitcher handles grids as it is.
+
+## Commits and pull requests
+- Conventional commits. The message body explains WHY, then up to 10 bullets on what changed.
+- A pull request description gives only why, what changed, and how to test when that is not obvious.
+- In descriptions and commit messages, never write internal work details (base commit, other pull requests, merge or rebase notes, agent notes, chat context), and never repeat what the diff shows (names of tests, functions, types, fields or files). Describe behavior, reason and effect.
+- Run `just install-hooks` once per clone: it checks every push and removes merged branches and worktrees after every pull.
+
+## Docs
 - ASD-STE100 for technical texts.
-- Name code in the terms of film digitization and panorama stitching (roll, frame, scan, preview, panorama, canvas, corners, crop, film base). Do not use generic graphics or systems jargon such as `quad` when a domain word exists.
-- DO NOT modify top-level Markdown files without prior approval.
-- The README.md on the top level must always be kept short, up to date and start with the WHY of the product, followed by an example input and output photos, and then installation instructions.
-- TODOs and work items for later go to `docs/draft/TODOs.md`.
+- Do not modify top-level Markdown files without prior approval.
+- README.md stays short and current: the WHY of the product, then example input and output photos, then installation.
+- TODOs and later work go to `docs/draft/TODOs.md`.
