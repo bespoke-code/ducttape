@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Runs the formatting check, lint, tests and performance budgets before a push.
+# Skip once with `git push --no-verify`.
+set -euo pipefail
+
+zero=0000000000000000000000000000000000000000
+head="$(git rev-parse HEAD)"
+pushes_commits=false
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue
+    pushes_commits=true
+    # The check runs on the files on disk, so it can only vouch for HEAD.
+    if [ "$(git rev-parse "$local_sha^{commit}")" != "$head" ]; then
+        echo "pre-push: check out the pushed commit to check it, or push with --no-verify" >&2
+        exit 1
+    fi
+done
+# A push that only deletes branches has nothing to check.
+$pushes_commits || exit 0
+
+cd "$(git rev-parse --show-toplevel)"
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "pre-push: commit or stash your changes first, or push with --no-verify" >&2
+    exit 1
+fi
+exec just check

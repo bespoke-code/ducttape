@@ -240,3 +240,35 @@ clean-dist:
 
 # Full local pipeline.
 check: fmt-check lint test perf
+
+# Check before every push; clean up merged pull requests after every pull.
+install-hooks:
+    git config core.hooksPath .githooks
+
+# Remove the local branches and worktrees of merged pull requests.
+clean-merged:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    command -v gh >/dev/null 2>&1 || { echo "clean-merged: gh is not installed" >&2; exit 0; }
+    main="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+    main_tree="$(git rev-parse "$main^{tree}")"
+    current="$(git branch --show-current)"
+    gh pr list --state merged --limit 200 --json headRefName,headRefOid \
+        --jq '.[] | "\(.headRefName) \(.headRefOid)"' 2>/dev/null |
+    while read -r branch head; do
+        tip="$(git rev-parse -q --verify "refs/heads/$branch")" || continue
+        [ "$branch" = "$current" ] && continue
+        # A squash merge leaves a different tip; then the branch must add nothing to main.
+        if [ "$tip" != "$head" ]; then
+            # A new branch that reuses the name is part of main and is kept.
+            git merge-base --is-ancestor "$tip" "$main" && continue
+            [ "$(git merge-tree --write-tree "$main" "$tip" 2>/dev/null)" = "$main_tree" ] || continue
+        fi
+        worktree="$(git worktree list --porcelain | awk -v ref="branch refs/heads/$branch" '/^worktree /{w=substr($0, 10)} $0 == ref {print w}')"
+        if [ -n "$worktree" ]; then
+            # Removing the folder would delete its ignored files too; only build output may go.
+            git -C "$worktree" status --porcelain --ignored | grep -Eqv '^!! (target/|(.*/)?\.DS_Store)$' && continue
+            git worktree remove "$worktree" || continue
+        fi
+        git branch -D "$branch"
+    done
