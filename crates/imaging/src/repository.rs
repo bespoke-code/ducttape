@@ -1,13 +1,15 @@
 //! Decode/encode images from the filesystem using the pure-Rust `image` crate.
 
 use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::codecs::webp::WebPEncoder;
 use image::metadata::Orientation;
 use image::{
-    ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader,
-    RgbaImage as ImageRgbaImage,
+    ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat,
+    ImageReader, RgbaImage as ImageRgbaImage,
 };
 use stitch_domain::{
     CoreError, CoreResult, ImageLocator, ImageRepository, LoadEstimate, LoadedImage, PhotoMetadata,
@@ -15,7 +17,7 @@ use stitch_domain::{
 };
 
 use crate::jpeg::jpeg_quality;
-use crate::metadata::{embed_metadata, extract_metadata};
+use crate::metadata::{exif_block, extract_metadata};
 
 /// Filesystem-backed [`ImageRepository`].
 #[derive(Clone, Debug)]
@@ -160,7 +162,7 @@ impl ImageRepository for FileImageRepository {
         image: &RgbaImage,
         options: &SaveOptions,
     ) -> CoreResult<()> {
-        let (bytes, _) = self.encode(locator, image, options)?;
+        let bytes = self.encode(locator, image, options, None)?;
         self.write(locator, &bytes)
     }
 
@@ -180,11 +182,10 @@ impl ImageRepository for FileImageRepository {
         metadata: Option<&PhotoMetadata>,
         options: &SaveOptions,
     ) -> CoreResult<()> {
-        let Some(metadata) = metadata.filter(|metadata| !metadata.is_empty()) else {
-            return self.save_with_options(locator, image, options);
-        };
-        let (bytes, format) = self.encode(locator, image, options)?;
-        let bytes = embed_metadata(&bytes, format, metadata).unwrap_or(bytes);
+        let exif = metadata
+            .filter(|metadata| !metadata.is_empty())
+            .and_then(exif_block);
+        let bytes = self.encode(locator, image, options, exif)?;
         self.write(locator, &bytes)
     }
 }
@@ -195,7 +196,8 @@ impl FileImageRepository {
         locator: &ImageLocator,
         image: &RgbaImage,
         options: &SaveOptions,
-    ) -> CoreResult<(Vec<u8>, ImageFormat)> {
+        exif: Option<Vec<u8>>,
+    ) -> CoreResult<Vec<u8>> {
         let format = ImageFormat::from_path(Self::path(locator))
             .map_err(|_| CoreError::UnsupportedFormat(locator.as_str().to_owned()))?;
         if !matches!(
@@ -215,29 +217,46 @@ impl FileImageRepository {
             message: error.to_string(),
         };
         let mut bytes = Vec::new();
-        if format == ImageFormat::Jpeg {
-            let rgb: Vec<u8> = image
-                .pixels()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-                .collect();
-            JpegEncoder::new_with_quality(&mut bytes, options.jpeg_quality.clamp(1, 100))
-                .encode(&rgb, image.width(), image.height(), ExtendedColorType::Rgb8)
-                .map_err(encode_error)?;
-        } else {
-            image::write_buffer_with_format(
+        let (width, height) = (image.width(), image.height());
+        let rgba = (image.pixels(), ExtendedColorType::Rgba8);
+        let result = match format {
+            ImageFormat::Jpeg => {
+                let rgb: Vec<u8> = image
+                    .pixels()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                    .collect();
+                let quality = options.jpeg_quality.clamp(1, 100);
+                let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
+                encode_with_exif(
+                    encoder,
+                    (&rgb, ExtendedColorType::Rgb8),
+                    width,
+                    height,
+                    exif,
+                )
+            }
+            ImageFormat::Png => {
+                encode_with_exif(PngEncoder::new(&mut bytes), rgba, width, height, exif)
+            }
+            ImageFormat::WebP => {
+                let encoder = WebPEncoder::new_lossless(&mut bytes);
+                encode_with_exif(encoder, rgba, width, height, exif)
+            }
+            // BMP has no metadata block, and TIFF keeps its tags in the image IFD.
+            _ => image::write_buffer_with_format(
                 &mut Cursor::new(&mut bytes),
-                image.pixels(),
-                image.width(),
-                image.height(),
-                ExtendedColorType::Rgba8,
+                rgba.0,
+                width,
+                height,
+                rgba.1,
                 format,
-            )
-            .map_err(encode_error)?;
-        }
-        Ok((bytes, format))
+            ),
+        };
+        result.map_err(encode_error)?;
+        Ok(bytes)
     }
 
     fn write(&self, locator: &ImageLocator, bytes: &[u8]) -> CoreResult<()> {
@@ -258,75 +277,33 @@ impl FileImageRepository {
 }
 
 /// Writes next to the destination and renames into place so an interrupted
-/// export never leaves a partial image behind.
+/// export never leaves a partial image behind. The temporary file is removed
+/// when any step fails.
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "image".to_owned());
-    let pid = std::process::id();
-    for attempt in 0..100 {
-        let temp = parent.join(format!(".{name}.{pid}-{attempt}.tmp"));
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        let mut guard = TempFileGuard::new(temp);
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(guard.path(), path)?;
-        guard.commit();
-        return Ok(());
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not create a unique export temporary file",
-    ))
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map(drop).map_err(|error| error.error)
 }
 
-struct TempFileGuard {
-    path: PathBuf,
-    committed: bool,
+fn encode_with_exif(
+    mut encoder: impl ImageEncoder,
+    (pixels, color): (&[u8], ExtendedColorType),
+    width: u32,
+    height: u32,
+    exif: Option<Vec<u8>>,
+) -> image::ImageResult<()> {
+    if let Some(exif) = exif {
+        // PNG, JPEG and WebP accept EXIF, which are the only formats sent here.
+        let _ = encoder.set_exif_metadata(exif);
+    }
+    encoder.write_image(pixels, width, height, color)
 }
 
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            committed: false,
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn commit(&mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Decodes into the final RGBA buffer. 8-bit gray and RGB pixels are read
-/// into the front of that buffer and widened in place, so a large scan never
-/// holds a second full-size copy in its native layout.
 fn decode_rgba(decoder: impl ImageDecoder) -> image::ImageResult<ImageRgbaImage> {
     let (width, height) = decoder.dimensions();
     let color = decoder.color_type();
@@ -418,26 +395,29 @@ mod tests {
         assert_eq!(jpeg_quality(&bytes), Some(96));
     }
 
-    /// Inserts an APP1 segment whose EXIF holds only an orientation tag.
-    fn with_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
-        let mut tiff = Vec::new();
-        tiff.extend_from_slice(b"II");
-        tiff.extend_from_slice(&42u16.to_le_bytes());
-        tiff.extend_from_slice(&8u32.to_le_bytes());
-        tiff.extend_from_slice(&1u16.to_le_bytes());
-        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
-        tiff.extend_from_slice(&3u16.to_le_bytes());
-        tiff.extend_from_slice(&1u32.to_le_bytes());
-        tiff.extend_from_slice(&orientation.to_le_bytes());
-        tiff.extend_from_slice(&[0, 0]);
-        tiff.extend_from_slice(&0u32.to_le_bytes());
-        let mut out = jpeg[..2].to_vec();
-        out.extend_from_slice(&[0xFF, 0xE1]);
-        out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
-        out.extend_from_slice(b"Exif\0\0");
-        out.extend_from_slice(&tiff);
-        out.extend_from_slice(&jpeg[2..]);
-        out
+    /// A JPEG whose EXIF holds only an orientation tag.
+    fn jpeg_with_orientation(rgb: &image::RgbImage, orientation: u16) -> Vec<u8> {
+        let tag = exif::Field {
+            tag: exif::Tag::Orientation,
+            ifd_num: exif::In::PRIMARY,
+            value: exif::Value::Short(vec![orientation]),
+        };
+        let mut writer = exif::experimental::Writer::new();
+        writer.push_field(&tag);
+        let mut block = Cursor::new(Vec::new());
+        writer.write(&mut block, true).unwrap();
+        let mut jpeg = Vec::new();
+        let (width, height) = rgb.dimensions();
+        let encoder = JpegEncoder::new_with_quality(&mut jpeg, 95);
+        encode_with_exif(
+            encoder,
+            (rgb.as_raw(), ExtendedColorType::Rgb8),
+            width,
+            height,
+            Some(block.into_inner()),
+        )
+        .unwrap();
+        jpeg
     }
 
     #[test]
@@ -452,13 +432,9 @@ mod tests {
                 image::Rgb([240, 240, 240])
             }
         });
-        let mut jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut jpeg, 95)
-            .encode(rgb.as_raw(), 32, 16, ExtendedColorType::Rgb8)
-            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("portrait.jpg");
-        std::fs::write(&path, with_exif_orientation(&jpeg, 6)).unwrap();
+        std::fs::write(&path, jpeg_with_orientation(&rgb, 6)).unwrap();
 
         let loaded = FileImageRepository::default()
             .load(&ImageLocator::new(path.to_string_lossy()))
@@ -511,49 +487,41 @@ mod tests {
     }
 
     #[test]
-    fn save_with_metadata_embeds_exif() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("image.png");
-        let locator = ImageLocator::new(path.to_string_lossy());
-        let image = RgbaImage::filled(24, 16, [1, 2, 3, 255]);
+    fn exports_carry_metadata_in_every_format_with_exif() {
         let metadata = PhotoMetadata {
             camera: "Nikon FM2".to_owned(),
             film: "Kodak Portra 400".to_owned(),
+            iso: "400".to_owned(),
             ..PhotoMetadata::default()
         };
         let repository = FileImageRepository::default();
-        repository
-            .save_with_metadata(&locator, &image, Some(&metadata))
-            .unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        assert!(bytes.windows(4).any(|window| window == b"eXIf"));
-        assert!(String::from_utf8_lossy(&bytes).contains("Nikon FM2"));
-        let loaded = repository.load(&locator).unwrap();
-        assert_eq!(loaded.image.width(), 24);
-        assert_eq!(loaded.metadata.camera, "Nikon FM2");
-        assert_eq!(loaded.metadata.film, "Kodak Portra 400");
-    }
-
-    #[test]
-    fn load_reads_metadata_from_jpeg_and_webp() {
-        for extension in ["jpg", "webp"] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(format!("image.{extension}"));
-            let locator = ImageLocator::new(path.to_string_lossy());
-            let image = RgbaImage::filled(24, 16, [1, 2, 3, 255]);
-            let metadata = PhotoMetadata {
-                camera: "Nikon FM2".to_owned(),
-                iso: "400".to_owned(),
-                ..PhotoMetadata::default()
-            };
-            let repository = FileImageRepository::default();
+        let dir = tempfile::tempdir().unwrap();
+        for extension in ["png", "jpg", "webp"] {
+            let locator = ImageLocator::new(
+                dir.path()
+                    .join(format!("frame.{extension}"))
+                    .to_string_lossy(),
+            );
             repository
-                .save_with_metadata(&locator, &image, Some(&metadata))
+                .save_with_metadata(
+                    &locator,
+                    &RgbaImage::filled(24, 16, [1, 2, 3, 255]),
+                    Some(&metadata),
+                )
                 .unwrap();
             let loaded = repository.load(&locator).unwrap();
-            assert_eq!(loaded.metadata.camera, "Nikon FM2");
-            assert_eq!(loaded.metadata.iso, "400");
+            assert_eq!(loaded.image.width(), 24, "{extension}");
+            assert_eq!(loaded.metadata, metadata, "{extension}");
         }
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -565,12 +533,7 @@ mod tests {
         FileImageRepository::default()
             .save(&locator, &image)
             .unwrap();
-        let mut entries: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        entries.sort();
-        assert_eq!(entries, ["image.png"]);
+        assert_eq!(file_names(dir.path()), ["image.png"]);
     }
 
     #[test]
@@ -584,12 +547,7 @@ mod tests {
             .save(&locator, &image)
             .unwrap_err();
         assert!(matches!(error, CoreError::Io { .. }));
-        let mut entries: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        entries.sort();
-        assert_eq!(entries, ["image.png"]);
+        assert_eq!(file_names(dir.path()), ["image.png"]);
     }
 
     #[test]

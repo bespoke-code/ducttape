@@ -9,12 +9,11 @@ description = "Filesystem image repository and CPU compositor adapters"
 [dependencies]
 stitch-domain.workspace = true
 image.workspace = true
+kamadak-exif.workspace = true
 libmimalloc-sys.workspace = true
 rayon.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+thiserror.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"
