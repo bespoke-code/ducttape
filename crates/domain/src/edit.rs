@@ -477,8 +477,8 @@ impl CropSelection {
         let bottom = (self.bottom.clamp(0.0, 1.0) * height).round() as u32;
         let x = left.min(source_width.saturating_sub(1));
         let y = top.min(source_height.saturating_sub(1));
-        let width = right.saturating_sub(x).min(source_width - x);
-        let height = bottom.saturating_sub(y).min(source_height - y);
+        let width = right.saturating_sub(x);
+        let height = bottom.saturating_sub(y);
         (width >= MIN_CROP_SIZE && height >= MIN_CROP_SIZE).then_some(CropRect {
             x,
             y,
@@ -2048,6 +2048,36 @@ mod crop_selection_tests {
         assert_near(
             centre.turned((400, 400), 0.0, 1.0),
             selection(0.4017199, 0.4017199, 0.59828013, 0.59828013),
+        );
+    }
+
+    #[test]
+    fn an_off_centre_selection_turns_around_the_photo_centre() {
+        let corner = selection(0.1, 0.2, 0.3, 0.5);
+        assert_near(
+            corner.turned((400, 300), 0.0, 5.0),
+            selection(0.13383207, 0.19973817, 0.32206738, 0.46919924),
+        );
+        assert_near(
+            selection(0.6, 0.1, 0.9, 0.3).turned((400, 300), 0.0, 350.0),
+            selection(0.5512386, 0.127404, 0.8202969, 0.29178756),
+        );
+        // A quarter turn from a straightened photo swaps the sides too.
+        assert_near(
+            corner.turned((400, 300), 10.0, 100.0),
+            selection(0.5, 0.099999994, 0.8000001, 0.3),
+        );
+        assert_near(
+            corner.turned((400, 300), 30.0, 120.0),
+            selection(0.57786804, 0.151912, 0.72213197, 0.24808797),
+        );
+    }
+
+    #[test]
+    fn a_selection_that_leaves_the_turned_photo_moves_back_in() {
+        assert_near(
+            selection(0.0, 0.0, 0.2, 0.2).turned((400, 300), 0.0, 45.0),
+            selection(0.40551502, 0.050227016, 0.48020512, 0.1498138),
         );
     }
 
