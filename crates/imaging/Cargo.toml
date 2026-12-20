@@ -9,7 +9,7 @@ description = "Filesystem image repository and CPU compositor adapters"
 [dependencies]
 stitch-domain.workspace = true
 image.workspace = true
-log.workspace = true
+libmimalloc-sys.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 

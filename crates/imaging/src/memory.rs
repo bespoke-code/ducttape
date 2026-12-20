@@ -1,4 +1,5 @@
-//! Memory limit derived from the physical memory of the machine.
+//! Memory limit derived from the physical memory of the machine, and the
+//! release of freed memory to the operating system.
 
 /// Upper limit for the memory the application plans to use.
 pub const MAX_AUTOMATIC_LIMIT: u64 = 4 << 30;
@@ -49,29 +50,16 @@ fn physical_memory() -> Option<u64> {
     None
 }
 
-/// Gives the freed memory that the allocator keeps cached back to the
-/// operating system. Call it after an import, a stitch or an export, when
-/// the decode buffers of the frames are free.
+/// Gives the pages that mimalloc keeps for freed decode buffers back to the
+/// operating system. Call it on the UI thread after an import, a stitch or an
+/// export: a call from a new thread does not reach the pages. It takes a few
+/// milliseconds. The worker threads that freed the buffers are gone by then,
+/// so the allocator does not purge their pages by itself.
 pub fn release_free_memory() {
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-        }
-        // SAFETY: a null zone means all zones and a goal of 0 means as much as possible.
-        #[allow(unsafe_code)]
-        let released = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-        log::debug!("gave {released} bytes of freed memory back to the system");
-    }
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        extern "C" {
-            fn malloc_trim(pad: usize) -> std::ffi::c_int;
-        }
-        // SAFETY: malloc_trim only releases free heap pages; a pad of 0 keeps no reserve.
-        #[allow(unsafe_code)]
-        let released = unsafe { malloc_trim(0) } != 0;
-        log::debug!("gave freed memory back to the system: {released}");
+    // SAFETY: mi_collect only returns free pages and keeps live allocations.
+    #[allow(unsafe_code)]
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
     }
 }
 

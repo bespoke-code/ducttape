@@ -1271,7 +1271,7 @@ impl ScanToImgApp {
             )),
             Err(error) => self.workbench.fail_stitch(error.to_string()),
         }
-        std::thread::spawn(stitch_imaging::release_free_memory);
+        stitch_imaging::release_free_memory();
     }
 
     fn thumbnail(&mut self, ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
@@ -2815,7 +2815,7 @@ impl ScanToImgApp {
             || self.import.is_some()
             || self.batch.is_some();
         if self.was_busy && !busy {
-            std::thread::spawn(stitch_imaging::release_free_memory);
+            stitch_imaging::release_free_memory();
         }
         self.was_busy = busy;
     }
