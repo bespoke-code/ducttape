@@ -53,10 +53,8 @@ fn solve_gains(images: &[&RgbaImage], overlaps: &[(usize, usize, Homography)]) -
             {
                 // The gain is multiplicative, so solve it in log space. Fitting
                 // `gain * level` directly would let the brightest bins decide
-                // the gain and leave the midtones dark.
-                if value < 8.0 || mapped < 8.0 {
-                    continue;
-                }
+                // the gain and leave the midtones dark. Bins start above the
+                // dark floor, so the logarithm is always finite.
                 let mut terms = Vec::with_capacity(2);
                 let mut equation_rhs = 0.0;
                 for (image, sample, sign) in [(query, value, 1.0), (target, mapped, -1.0)] {
@@ -457,6 +455,7 @@ mod tests {
             );
         }
         let curves = calibrate_color_curves(&images, &overlaps);
+        assert!(!curves[1].is_identity());
         for level in [16u8, 64, 128, 200, 250] {
             let mapped = curves[2].map([level; 3]);
             assert!(
@@ -464,6 +463,106 @@ mod tests {
                 "level {level} mapped to {mapped:?}"
             );
         }
+    }
+
+    fn solid(size: u32, level: u8, alpha: u8) -> RgbaImage {
+        RgbaImage::filled(size, size, [level, level, level, alpha])
+    }
+
+    #[test]
+    fn tone_bins_pair_query_levels_with_the_target_median_inside_the_border() {
+        let bins = |query: &RgbaImage, target: &RgbaImage, homography| {
+            overlap_tone_bins(query, target, &homography, 0)
+        };
+        let (query, target) = (solid(20, 100, 255), solid(20, 150, 255));
+        assert_eq!(
+            bins(&query, &target, Homography::identity()),
+            [(100.0, 150.0, 18.0)]
+        );
+        let shifted = bins(&query, &target, Homography::translation(5.0, 0.0));
+        assert_eq!(shifted, [(100.0, 150.0, (14.0f64 * 18.0).sqrt())]);
+        assert_eq!(
+            bins(
+                &solid(6, 24, 255),
+                &solid(6, 24, 255),
+                Homography::identity()
+            ),
+            [(28.0, 24.0, 4.0)]
+        );
+        for (query, target) in [
+            (solid(5, 100, 255), solid(5, 100, 255)),
+            (solid(20, 23, 255), solid(20, 100, 255)),
+            (solid(20, 100, 255), solid(20, 23, 255)),
+            (solid(20, 100, 0), solid(20, 100, 255)),
+            (solid(20, 100, 255), solid(20, 100, 0)),
+        ] {
+            assert!(bins(&query, &target, Homography::identity()).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_median_is_the_first_level_past_half_the_samples() {
+        let mut histogram = [0u32; 256];
+        histogram[10] = 2;
+        histogram[20] = 2;
+        assert_eq!(histogram_median(&histogram, 4), Some(20));
+        histogram[20] = 3;
+        assert_eq!(histogram_median(&histogram, 5), Some(20));
+        assert_eq!(histogram_median(&[0; 256], 0), None);
+    }
+
+    #[test]
+    fn curves_stay_rising_and_within_the_gain_limits() {
+        let falling: Vec<f64> = (0..CALIBRATION_KNOTS)
+            .map(|knot| 255.0 - knot_level(knot))
+            .collect();
+        let mut lut = [0u8; 256];
+        write_curve(&mut lut, &falling);
+        assert_eq!(
+            [lut[0], lut[1], lut[85], lut[86], lut[200], lut[255]],
+            [0, 2, 170, 170, 170, 170]
+        );
+        let line: Vec<f64> = (0..CALIBRATION_KNOTS)
+            .map(|knot| 1.25 * knot_level(knot))
+            .collect();
+        write_curve(&mut lut, &line);
+        assert_eq!([lut[40], lut[100], lut[220]], [50, 125, 255]);
+    }
+
+    #[test]
+    fn levels_interpolate_between_the_two_nearest_knots() {
+        let (knots, weights) = interpolation_weights(255.0 * 6.25 / 16.0);
+        assert_eq!((knots, weights), ([6, 7], [0.75, 0.25]));
+        assert_eq!(interpolation_weights(255.0), ([15, 16], [0.0, 1.0]));
+        assert_eq!(interpolation_weights(-5.0), ([0, 1], [1.0, 0.0]));
+    }
+
+    #[test]
+    fn equations_add_their_weighted_outer_product() {
+        let mut normal = DMatrix::zeros(2, 2);
+        let mut rhs = DVector::zeros(2);
+        accumulate_equation(&mut normal, &mut rhs, &[(0, 1.0), (1, -2.0)], 3.0, 3.0);
+        assert_eq!(
+            normal,
+            DMatrix::from_row_slice(2, 2, &[9.0, -18.0, -18.0, 36.0])
+        );
+        assert_eq!(rhs, DVector::from_column_slice(&[27.0, -54.0]));
+    }
+
+    #[test]
+    fn overlaps_naming_missing_or_identical_frames_are_ignored() {
+        let target = gradient(64, 64);
+        let darker = scaled(&target, [0.7; 3]);
+        let images = [&target, &darker];
+        let overlaps = [
+            (2, 0, Homography::identity()),
+            (0, 2, Homography::identity()),
+            (1, 1, Homography::identity()),
+        ];
+        assert_eq!(solve_gains(&images, &overlaps), [[1.0; 3]; 2]);
+        assert!(calibrate_color_curves(&images, &overlaps)
+            .iter()
+            .all(ColorCurve::is_identity));
     }
 
     #[test]
