@@ -37,8 +37,14 @@ test-mutants *args:
         exit 1
     fi
     image=scan-to-img-mutants
+    # One run at a time on this machine, from any checkout or agent.
+    while [ -n "$(docker ps -q --filter label=$image)" ]; do
+        echo "test-mutants: waiting for the mutation run in progress" >&2
+        sleep 30
+    done
+    work="scan-to-img-work-$(printf %s "$PWD" | shasum | cut -c1-8)"
     docker build -q -t "$image" -f docker/mutants.Dockerfile docker >/dev/null
-    for volume in scan-to-img-cargo scan-to-img-work; do
+    for volume in scan-to-img-cargo "$work"; do
         if ! docker volume inspect "$volume" >/dev/null 2>&1; then
             docker volume create "$volume" >/dev/null
             docker run --rm --user 0 -v "$volume:/volume" "$image" chmod 777 /volume
@@ -48,11 +54,11 @@ test-mutants *args:
     docker run --rm --user "$user" -v "$PWD:/src:ro" -v scan-to-img-cargo:/cargo -w /src \
         "$image" cargo fetch --locked --quiet
     mkdir -p target/mutants
-    docker run --rm --read-only --network none --cap-drop ALL \
+    docker run --rm --label "$image" --read-only --network none --cap-drop ALL \
         --security-opt no-new-privileges --user "$user" \
         -e HOME=/work -e TMPDIR=/work -e CARGO_NET_OFFLINE=true \
         -v "$PWD:/src:ro" -v "$PWD/target/mutants:/out" \
-        -v scan-to-img-cargo:/cargo -v scan-to-img-work:/work -w /src \
+        -v scan-to-img-cargo:/cargo -v "$work:/work" -w /src \
         "$image" cargo mutants --output /out "$@"
 
 # Run every check, then the mutation tests. Not part of the push hook.
