@@ -21,6 +21,9 @@ log.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.21", default-features = false }
 rfd = { version = "0.18", default-features = false }
+# Already built for winit; used to give the window a unified toolbar.
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSToolbar", "NSWindow"] }
 
 [dev-dependencies]
 tempfile.workspace = true

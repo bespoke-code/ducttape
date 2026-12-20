@@ -1,12 +1,12 @@
-//! Use case: load images into a project and export results.
+//! Use case: load frames into a roll and export results.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
 use stitch_domain::{
-    CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadEstimate, LoadedImage,
-    PhotoMetadata, Project, RgbaImage, SaveOptions, MAX_IMAGES,
+    CoreResult, ImageId, ImageLocator, ImageRepository, LoadEstimate, LoadedImage, PhotoMetadata,
+    RgbaImage, Roll, SaveOptions,
 };
 
 /// Memory the service may use for loaded images when no budget is given.
@@ -14,12 +14,12 @@ pub const DEFAULT_MEMORY_BUDGET: u64 = 4 << 30;
 
 /// Application service around image persistence.
 #[derive(Clone)]
-pub struct ProjectService {
+pub struct RollService {
     repository: Arc<dyn ImageRepository>,
     memory_budget: u64,
 }
 
-impl ProjectService {
+impl RollService {
     pub fn new(repository: Arc<dyn ImageRepository>) -> Self {
         Self {
             repository,
@@ -27,7 +27,7 @@ impl ProjectService {
         }
     }
 
-    /// Limits the memory that the project images and the decodes in flight
+    /// Limits the memory that the roll frames and the decodes in flight
     /// may use together. Fewer images decode at once on a smaller budget.
     pub fn with_memory_budget(mut self, bytes: u64) -> Self {
         self.memory_budget = bytes;
@@ -38,38 +38,34 @@ impl ProjectService {
         &self.repository
     }
 
-    /// Loads all locators and appends them to the project.
+    /// Loads all locators and appends them to the roll.
     ///
     /// Loading is transactional per call: if any image fails to load, the
-    /// project is left untouched. Capacity is checked before decoding.
+    /// roll is left untouched.
     pub fn add_images(
         &self,
-        project: &mut Project,
+        roll: &mut Roll,
         locators: &[ImageLocator],
     ) -> CoreResult<Vec<ImageId>> {
-        let added = self.add_images_with_metadata(project, locators)?;
+        let added = self.add_images_with_metadata(roll, locators)?;
         Ok(added.into_iter().map(|(id, _)| id).collect())
     }
 
     /// Loads images and returns the metadata read from each file.
     pub fn add_images_with_metadata(
         &self,
-        project: &mut Project,
+        roll: &mut Roll,
         locators: &[ImageLocator],
     ) -> CoreResult<Vec<(ImageId, PhotoMetadata)>> {
         if locators.is_empty() {
             return Ok(Vec::new());
         }
-        if locators.len() > project.remaining_slots() {
-            return Err(CoreError::TooManyImages { max: MAX_IMAGES });
-        }
-
-        let loaded = self.load_all(project, locators)?;
+        let loaded = self.load_all(roll, locators)?;
 
         let mut added = Vec::with_capacity(loaded.len());
         for image in loaded {
             let metadata = image.metadata.clone();
-            let id = project.add_loaded(image)?;
+            let id = roll.add_loaded(image);
             added.push((id, metadata));
         }
         Ok(added)
@@ -79,12 +75,8 @@ impl ProjectService {
     ///
     /// Decoding a large scan is single-threaded and takes most of the load
     /// time, so a few workers cut opening a folder by several times.
-    fn load_all(
-        &self,
-        project: &Project,
-        locators: &[ImageLocator],
-    ) -> CoreResult<Vec<LoadedImage>> {
-        let workers = self.load_workers(project, locators);
+    fn load_all(&self, roll: &Roll, locators: &[ImageLocator]) -> CoreResult<Vec<LoadedImage>> {
+        let workers = self.load_workers(roll, locators);
         if workers <= 1 {
             return locators
                 .iter()
@@ -128,11 +120,11 @@ impl ProjectService {
 
     /// How many decodes fit in the memory budget at once.
     ///
-    /// The project images and the new images stay in memory regardless. Each
+    /// The roll frames and the new images stay in memory regardless. Each
     /// decode in flight needs its transient buffers on top, so the rest of the
     /// budget divided by the largest transient need gives the worker count.
     /// One worker always runs, even when the images alone exceed the budget.
-    fn load_workers(&self, project: &Project, locators: &[ImageLocator]) -> usize {
+    fn load_workers(&self, roll: &Roll, locators: &[ImageLocator]) -> usize {
         let cores = thread::available_parallelism()
             .map(|count| count.get())
             .unwrap_or(1);
@@ -145,7 +137,7 @@ impl ProjectService {
             .map(|estimate| estimate.peak.saturating_sub(estimate.retained))
             .max()
             .unwrap_or(0);
-        let resident: u64 = project
+        let resident: u64 = roll
             .images()
             .iter()
             .map(|image| image_bytes(&image.image) + image_bytes(&image.thumbnail))
@@ -195,6 +187,7 @@ fn image_bytes(image: &RgbaImage) -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use stitch_domain::CoreError;
 
     /// Records how many loads overlap and fails one named locator.
     #[derive(Default)]
@@ -244,35 +237,35 @@ mod tests {
             ..SlowRepository::default()
         });
         // Eight images keep 8,000 bytes; 4,000 more fit two transient decodes.
-        let service = ProjectService::new(repository.clone()).with_memory_budget(12_000);
+        let service = RollService::new(repository.clone()).with_memory_budget(12_000);
         let locators: Vec<ImageLocator> =
             (0..8).map(|i| ImageLocator::new(i.to_string())).collect();
-        let mut project = Project::new();
+        let mut roll = Roll::new();
         assert_eq!(
-            service.load_workers(&project, &locators),
+            service.load_workers(&roll, &locators),
             2.min(
                 thread::available_parallelism()
                     .map(|c| c.get())
                     .unwrap_or(1)
             )
         );
-        service.add_images(&mut project, &locators).unwrap();
+        service.add_images(&mut roll, &locators).unwrap();
         assert!(repository.peak.load(Ordering::SeqCst) <= 2);
 
-        let tight = ProjectService::new(repository).with_memory_budget(1_000);
-        assert_eq!(tight.load_workers(&Project::new(), &locators), 1);
+        let tight = RollService::new(repository).with_memory_budget(1_000);
+        assert_eq!(tight.load_workers(&Roll::new(), &locators), 1);
     }
 
     #[test]
     fn images_load_in_parallel_and_keep_their_order() {
         let repository = Arc::new(SlowRepository::default());
-        let service = ProjectService::new(repository.clone());
+        let service = RollService::new(repository.clone());
         let locators: Vec<ImageLocator> =
             (0..8).map(|i| ImageLocator::new(i.to_string())).collect();
-        let mut project = Project::new();
-        service.add_images(&mut project, &locators).unwrap();
+        let mut roll = Roll::new();
+        service.add_images(&mut roll, &locators).unwrap();
 
-        let order: Vec<u8> = project
+        let order: Vec<u8> = roll
             .images()
             .iter()
             .map(|image| image.image.pixel(0, 0)[0])
@@ -291,14 +284,14 @@ mod tests {
     }
 
     #[test]
-    fn one_failed_load_leaves_the_project_unchanged() {
-        let service = ProjectService::new(Arc::new(SlowRepository::default()));
+    fn one_failed_load_leaves_the_roll_unchanged() {
+        let service = RollService::new(Arc::new(SlowRepository::default()));
         let locators = ["0", "1", "broken", "3"].map(ImageLocator::new);
-        let mut project = Project::new();
+        let mut roll = Roll::new();
         assert!(matches!(
-            service.add_images(&mut project, &locators),
+            service.add_images(&mut roll, &locators),
             Err(CoreError::NotFound(_))
         ));
-        assert!(project.is_empty());
+        assert!(roll.is_empty());
     }
 }

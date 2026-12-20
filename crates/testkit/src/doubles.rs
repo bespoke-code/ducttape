@@ -389,7 +389,7 @@ pub struct InMemoryCompositor;
 impl Compositor for InMemoryCompositor {
     fn composite(&self, layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<RgbaImage> {
         if layers.is_empty() {
-            return Err(CoreError::EmptyProject);
+            return Err(CoreError::EmptyRoll);
         }
         let width = options.canvas_width.max(1);
         let height = options.canvas_height.max(1);

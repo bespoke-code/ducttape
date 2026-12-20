@@ -7,7 +7,7 @@ use stitch_domain::{
     Clock, ColorCurve, Compositor, CoreError, CoreResult, FeatureExtractor, FeatureMatcher,
     FeatureSet, Homography, HomographyEstimate, HomographyEstimator, ImageId, ImagePlacement,
     PairDiagnostics, Point, ProgressSink, RgbaImage, SourceImage, StitchDiagnostics, StitchOptions,
-    StitchProgress, StitchResult, StitchStage, WarpOptions, MAX_IMAGES,
+    StitchProgress, StitchResult, StitchStage, WarpOptions, MAX_PANORAMA_FRAMES,
 };
 
 use crate::bundle::{refine_transforms, PairLink};
@@ -138,10 +138,12 @@ impl StitchService {
         progress: &dyn ProgressSink,
     ) -> CoreResult<StitchResult> {
         if images.is_empty() {
-            return Err(CoreError::EmptyProject);
+            return Err(CoreError::EmptyRoll);
         }
-        if images.len() > MAX_IMAGES {
-            return Err(CoreError::TooManyImages { max: MAX_IMAGES });
+        if images.len() > MAX_PANORAMA_FRAMES {
+            return Err(CoreError::TooManyImages {
+                max: MAX_PANORAMA_FRAMES,
+            });
         }
         let options = options.clone().sanitized();
         let started = self.clock.now_ms();
@@ -976,7 +978,7 @@ mod tests {
             }
         }
         let repo = Arc::new(Repo(Mutex::new(None)));
-        let service = crate::ProjectService::new(repo.clone());
+        let service = crate::RollService::new(repo.clone());
         let image = RgbaImage::filled(3, 2, [1, 2, 3, 255]);
         service
             .export(&ImageLocator::new("out.png"), &image)

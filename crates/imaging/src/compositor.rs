@@ -124,7 +124,7 @@ impl PreparedLayer {
 impl Compositor for BilinearCompositor {
     fn composite(&self, layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<RgbaImage> {
         if layers.is_empty() {
-            return Err(CoreError::EmptyProject);
+            return Err(CoreError::EmptyRoll);
         }
         if options.canvas_width == 0 || options.canvas_height == 0 {
             return Err(CoreError::Compositing(
