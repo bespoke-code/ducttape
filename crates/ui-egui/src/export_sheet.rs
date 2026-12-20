@@ -68,15 +68,12 @@ impl Location {
     }
 }
 
-fn export_folder(parent: &Path, folder_name: &str) -> PathBuf {
-    parent.join(folder_name)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExportSheetAction {
     ChooseFolder,
+    /// Export into the roll folder in `parent`.
     Export {
-        folder: PathBuf,
+        parent: PathBuf,
         format: SaveFormat,
         quality: u8,
     },
@@ -167,7 +164,7 @@ impl ExportSheet {
             let parent = parent?;
             self.open = false;
             return Some(ExportSheetAction::Export {
-                folder: export_folder(&parent, folder_name),
+                parent,
                 format: self.format,
                 quality: self.quality,
             });
@@ -428,14 +425,6 @@ mod tests {
         assert_eq!(location.path_in(Path::new("/home/ada")), folder);
         assert_eq!(location.path(), Some(folder));
         assert_eq!(location.label(), "Scans");
-    }
-
-    #[test]
-    fn export_folder_is_roll_folder_in_parent() {
-        assert_eq!(
-            export_folder(Path::new("/home/ada/Pictures"), "Roll 12"),
-            PathBuf::from("/home/ada/Pictures/Roll 12")
-        );
     }
 
     #[test]

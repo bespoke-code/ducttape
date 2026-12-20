@@ -9,7 +9,6 @@
 //! Keys: Return chooses, Escape cancels, Up and Down move the highlight,
 //! Control-L, `/` or `~` opens Go to Folder, and Control-H shows hidden files.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -17,16 +16,8 @@ use std::time::SystemTime;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, Context, FontId, Key, Modifiers, RichText, Sense, Stroke};
-
-pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
-
-/// Camera RAW extensions. They are listed here only to explain why they are
-/// skipped, because this build has no RAW decoder.
-pub(crate) const RAW_EXTENSIONS: &[&str] = &[
-    "3fr", "ari", "arw", "bay", "cr2", "cr3", "crw", "dcr", "dng", "erf", "fff", "iiq", "k25",
-    "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2",
-    "srf", "srw", "x3f",
-];
+use stitch_application::{is_raw_scan, is_supported_scan};
+use stitch_domain::compare_names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogMode {
@@ -869,7 +860,7 @@ impl FileDialog {
                     let path = entry.path();
                     let metadata = std::fs::metadata(&path).ok();
                     let is_dir = metadata.as_ref().is_some_and(|metadata| metadata.is_dir());
-                    let supported = is_supported_image(&path);
+                    let supported = is_supported_scan(&path);
                     let enabled = is_dir
                         || (!self.mode.picks_folder()
                             && (supported || self.mode == DialogMode::SaveImage));
@@ -955,50 +946,6 @@ fn resolve_location(current: &Path, text: &str) -> PathBuf {
     }
 }
 
-/// Orders names as Finder does: case is ignored and digit runs compare by
-/// value, so FSC_9 comes before FSC_10.
-pub(crate) fn compare_names(left: &str, right: &str) -> Ordering {
-    let mut left_chars = left.chars().flat_map(char::to_lowercase).peekable();
-    let mut right_chars = right.chars().flat_map(char::to_lowercase).peekable();
-    loop {
-        match (left_chars.peek().copied(), right_chars.peek().copied()) {
-            (None, None) => return left.cmp(right),
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(l), Some(r)) if l.is_ascii_digit() && r.is_ascii_digit() => {
-                let left_number = take_digits(&mut left_chars);
-                let right_number = take_digits(&mut right_chars);
-                let left_value = left_number.trim_start_matches('0');
-                let right_value = right_number.trim_start_matches('0');
-                let order = left_value
-                    .len()
-                    .cmp(&right_value.len())
-                    .then_with(|| left_value.cmp(right_value))
-                    .then_with(|| left_number.len().cmp(&right_number.len()));
-                if order != Ordering::Equal {
-                    return order;
-                }
-            }
-            (Some(l), Some(r)) => {
-                if l != r {
-                    return l.cmp(&r);
-                }
-                left_chars.next();
-                right_chars.next();
-            }
-        }
-    }
-}
-
-fn take_digits(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> String {
-    let mut digits = String::new();
-    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
-        digits.push(digit);
-    }
-    digits
-}
-
-/// Lays out one line of text that ends in "…" when it is wider than `width`.
 fn elided(
     painter: &egui::Painter,
     text: String,
@@ -1140,7 +1087,7 @@ fn kind_label(path: &Path, is_dir: bool) -> String {
     match path.extension().and_then(|extension| extension.to_str()) {
         Some(extension) => {
             let upper = extension.to_ascii_uppercase();
-            if is_supported_image(path) || is_raw_image(path) {
+            if is_supported_scan(path) || is_raw_scan(path) {
                 format!("{upper} image")
             } else {
                 format!("{upper} file")
@@ -1320,69 +1267,9 @@ fn draw_file_icon(painter: &egui::Painter, center: egui::Pos2, is_dir: bool) {
     }
 }
 
-pub(crate) fn is_supported_image(path: &Path) -> bool {
-    extension_in(path, IMAGE_EXTENSIONS)
-}
-
-pub(crate) fn is_raw_image(path: &Path) -> bool {
-    extension_in(path, RAW_EXTENSIONS)
-}
-
-fn extension_in(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| {
-            let extension = extension.to_ascii_lowercase();
-            extensions.contains(&extension.as_str())
-        })
-        .unwrap_or(false)
-}
-
-pub(crate) fn folder_has_raw_images(path: &Path) -> bool {
-    std::fs::read_dir(path)
-        .map(|reader| {
-            reader
-                .flatten()
-                .any(|entry| entry.path().is_file() && is_raw_image(&entry.path()))
-        })
-        .unwrap_or(false)
-}
-
-/// Collects the supported images of a folder, sorted by name.
-pub(crate) fn images_in_folder(path: &Path) -> Vec<PathBuf> {
-    let mut images: Vec<PathBuf> = std::fs::read_dir(path)
-        .map(|reader| {
-            reader
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_file() && is_supported_image(path))
-                .collect()
-        })
-        .unwrap_or_default();
-    images.sort_by(|left, right| {
-        let name = |path: &PathBuf| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        compare_names(&name(left), &name(right))
-    });
-    images
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn separates_raw_from_supported_extensions() {
-        assert!(is_supported_image(Path::new("scan.JPG")));
-        assert!(is_supported_image(Path::new("scan.tiff")));
-        assert!(!is_supported_image(Path::new("scan.CR3")));
-        assert!(is_raw_image(Path::new("scan.CR3")));
-        assert!(is_raw_image(Path::new("scan.nef")));
-        assert!(!is_raw_image(Path::new("scan.png")));
-    }
 
     #[test]
     fn formats_follow_the_extension() {
@@ -1428,29 +1315,6 @@ mod tests {
     }
 
     #[test]
-    fn frame_names_sort_by_number() {
-        let mut names = [
-            "FSC_10.jpg",
-            "fsc_9.jpg",
-            "FSC_009.jpg",
-            "Frame 2",
-            "frame 1",
-        ];
-        names.sort_by(|left, right| compare_names(left, right));
-        assert_eq!(
-            names,
-            [
-                "frame 1",
-                "Frame 2",
-                "fsc_9.jpg",
-                "FSC_009.jpg",
-                "FSC_10.jpg"
-            ]
-        );
-        assert_eq!(compare_names("Roll", "roll"), "Roll".cmp("roll"));
-    }
-
-    #[test]
     fn arrow_keys_skip_disabled_rows() {
         let enabled = [1, 2, 5];
         assert_eq!(next_row(&enabled, None, 1), Some(1));
@@ -1483,14 +1347,5 @@ mod tests {
             resolve_location(current, "~roll"),
             PathBuf::from("/scans/roll-12/~roll")
         );
-    }
-
-    #[test]
-    fn finds_raw_files_in_a_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("frame.CR2"), b"raw").unwrap();
-        assert!(folder_has_raw_images(dir.path()));
-        std::fs::write(dir.path().join("frame.png"), b"png").unwrap();
-        assert!(is_supported_image(&dir.path().join("frame.png")));
     }
 }

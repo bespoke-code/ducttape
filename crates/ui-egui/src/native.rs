@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::dialog::{DialogMode, DialogOutcome, SaveFormat, IMAGE_EXTENSIONS};
+use stitch_application::SCAN_EXTENSIONS;
+
+use crate::dialog::{DialogMode, DialogOutcome, SaveFormat};
 
 /// Runs the system panel for `mode` and returns the user's choice. The panel
 /// is application-modal, so the frame resumes after it closes.
@@ -17,7 +19,7 @@ pub(crate) fn run(
     }
     match mode {
         DialogMode::AddImages => panel
-            .add_filter("Images", IMAGE_EXTENSIONS)
+            .add_filter("Images", SCAN_EXTENSIONS)
             .pick_files()
             .map(DialogOutcome::AddImages),
         DialogMode::OpenFolder => panel.pick_folder().map(DialogOutcome::OpenFolder),
