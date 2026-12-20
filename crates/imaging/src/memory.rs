@@ -79,8 +79,8 @@ mod tests {
         assert_eq!(limit_for(Some(8 << 30)), 4 << 30);
         assert_eq!(limit_for(Some(32 << 30)), 4 << 30);
         assert_eq!(limit_for(Some(4 << 30)), 2 << 30);
-        assert_eq!(limit_for(None), FALLBACK_LIMIT);
-        assert_eq!(limit_for(Some(0)), FALLBACK_LIMIT);
+        assert_eq!(limit_for(None), 2 << 30);
+        assert_eq!(limit_for(Some(0)), 2 << 30);
     }
 
     #[test]
@@ -98,8 +98,10 @@ mod tests {
     }
 
     #[test]
-    fn this_machine_reports_a_limit_below_the_maximum() {
-        let limit = automatic_memory_limit();
-        assert!(limit > 0 && limit <= MAX_AUTOMATIC_LIMIT);
+    fn this_machine_reports_its_memory_and_a_limit_from_it() {
+        let physical = physical_memory().expect("the memory of a macOS or Linux machine");
+        assert!(physical >= 1 << 30, "{physical} bytes");
+        assert_eq!(automatic_memory_limit(), limit_for(Some(physical)));
+        assert!(automatic_memory_limit() >= 512 << 20);
     }
 }

@@ -149,9 +149,78 @@ mod tests {
         }
     }
 
+    /// A JPEG start marker followed by `segments`.
+    fn stream(segments: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8];
+        segments
+            .iter()
+            .for_each(|segment| bytes.extend_from_slice(segment));
+        bytes
+    }
+
+    /// A marker segment with its big-endian length.
+    fn segment(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let length = (payload.len() + 2) as u16;
+        let mut bytes = vec![0xFF, kind];
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// A quantization table entry in zigzag order, as JPEG stores it.
+    fn table(destination: u8, natural: [u8; 64]) -> Vec<u8> {
+        let mut bytes = vec![destination];
+        bytes.extend(UNZIGZAG.iter().map(|&index| natural[index as usize]));
+        bytes
+    }
+
     #[test]
-    fn ignores_non_jpeg_data() {
-        assert_eq!(jpeg_quality(b"not a jpeg"), None);
+    fn the_luminance_table_is_found_past_other_markers_and_tables() {
+        let chroma = table(1, [99; 64]);
+        let wide = [&[0x10u8][..], &[0; 128]].concat();
+        let luma = table(0, scaled_luma(60));
+        let tables = [chroma, wide, luma].concat();
+        let bytes = stream(&[
+            &segment(0xE0, b"JFIF\0"),
+            &[0xFF, 0xFF, 0xD0, 0xFF, 0x01],
+            &segment(0xDB, &tables),
+        ]);
+        assert_eq!(find_luma_table(&bytes), Some(scaled_luma(60)));
+        assert_eq!(jpeg_quality(&bytes), Some(60));
+    }
+
+    #[test]
+    fn streams_without_a_readable_luminance_table_have_no_quality() {
+        let luma = segment(0xDB, &table(0, scaled_luma(60)));
+        for bytes in [
+            b"not a jpeg".to_vec(),
+            stream(&[&[0xFF, 0xDA], &luma]),
+            stream(&[&[0xFF, 0xD9], &luma]),
+            stream(&[&[0x00, 0xDB], &luma]),
+            stream(&[&[0xFF, 0xE0, 0x00, 0x01], &luma]),
+            stream(&[&luma[..40]]),
+            stream(&[&segment(0xDB, &[&[0x20u8][..], &[0; 64]].concat())]),
+            stream(&[&segment(0xDB, &table(1, scaled_luma(60)))]),
+        ] {
+            assert_eq!(
+                jpeg_quality(&bytes),
+                None,
+                "{:02X?}",
+                &bytes[..bytes.len().min(8)]
+            );
+        }
+    }
+
+    #[test]
+    fn custom_tables_match_the_nearest_standard_quality_within_a_tolerance() {
+        let mut near = scaled_luma(50);
+        near.iter_mut().for_each(|value| *value += 4);
+        let bytes = |natural| stream(&[&segment(0xDB, &table(0, natural))]);
+        assert_eq!(jpeg_quality(&bytes(near)), Some(48));
+        let mut far = scaled_luma(50);
+        far.iter_mut().step_by(2).for_each(|value| *value = 255);
+        assert_eq!(jpeg_quality(&bytes(far)), None);
+        assert_eq!(jpeg_quality(&bytes([1; 64])), Some(100));
     }
 
     #[test]
