@@ -215,9 +215,19 @@ mod tests {
     }
 
     #[test]
+    fn a_dense_matrix_times_its_inverse_is_the_identity() {
+        let h = Homography::from_rows([[2.0, 1.0, 5.0], [0.5, 3.0, -2.0], [0.25, 0.5, 1.0]]);
+        for product in [h.then(&h.inverse().unwrap()), h.inverse().unwrap().then(&h)] {
+            for (actual, expected) in product.m.iter().zip(Homography::identity().m) {
+                assert!((actual - expected).abs() < 1e-12, "{product:?}");
+            }
+        }
+    }
+
+    #[test]
     fn determinants_scale_areas() {
-        let h = Homography::from_rows([[2.0, 1.0, 5.0], [0.5, 3.0, -2.0], [0.25, 0.0, 1.0]]);
-        assert_eq!(h.determinant(), 1.25);
+        let h = Homography::from_rows([[2.0, 1.0, 5.0], [0.5, 3.0, -2.0], [0.25, 0.5, 1.0]]);
+        assert_eq!(h.determinant(), 4.5);
         assert_eq!(
             Homography::scale(2.0, 3.0)
                 .then(&Homography::rotation(30.0))
@@ -238,5 +248,22 @@ mod tests {
         let mut broken = Homography::identity();
         broken.m[7] = f64::NAN;
         assert!(!broken.is_finite());
+
+        let horizon = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, -1.0]]);
+        assert_eq!(horizon.transform(Point::new(1.0, 5.0)), None);
+        assert_eq!(horizon.transform(Point::new(1.0 + 1e-13, 5.0)), None);
+        assert_eq!(horizon.transform(Point::new(f64::NAN, 5.0)), None);
+        assert_eq!(
+            horizon.transform(Point::new(2.0, 5.0)),
+            Some(Point::new(2.0, 5.0))
+        );
+        let huge = Homography::scale(1e300, 1.0).then(&Homography::scale(1e300, 1.0));
+        assert_eq!(huge.transform(Point::new(1.0, 1.0)), None);
+        assert_eq!(
+            Homography::scale(1.0, 1e300)
+                .then(&Homography::scale(1.0, 1e300))
+                .transform(Point::new(1.0, 1.0)),
+            None
+        );
     }
 }
