@@ -99,7 +99,7 @@ fn solve_gains(images: &[&RgbaImage], overlaps: &[(usize, usize, Homography)]) -
 /// prior would bend the whole frame to fit that corner and flatten its tones.
 /// The gain line absorbs the exposure, and the spline only departs from it
 /// where several overlaps agree.
-pub fn calibrate_color_curves(
+pub(crate) fn calibrate_color_curves(
     images: &[&RgbaImage],
     overlaps: &[(usize, usize, Homography)],
 ) -> Vec<ColorCurve> {

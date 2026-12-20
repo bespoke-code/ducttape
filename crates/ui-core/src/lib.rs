@@ -478,7 +478,7 @@ impl Workbench {
         )
     }
 
-    pub fn panorama_result(&self, id: PanoramaId) -> Option<&StitchedPanorama> {
+    pub(crate) fn panorama_result(&self, id: PanoramaId) -> Option<&StitchedPanorama> {
         self.work.get(&id).and_then(|work| work.result.as_ref())
     }
 
@@ -852,7 +852,7 @@ impl Workbench {
     }
 
     /// Descriptive metadata for one frame.
-    pub fn image_metadata(&self, id: ImageId) -> PhotoMetadata {
+    pub(crate) fn image_metadata(&self, id: ImageId) -> PhotoMetadata {
         self.metadata.get(&id).cloned().unwrap_or_default()
     }
 
@@ -875,7 +875,7 @@ impl Workbench {
         }
     }
 
-    pub fn update_image_metadata(&mut self, id: ImageId, metadata: PhotoMetadata) {
+    pub(crate) fn update_image_metadata(&mut self, id: ImageId, metadata: PhotoMetadata) {
         if self.roll.get(id).is_none() {
             return;
         }
@@ -1002,7 +1002,7 @@ impl Workbench {
         }
     }
 
-    pub fn update_edits(&mut self, id: ImageId, settings: EditSettings) {
+    pub(crate) fn update_edits(&mut self, id: ImageId, settings: EditSettings) {
         if self.roll.get(id).is_none() {
             return;
         }

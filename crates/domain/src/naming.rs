@@ -13,7 +13,7 @@ pub const FILE_PREFIX: &str = "FSC";
 pub const UNTITLED_ROLL: &str = "Untitled Roll";
 
 /// `FSC_001`: the default name of the roll item at `rank`, counted from 1.
-pub fn default_name(rank: usize) -> String {
+pub(crate) fn default_name(rank: usize) -> String {
     format!("{FILE_PREFIX}_{rank:03}")
 }
 

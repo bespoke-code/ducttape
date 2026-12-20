@@ -90,7 +90,7 @@ impl StitchService {
     /// used only when no pair produces an acceptable homography, which lets a
     /// user align featureless scans without losing automatic corrections for
     /// the rest.
-    pub fn stitch_with_manual(
+    pub(crate) fn stitch_with_manual(
         &self,
         images: &[SourceImage],
         manual: &[Option<Homography>],

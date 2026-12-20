@@ -165,7 +165,7 @@ impl RgbaImage {
     }
 
     /// Resizes to exactly `width` x `height` using bilinear interpolation.
-    pub fn resize_to(&self, width: u32, height: u32) -> Self {
+    pub(crate) fn resize_to(&self, width: u32, height: u32) -> Self {
         if width == self.width && height == self.height {
             return self.clone();
         }
@@ -311,7 +311,7 @@ impl RgbaImage {
         self.resized_to_fit(max_dimension)
     }
 
-    pub fn total_pixels(&self) -> usize {
+    pub(crate) fn total_pixels(&self) -> usize {
         self.width as usize * self.height as usize
     }
 }

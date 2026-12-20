@@ -517,7 +517,7 @@ impl EditSettings {
     }
 
     /// True when rotation and flips leave the photo as it is.
-    pub fn orientation_is_identity(&self) -> bool {
+    pub(crate) fn orientation_is_identity(&self) -> bool {
         rotation_is_identity(self.rotation) && !self.flip_horizontal && !self.flip_vertical
     }
 

@@ -34,7 +34,7 @@ pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
 pub use geometry::{Homography, Point};
 pub use image::{GrayImage, RgbaImage};
 pub use metadata::PhotoMetadata;
-pub use naming::{default_name, file_stem, FILE_PREFIX, UNTITLED_ROLL};
+pub use naming::{file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, Compositor, FeatureExtractor, FeatureMatcher, HomographyEstimator, ImageRepository,
     LoadEstimate, LoadedImage, NoProgress, ProgressSink, SaveOptions, SharedCompositor,

@@ -26,7 +26,7 @@ impl Settings {
     }
 
     /// Shows the Memory section. Returns true when a value changed.
-    pub fn memory_section(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn memory_section(&mut self, ui: &mut egui::Ui) -> bool {
         let automatic_memory = self.automatic_memory;
         let memory = &mut self.config.memory;
         let before = memory.clone();

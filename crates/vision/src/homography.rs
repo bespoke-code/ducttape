@@ -28,7 +28,8 @@ impl Default for RansacHomographyEstimator {
 const RETRY_OFFSETS: [u64; 3] = [0, 0x2545_F491_4F6C_DD1D, 0x9E37_79B9_7F4A_7C15];
 
 impl RansacHomographyEstimator {
-    pub fn with_seed(seed: u64) -> Self {
+    #[cfg(test)]
+    fn with_seed(seed: u64) -> Self {
         Self { seed }
     }
 

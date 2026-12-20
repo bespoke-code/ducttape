@@ -17,7 +17,7 @@ pub struct CanvasPlan {
 
 /// Computes the union of all projected frame outlines, translates it to the
 /// origin and downscales it if it exceeds the configured limits.
-pub fn plan_canvas(
+pub(crate) fn plan_canvas(
     images: &[StitchFrame],
     transforms: &[Homography],
     options: &StitchOptions,

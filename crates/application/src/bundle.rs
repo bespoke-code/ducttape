@@ -35,7 +35,7 @@ struct Samples {
 ///
 /// `sizes` holds each image's pixel dimensions. Image zero stays the reference.
 /// The function returns the input unchanged when the links cannot be sampled.
-pub fn refine_transforms(
+pub(crate) fn refine_transforms(
     initial: &[Homography],
     sizes: &[(f64, f64)],
     links: &[PairLink],
