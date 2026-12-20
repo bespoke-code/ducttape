@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use stitch_application::{StitchService, SystemClock};
 use stitch_domain::{
-    laplacian_variance, FocusMap, ImageId, ImageLocator, ImageRepository, SourceImage,
+    laplacian_variance, FocusMap, ImageId, ImageLocator, ImageRepository, Scan, SourceImage,
     StitchOptions, StitchResult,
 };
 use stitch_imaging::{BilinearCompositor, FileImageRepository};
@@ -57,7 +57,7 @@ fn load(paths: &[PathBuf]) -> Vec<SourceImage> {
                 id: ImageId(index as u64 + 1),
                 name: loaded.name,
                 locator: loaded.locator,
-                image: Arc::new(loaded.image),
+                scan: Scan::decoded(loaded.image),
                 thumbnail: Arc::new(loaded.thumbnail),
                 jpeg_quality: loaded.jpeg_quality,
             }
@@ -172,7 +172,7 @@ fn real_scans_expose_soft_frames_without_losing_sharpness() {
     let images = load(&paths);
     let scores: Vec<f64> = images
         .iter()
-        .map(|image| focus_at_analysis_scale(&image.image))
+        .map(|image| focus_at_analysis_scale(&image.scan.decode().unwrap()))
         .collect();
     let sharp_median = median(&scores);
     assert!(scores.iter().all(|&score| score > 0.0));
@@ -183,7 +183,7 @@ fn real_scans_expose_soft_frames_without_losing_sharpness() {
 
     let source_tiles: Vec<f64> = images
         .iter()
-        .map(|image| tile_focus_at_analysis_scale(&image.image))
+        .map(|image| tile_focus_at_analysis_scale(&image.scan.decode().unwrap()))
         .collect();
     let source_tile_median = median(&source_tiles);
 
@@ -231,8 +231,8 @@ fn real_scans_blend_overlaps_without_visible_steps() {
         };
         let query_to_target = target_inverse.then(&result.placements[query].homography);
         let report = overlap_agreement(
-            images[query].image.as_ref(),
-            images[target].image.as_ref(),
+            images[query].scan.decode().unwrap().as_ref(),
+            images[target].scan.decode().unwrap().as_ref(),
             &query_to_target,
             &result.placements[query].color,
             &result.placements[target].color,

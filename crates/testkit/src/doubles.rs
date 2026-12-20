@@ -9,7 +9,7 @@ use stitch_domain::{
     Clock, Compositor, CoreError, CoreResult, Descriptor, Feature, FeatureExtractor, FeatureMatch,
     FeatureMatcher, FeatureSet, GrayImage, Homography, HomographyEstimate, HomographyEstimator,
     ImageLocator, ImageRepository, Keypoint, LoadedImage, PhotoMetadata, Point, Renderer,
-    RgbaImage, SourceImage, StitchOptions, WarpLayer, WarpOptions,
+    RgbaImage, Scan, SourceImage, StitchOptions, WarpLayer, WarpOptions,
 };
 
 use crate::fixtures::SplitMix64;
@@ -636,7 +636,7 @@ pub fn source_image(id: u64, width: u32, height: u32) -> SourceImage {
         name: format!("image-{id}"),
         locator: ImageLocator::new(format!("image-{id}")),
         thumbnail: Arc::new(image.thumbnail(64)),
-        image: Arc::new(image),
+        scan: Scan::decoded(image),
         jpeg_quality: None,
     }
 }

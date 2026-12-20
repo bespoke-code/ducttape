@@ -5,9 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::{CoreError, CoreResult};
-use crate::image::{GrayImage, RgbaImage};
+use crate::image::RgbaImage;
+use crate::metadata::PhotoMetadata;
 use crate::naming::{self, UNTITLED_ROLL};
 use crate::ports::LoadedImage;
+use crate::scan::Scan;
 
 /// Most frames stitched into one panorama.
 pub const MAX_PANORAMA_FRAMES: usize = 16;
@@ -72,15 +74,46 @@ pub struct SourceImage {
     pub id: ImageId,
     pub name: String,
     pub locator: ImageLocator,
-    pub image: Arc<RgbaImage>,
+    pub scan: Scan,
     pub thumbnail: Arc<RgbaImage>,
     /// Encoder quality of the source when it is a JPEG.
     pub jpeg_quality: Option<u8>,
 }
 
 impl SourceImage {
-    pub fn to_gray(&self) -> GrayImage {
-        self.image.to_gray()
+    pub const fn width(&self) -> u32 {
+        self.scan.width()
+    }
+
+    pub const fn height(&self) -> u32 {
+        self.scan.height()
+    }
+}
+
+/// A decoded frame, ready to join a roll.
+#[derive(Clone, Debug)]
+pub struct LoadedFrame {
+    pub locator: ImageLocator,
+    pub name: String,
+    pub scan: Scan,
+    pub thumbnail: RgbaImage,
+    /// Descriptive metadata read from the file. The roll does not keep it.
+    pub metadata: PhotoMetadata,
+    pub jpeg_quality: Option<u8>,
+}
+
+impl LoadedFrame {
+    /// The frame of `loaded` with `scan`, usually made from its image, in
+    /// place of the decoded image.
+    pub fn new(loaded: LoadedImage, scan: Scan) -> Self {
+        Self {
+            locator: loaded.locator,
+            name: loaded.name,
+            scan,
+            thumbnail: loaded.thumbnail,
+            metadata: loaded.metadata,
+            jpeg_quality: loaded.jpeg_quality,
+        }
     }
 }
 
@@ -192,14 +225,14 @@ impl Roll {
     }
 
     /// Adds a scanned frame at the end of the roll as a single photo.
-    pub fn add_loaded(&mut self, loaded: LoadedImage) -> ImageId {
+    pub fn add_loaded(&mut self, loaded: LoadedFrame) -> ImageId {
         let id = ImageId(self.next_id);
         self.next_id += 1;
         self.frames.push(SourceImage {
             id,
             name: loaded.name,
             locator: loaded.locator,
-            image: Arc::new(loaded.image),
+            scan: loaded.scan,
             thumbnail: Arc::new(loaded.thumbnail),
             jpeg_quality: loaded.jpeg_quality,
         });
@@ -221,7 +254,7 @@ impl Roll {
         self.name = UNTITLED_ROLL.to_owned();
     }
 
-    /// Replaces a frame's pixels (used by tests and future crop tools).
+    /// Replaces the scan of a frame (used by tests and future crop tools).
     pub fn replace_image(&mut self, id: ImageId, image: RgbaImage) -> CoreResult<()> {
         let source = self
             .frames
@@ -229,7 +262,7 @@ impl Roll {
             .find(|image| image.id == id)
             .ok_or(CoreError::UnknownImage(id.0))?;
         source.thumbnail = Arc::new(image.thumbnail(320));
-        source.image = Arc::new(image);
+        source.scan = Scan::decoded(image);
         Ok(())
     }
 
@@ -430,14 +463,13 @@ impl Roll {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::PhotoMetadata;
 
-    fn loaded(name: &str) -> LoadedImage {
-        LoadedImage {
+    fn loaded(name: &str) -> LoadedFrame {
+        LoadedFrame {
             locator: ImageLocator::new(name),
             name: name.to_owned(),
             thumbnail: RgbaImage::filled(4, 4, [0, 0, 0, 255]),
-            image: RgbaImage::filled(8, 8, [0, 0, 0, 255]),
+            scan: Scan::decoded(RgbaImage::filled(8, 8, [0, 0, 0, 255])),
             metadata: PhotoMetadata::default(),
             jpeg_quality: None,
         }

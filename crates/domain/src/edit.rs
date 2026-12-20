@@ -496,6 +496,21 @@ impl EditSettings {
         self.tone_is_identity() && self.crop.is_none() && rotation_is_identity(self.rotation)
     }
 
+    /// The same edits for a copy of the image scaled by `factor`, such as a
+    /// preview. Only the crop is in pixels and changes.
+    pub fn scaled(&self, factor: f64) -> Self {
+        let scale = |value: u32| (f64::from(value) * factor).round() as u32;
+        Self {
+            crop: self.crop.map(|crop| CropRect {
+                x: scale(crop.x),
+                y: scale(crop.y),
+                width: scale(crop.width).max(1),
+                height: scale(crop.height).max(1),
+            }),
+            ..self.clone()
+        }
+    }
+
     fn tone_is_identity(&self) -> bool {
         !self.invert
             && !self.monochrome

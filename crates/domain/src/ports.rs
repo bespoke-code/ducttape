@@ -55,6 +55,11 @@ pub struct LoadEstimate {
 pub trait ImageRepository: Send + Sync {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage>;
 
+    /// Decodes only the pixels, for a frame that was loaded before.
+    fn load_pixels(&self, locator: &ImageLocator) -> CoreResult<RgbaImage> {
+        self.load(locator).map(|loaded| loaded.image)
+    }
+
     /// Estimates the memory a load needs without decoding the pixels.
     /// `None` means the adapter cannot tell, for example because the image is
     /// already in memory.

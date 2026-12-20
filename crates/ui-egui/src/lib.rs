@@ -11,12 +11,15 @@ mod icons;
 mod menu;
 #[cfg(target_os = "macos")]
 mod native;
+mod settings;
 mod sidebar;
 mod style;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use dialog::{
@@ -26,8 +29,9 @@ use dialog::{
 use eframe::egui;
 use export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
 use icons::Icon;
+pub use settings::Settings;
 use sidebar::{Sidebar, SidebarAction};
-use stitch_application::{RollService, StitchService};
+use stitch_application::{FrameLoad, RollService, StitchService};
 use stitch_domain::{
     normalized_rotation, rotation_is_identity, CoreResult, CurvePoint, EditSettings, Histogram,
     Homography, ImageId, ImageLocator, PanoramaId, RgbaImage, RollItem, SaveOptions, SourceImage,
@@ -190,6 +194,57 @@ enum WorkerEvent {
     Done(Box<CoreResult<StitchResult>>),
 }
 
+enum ImportEvent {
+    Frame(usize, Box<FrameLoad>),
+    Done,
+}
+
+/// Loads the frames of an import in the background. Frames that finish
+/// early wait in `ready` so they join the roll in file order.
+struct ImportWorker {
+    receiver: Receiver<ImportEvent>,
+    handle: Option<JoinHandle<()>>,
+    cancel: Arc<AtomicBool>,
+    names: Vec<String>,
+    ready: BTreeMap<usize, FrameLoad>,
+    next: usize,
+}
+
+impl ImportWorker {
+    /// Takes the frames that arrived. Returns true when the worker is done.
+    fn receive(&mut self) -> bool {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(ImportEvent::Frame(index, result)) => {
+                    self.ready.insert(index, *result);
+                }
+                Ok(ImportEvent::Done) | Err(TryRecvError::Disconnected) => return true,
+                Err(TryRecvError::Empty) => return false,
+            }
+        }
+    }
+
+    /// The next frame in file order with its file name. Once the worker is
+    /// done, frames after a gap left by a stop also come, still in order.
+    fn next_frame(&mut self, done: bool) -> Option<(String, FrameLoad)> {
+        let (&index, _) = self.ready.first_key_value()?;
+        if index != self.next && !done {
+            return None;
+        }
+        let (index, result) = self.ready.pop_first()?;
+        self.next = index + 1;
+        Some((self.names.get(index).cloned().unwrap_or_default(), result))
+    }
+
+    /// Waits for the worker thread. Returns true when the user stopped it.
+    fn finish(mut self) -> bool {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 struct StitchWorker {
     receiver: Receiver<WorkerEvent>,
     handle: Option<JoinHandle<()>>,
@@ -346,7 +401,7 @@ impl ArrangeItem {
         let linear = rotation.then(&scale);
         let width = f64::from(self.source_size.x);
         let height = f64::from(self.source_size.y);
-        let (min_x, min_y) = quad_bounds(&linear, width, height);
+        let (min_x, min_y) = projected_bounds(&linear, width, height);
         Homography::translation(
             f64::from(self.position.x) - min_x,
             f64::from(self.position.y) - min_y,
@@ -365,7 +420,7 @@ fn transformed_size(source: egui::Vec2, rotation: f32, zoom: f32) -> egui::Vec2 
     )
 }
 
-fn quad_bounds(homography: &Homography, width: f64, height: f64) -> (f64, f64) {
+fn projected_bounds(homography: &Homography, width: f64, height: f64) -> (f64, f64) {
     let corners = [
         stitch_domain::Point::new(0.0, 0.0),
         stitch_domain::Point::new(width, 0.0),
@@ -476,7 +531,9 @@ pub struct ScanToImgApp {
     roll_service: RollService,
     stitch_service: StitchService,
     worker: Option<StitchWorker>,
+    import: Option<ImportWorker>,
     batch: Option<Batch>,
+    ctx: egui::Context,
     dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     folder_for_export: bool,
@@ -502,6 +559,7 @@ pub struct ScanToImgApp {
     replace_alert: Option<(ReplaceAlert, PendingExport)>,
     photo_format: SaveFormat,
     roll_title: Option<String>,
+    settings: Settings,
     settings_open: bool,
     /// Settings ▸ Advanced: show stitch diagnostics and tuning in the
     /// inspector. Off by default; the details always go to the log.
@@ -517,6 +575,7 @@ impl ScanToImgApp {
         cc: &eframe::CreationContext<'_>,
         roll_service: RollService,
         stitch_service: StitchService,
+        settings: Settings,
         pending_paths: Vec<PathBuf>,
     ) -> Self {
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
@@ -532,12 +591,16 @@ impl ScanToImgApp {
         #[cfg(target_os = "macos")]
         native::unify_title_bar();
         let options = StitchOptions::default();
+        let mut workbench = Workbench::new();
+        workbench.set_preview_size(roll_service.limits().preview_size);
         Self {
-            workbench: Workbench::new(),
+            workbench,
             roll_service,
             stitch_service,
             worker: None,
+            import: None,
             batch: None,
+            ctx: cc.egui_ctx.clone(),
             dialog: FileDialog::default(),
             folder_for_export: false,
             thumbnails: HashMap::new(),
@@ -562,6 +625,7 @@ impl ScanToImgApp {
             replace_alert: None,
             photo_format: SaveFormat::Jpeg,
             roll_title: None,
+            settings,
             settings_open: false,
             show_stitching_details: std::env::var_os("SCAN_TO_IMG_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
@@ -934,21 +998,77 @@ impl ScanToImgApp {
             .iter()
             .map(|path| ImageLocator::from(path.as_path()))
             .collect();
-        match self.workbench.add_images(&self.roll_service, &locators) {
-            Ok(_) => {
-                // The scans of one roll usually sit in a folder named after it.
-                if was_empty && self.workbench.roll_name() == stitch_domain::UNTITLED_ROLL {
-                    if let Some(folder) = images
-                        .first()
-                        .and_then(|path| path.parent())
-                        .and_then(Path::file_name)
-                    {
-                        self.workbench.rename_roll(&folder.to_string_lossy());
-                    }
-                }
-                self.close_arrange();
+        if let Err(error) = self.workbench.begin_import(locators.len()) {
+            self.workbench.fail_stitch(error.to_string());
+            return;
+        }
+        // The scans of one roll usually sit in a folder named after it.
+        if was_empty && self.workbench.roll_name() == stitch_domain::UNTITLED_ROLL {
+            if let Some(folder) = images
+                .first()
+                .and_then(|path| path.parent())
+                .and_then(Path::file_name)
+            {
+                self.workbench.rename_roll(&folder.to_string_lossy());
             }
-            Err(error) => self.workbench.fail_stitch(error.to_string()),
+        }
+        self.close_arrange();
+        self.spawn_import(locators);
+    }
+
+    /// Loads frames on a worker, so the window keeps drawing and each frame
+    /// shows as soon as it is decoded.
+    fn spawn_import(&mut self, locators: Vec<ImageLocator>) {
+        let service = self.roll_service.clone();
+        let ctx = self.ctx.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let names = locators.iter().map(ImageLocator::display_name).collect();
+        let (sender, receiver) = mpsc::channel();
+        let worker_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let frame_sender = sender.clone();
+            let frame_ctx = ctx.clone();
+            service.load_frames(&locators, &worker_cancel, &move |index, result| {
+                let _ = frame_sender.send(ImportEvent::Frame(index, Box::new(result)));
+                frame_ctx.request_repaint();
+            });
+            let _ = sender.send(ImportEvent::Done);
+            ctx.request_repaint();
+        });
+        self.import = Some(ImportWorker {
+            receiver,
+            handle: Some(handle),
+            cancel,
+            names,
+            ready: BTreeMap::new(),
+            next: 0,
+        });
+    }
+
+    /// Adds the frames that arrived, in file order, and ends the import
+    /// when the worker is done.
+    fn poll_import(&mut self) {
+        let Some(import) = self.import.as_mut() else {
+            return;
+        };
+        let done = import.receive();
+        while let Some((name, result)) = import.next_frame(done) {
+            match result {
+                Ok(frame) => {
+                    self.workbench.add_loaded_frame(frame);
+                }
+                Err(error) => self.workbench.skip_frame(&name, &error),
+            }
+        }
+        if done {
+            let cancelled = self.import.take().is_some_and(ImportWorker::finish);
+            self.workbench.finish_import(cancelled);
+        }
+    }
+
+    fn stop_import(&mut self) {
+        if let Some(import) = &self.import {
+            import.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -1170,6 +1290,9 @@ impl ScanToImgApp {
         }
         match self.workbench.status() {
             WorkbenchStatus::Busy { .. } => "Stitching…".to_owned(),
+            WorkbenchStatus::Loading { done, total } => {
+                format!("Loading {} of {total}", (done + 1).min(*total))
+            }
             WorkbenchStatus::Ready(message) => message.clone(),
             WorkbenchStatus::Empty | WorkbenchStatus::Failed(_) => {
                 let view = self.workbench.roll_view();
@@ -1190,6 +1313,9 @@ impl ScanToImgApp {
 
     /// Overall progress for the title bar while a stitch runs.
     fn progress(&self) -> Option<f32> {
+        if let WorkbenchStatus::Loading { done, total } = self.workbench.status() {
+            return Some(*done as f32 / (*total).max(1) as f32);
+        }
         let WorkbenchStatus::Busy { fraction, .. } = self.workbench.status() else {
             return None;
         };
@@ -1254,6 +1380,9 @@ impl ScanToImgApp {
             self.roll_title(ui);
             if let Some(progress) = self.progress() {
                 ui.add(egui::ProgressBar::new(progress).desired_width(110.0));
+            }
+            if self.import.is_some() && ui.small_button("Stop").clicked() {
+                self.stop_import();
             }
         });
 
@@ -1623,7 +1752,7 @@ impl ScanToImgApp {
                     "Pick the film base in the photo",
                 );
                 if ui.button("Auto").clicked() {
-                    if let Some(preview) = self.workbench.base_preview() {
+                    if let Some(preview) = self.workbench.unedited_preview() {
                         edits.film_base = Some(stitch_domain::suggest_film_base(&preview.image));
                         changed = true;
                     }
@@ -2008,11 +2137,23 @@ impl ScanToImgApp {
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
+                if self.settings.memory_section(ui) {
+                    self.apply_settings();
+                }
+                ui.add_space(8.0);
                 ui.strong("Advanced");
                 ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
                     .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
             });
         self.settings_open = open;
+    }
+
+    /// Hands changed settings to the services and saves them.
+    fn apply_settings(&mut self) {
+        let limits = self.settings.limits();
+        self.roll_service.reconfigure(limits);
+        self.workbench.set_preview_size(limits.preview_size);
+        self.settings.save();
     }
 
     /// Errors that stop the user, shown as an alert.
@@ -2192,11 +2333,8 @@ impl ScanToImgApp {
             .iter()
             .zip(rotations.iter())
             .map(|(image, rotation)| {
-                let (width, height) = RgbaImage::rotated_dimensions(
-                    image.image.width(),
-                    image.image.height(),
-                    *rotation,
-                );
+                let (width, height) =
+                    RgbaImage::rotated_dimensions(image.width(), image.height(), *rotation);
                 egui::vec2(width as f32, height as f32)
             })
             .collect();
@@ -2576,7 +2714,8 @@ impl ScanToImgApp {
                 }
             }
         }
-        self.canvas_overlays(ui, viewport, &preview.label, image_size);
+        let photo_size = egui::vec2(preview.size.0 as f32, preview.size.1 as f32);
+        self.canvas_overlays(ui, viewport, &preview.label, photo_size);
     }
 
     /// A chip naming the photo and a HUD with the zoom controls, floating
@@ -2669,6 +2808,7 @@ impl eframe::App for ScanToImgApp {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
         self.poll_worker(&ctx);
+        self.poll_import();
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -3077,7 +3217,7 @@ fn texture_from_rgba(ctx: &egui::Context, name: String, image: &RgbaImage) -> eg
     ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
 }
 
-fn arrange_quad(item: &ArrangeItem, origin: egui::Pos2, scale: f32) -> [egui::Pos2; 4] {
+fn arrange_corners(item: &ArrangeItem, origin: egui::Pos2, scale: f32) -> [egui::Pos2; 4] {
     let placement = item.homography();
     let width = f64::from(item.source_size.x);
     let height = f64::from(item.source_size.y);
@@ -3169,11 +3309,11 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
         let origin = canvas.min + ((canvas.size() - scene_px) * 0.5) - scene.min.to_vec2() * scale;
 
         for index in 0..state.items.len() {
-            let (id, quad) = {
+            let (id, corners) = {
                 let item = &state.items[index];
-                (item.id, arrange_quad(item, origin, scale))
+                (item.id, arrange_corners(item, origin, scale))
             };
-            let bounds = egui::Rect::from_points(&quad);
+            let bounds = egui::Rect::from_points(&corners);
             let sense = if index == 0 {
                 egui::Sense::click()
             } else {
@@ -3205,7 +3345,7 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
             }
 
             let item = &state.items[index];
-            let quad = arrange_quad(item, origin, scale);
+            let corners = arrange_corners(item, origin, scale);
             let mut mesh = egui::Mesh::with_texture(item.texture.id());
             let uvs = [
                 egui::pos2(0.0, 0.0),
@@ -3213,7 +3353,7 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
                 egui::pos2(1.0, 1.0),
                 egui::pos2(0.0, 1.0),
             ];
-            for (position, uv) in quad.into_iter().zip(uvs) {
+            for (position, uv) in corners.into_iter().zip(uvs) {
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: position,
                     uv,
@@ -3230,14 +3370,14 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
             } else {
                 egui::Stroke::new(1.0_f32, egui::Color32::from_gray(120))
             };
-            painter.add(egui::Shape::closed_line(quad.to_vec(), stroke));
+            painter.add(egui::Shape::closed_line(corners.to_vec(), stroke));
             let caption = if index == 0 {
                 format!("1 · {} · reference", item.name)
             } else {
                 format!("{} · {}", index + 1, item.name)
             };
             painter.text(
-                egui::Rect::from_points(&quad).left_top() + egui::vec2(5.0, 4.0),
+                egui::Rect::from_points(&corners).left_top() + egui::vec2(5.0, 4.0),
                 egui::Align2::LEFT_TOP,
                 caption,
                 egui::FontId::proportional(12.0),

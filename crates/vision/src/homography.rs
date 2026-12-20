@@ -366,7 +366,7 @@ fn is_plausible(homography: &Homography, source: &[Point], inliers: &[usize]) ->
         mapped[index] = point;
     }
 
-    // A non-positive signed area means the quad was mirrored by the
+    // A non-positive signed area means the frame outline was mirrored by the
     // projective term.
     let area = polygon_area(&mapped);
     if area < 1.0 {

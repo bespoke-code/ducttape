@@ -1,0 +1,116 @@
+//! Reports the resident memory of a long roll: load, view every frame,
+//! stitch one panorama and export the roll.
+//!
+//! `cargo run --release -p stitch-contract-tests --example memory_probe -- 36 a.jpg b.jpg`
+
+use std::sync::Arc;
+
+use stitch_application::{AppConfig, RollService, StitchService, SystemClock};
+use stitch_domain::{ImageLocator, SaveOptions};
+use stitch_imaging::{automatic_memory_limit, BilinearCompositor, FileImageRepository};
+use stitch_ui_core::Workbench;
+use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+
+/// Physical memory the process uses, compressed pages included. Falls back
+/// to the resident set size where `footprint` is not available.
+fn resident_mib() -> String {
+    let pid = std::process::id().to_string();
+    if let Ok(output) = std::process::Command::new("footprint").arg(&pid).output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(value) = text
+            .lines()
+            .find_map(|line| line.split("Footprint: ").nth(1))
+            .and_then(|rest| rest.split(" (").next())
+        {
+            return value.to_owned();
+        }
+    }
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .expect("ps runs");
+    let kib: u64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    format!("{} MB", kib / 1024)
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let count: usize = args.next().expect("frame count").parse().expect("number");
+    let files: Vec<String> = args.collect();
+    let locators: Vec<ImageLocator> = (0..count)
+        .map(|index| ImageLocator::new(files[index % files.len()].clone()))
+        .collect();
+
+    let mut config = AppConfig::default();
+    for problem in config.read_environment(std::env::vars()) {
+        eprintln!("{problem}");
+    }
+    let roll_service = RollService::new(Arc::new(FileImageRepository::default()))
+        .with_limits(config.memory.limits(automatic_memory_limit()));
+    let stitch_service = StitchService::new(
+        Arc::new(SiftExtractor::default()),
+        Arc::new(RatioMatcher::default()),
+        Arc::new(RansacHomographyEstimator::default()),
+        Arc::new(BilinearCompositor),
+        Arc::new(SystemClock),
+    );
+    let mut workbench = Workbench::new();
+
+    let started = std::time::Instant::now();
+    workbench.add_images(&roll_service, &locators).unwrap();
+    println!(
+        "loaded {count} frames in {:.1} s: {}",
+        started.elapsed().as_secs_f32(),
+        resident_mib()
+    );
+
+    println!(
+        "previews keep {} MB of a {} MB limit",
+        roll_service.previews().bytes() >> 20,
+        roll_service.previews().limit() >> 20
+    );
+    if std::env::var_os("PROBE_DETAIL").is_some() {
+        let output = std::process::Command::new("footprint")
+            .arg(std::process::id().to_string())
+            .output()
+            .expect("footprint runs");
+        for line in String::from_utf8_lossy(&output.stdout).lines().take(14) {
+            println!("{line}");
+        }
+    }
+
+    let ids: Vec<_> = workbench
+        .roll()
+        .images()
+        .iter()
+        .map(|image| image.id)
+        .collect();
+    let started = std::time::Instant::now();
+    for id in &ids {
+        workbench.select_image(*id).unwrap();
+        workbench.preview().unwrap();
+    }
+    println!(
+        "viewed every frame in {:.1} s: {}",
+        started.elapsed().as_secs_f32(),
+        resident_mib()
+    );
+
+    let panorama = workbench
+        .group_frames(&ids[..files.len().min(ids.len())])
+        .unwrap();
+    workbench.select_panorama(panorama).unwrap();
+    workbench.stitch_sync(&stitch_service).unwrap();
+    println!("stitched one panorama: {}", resident_mib());
+
+    let folder = std::env::temp_dir().join(format!("memory-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let written = workbench
+        .export_roll(&roll_service, &folder, "jpg", &SaveOptions::default())
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("exported {written} files: {}", resident_mib());
+}

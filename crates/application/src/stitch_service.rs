@@ -117,22 +117,18 @@ impl StitchService {
                 "every image needs exactly one rotation".to_owned(),
             ));
         }
-        let rotated;
-        let images = if rotations
-            .iter()
-            .any(|degrees| !stitch_domain::rotation_is_identity(*degrees))
-        {
-            rotated = rotate_images(images, rotations);
-            rotated.as_slice()
-        } else {
-            images
-        };
-        self.stitch_images(images, manual, options, progress)
+        if images.len() > MAX_PANORAMA_FRAMES {
+            return Err(CoreError::TooManyImages {
+                max: MAX_PANORAMA_FRAMES,
+            });
+        }
+        let images = decode_frames(images, rotations)?;
+        self.stitch_images(&images, manual, options, progress)
     }
 
     fn stitch_images(
         &self,
-        images: &[SourceImage],
+        images: &[StitchFrame],
         manual: &[Option<Homography>],
         options: &StitchOptions,
         progress: &dyn ProgressSink,
@@ -161,8 +157,8 @@ impl StitchService {
                     features_per_image: vec![0],
                     pairs: Vec::new(),
                     duration_ms: self.clock.now_ms().saturating_sub(started) as u128,
-                    output_width: images[0].image.width(),
-                    output_height: images[0].image.height(),
+                    output_width: images[0].width(),
+                    output_height: images[0].height(),
                     output_scale: 1.0,
                 },
             });
@@ -242,7 +238,7 @@ impl StitchService {
 
     fn extract_all(
         &self,
-        images: &[SourceImage],
+        images: &[StitchFrame],
         options: &StitchOptions,
         progress: &dyn ProgressSink,
     ) -> CoreResult<Vec<AnalysisImage>> {
@@ -255,7 +251,7 @@ impl StitchService {
                 format!("Detecting features in {}", image.name),
             ));
 
-            let source = image.image.as_ref();
+            let source = &image.image;
             let resized = source.resized_to_fit(options.max_analysis_dimension);
             let scale_x = resized.width() as f64 / source.width() as f64;
             let scale_y = resized.height() as f64 / source.height() as f64;
@@ -282,7 +278,7 @@ impl StitchService {
 
     fn register(
         &self,
-        images: &[SourceImage],
+        images: &[StitchFrame],
         analyses: &[AnalysisImage],
         features: &[&FeatureSet],
         manual: &[Option<Homography>],
@@ -383,8 +379,8 @@ impl StitchService {
                 if overlap_fraction(
                     &registered[first],
                     &registered[second],
-                    images[first].image.as_ref(),
-                    images[second].image.as_ref(),
+                    &images[first],
+                    &images[second],
                 ) < 0.02
                 {
                     continue;
@@ -406,13 +402,13 @@ impl StitchService {
 
         let sizes: Vec<(f64, f64)> = images
             .iter()
-            .map(|image| (image.image.width() as f64, image.image.height() as f64))
+            .map(|image| (image.width() as f64, image.height() as f64))
             .collect();
         let refined = refine_transforms(&registered, &sizes, &links);
         let transforms: Vec<Option<Homography>> = refined.into_iter().map(Some).collect();
 
         let colors = if options.normalize_colors {
-            calibrate_registered_colors(images, &transforms, &diagnostics)
+            calibrate_registered_colors(images, &transforms, &diagnostics)?
         } else {
             vec![ColorCurve::identity(); images.len()]
         };
@@ -425,7 +421,7 @@ impl StitchService {
         &self,
         query_index: usize,
         target_index: usize,
-        images: &[SourceImage],
+        images: &[StitchFrame],
         analyses: &[AnalysisImage],
         features: &[&FeatureSet],
         options: &StitchOptions,
@@ -543,24 +539,42 @@ struct AnalysisImage {
     features: FeatureSet,
 }
 
-fn rotate_images(images: &[SourceImage], rotations: &[f32]) -> Vec<SourceImage> {
+/// A frame decoded for one stitch and turned by its rotation. The full
+/// pixels live only while the stitch runs.
+#[derive(Clone, Debug)]
+pub struct StitchFrame {
+    pub id: ImageId,
+    pub name: String,
+    pub image: Arc<RgbaImage>,
+}
+
+impl StitchFrame {
+    pub fn width(&self) -> u32 {
+        self.image.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.image.height()
+    }
+}
+
+/// Decodes every frame once for the whole stitch and applies its rotation.
+fn decode_frames(images: &[SourceImage], rotations: &[f32]) -> CoreResult<Vec<StitchFrame>> {
     images
         .iter()
         .enumerate()
         .map(|(index, image)| {
             let degrees = rotations.get(index).copied().unwrap_or(0.0);
-            if stitch_domain::rotation_is_identity(degrees) {
-                image.clone()
-            } else {
-                SourceImage {
-                    id: image.id,
-                    name: image.name.clone(),
-                    locator: image.locator.clone(),
-                    image: Arc::new(image.image.rotated(degrees)),
-                    thumbnail: image.thumbnail.clone(),
-                    jpeg_quality: image.jpeg_quality,
-                }
-            }
+            let decoded = image.scan.decode()?;
+            Ok(StitchFrame {
+                id: image.id,
+                name: image.name.clone(),
+                image: if stitch_domain::rotation_is_identity(degrees) {
+                    decoded
+                } else {
+                    Arc::new(decoded.rotated(degrees))
+                },
+            })
         })
         .collect()
 }
@@ -589,10 +603,10 @@ struct Candidate {
 /// close those loops. The gain prior and the outlier limit in the curve fit
 /// keep a vignetted corner overlap from bending a whole frame.
 fn calibrate_registered_colors(
-    images: &[SourceImage],
+    images: &[StitchFrame],
     transforms: &[Option<Homography>],
     diagnostics: &[PairDiagnostics],
-) -> Vec<ColorCurve> {
+) -> CoreResult<Vec<ColorCurve>> {
     let mut overlaps = Vec::new();
     for pair in diagnostics.iter().filter(|pair| pair.accepted) {
         let Some(query) = image_index(images, pair.from) else {
@@ -612,11 +626,11 @@ fn calibrate_registered_colors(
         overlaps.push((query, target, target_inverse.then(query_transform)));
     }
 
-    let images: Vec<&RgbaImage> = images.iter().map(|image| image.image.as_ref()).collect();
-    calibrate_color_curves(&images, &overlaps)
+    let images: Vec<&RgbaImage> = images.iter().map(|frame| frame.image.as_ref()).collect();
+    Ok(calibrate_color_curves(&images, &overlaps))
 }
 
-fn image_index(images: &[SourceImage], id: ImageId) -> Option<usize> {
+fn image_index(images: &[StitchFrame], id: ImageId) -> Option<usize> {
     images.iter().position(|image| image.id == id)
 }
 
@@ -649,17 +663,17 @@ fn push_link(
 fn overlap_fraction(
     first: &Homography,
     second: &Homography,
-    first_image: &RgbaImage,
-    second_image: &RgbaImage,
+    first_image: &StitchFrame,
+    second_image: &StitchFrame,
 ) -> f64 {
-    let (Some(first_quad), Some(second_quad)) = (
-        first.transform_quad(first_image.width(), first_image.height()),
-        second.transform_quad(second_image.width(), second_image.height()),
+    let (Some(first_corners), Some(second_corners)) = (
+        first.project_corners(first_image.width(), first_image.height()),
+        second.project_corners(second_image.width(), second_image.height()),
     ) else {
         return 0.0;
     };
-    let first_box = bounds(&first_quad);
-    let second_box = bounds(&second_quad);
+    let first_box = bounds(&first_corners);
+    let second_box = bounds(&second_corners);
     let width = (first_box.2.min(second_box.2) - first_box.0.max(second_box.0)).max(0.0);
     let height = (first_box.3.min(second_box.3) - first_box.1.max(second_box.1)).max(0.0);
     let intersection = width * height;
@@ -673,12 +687,12 @@ fn overlap_fraction(
     }
 }
 
-fn bounds(quad: &[Point; 4]) -> (f64, f64, f64, f64) {
+fn bounds(corners: &[Point; 4]) -> (f64, f64, f64, f64) {
     let mut min_x = f64::MAX;
     let mut min_y = f64::MAX;
     let mut max_x = f64::MIN;
     let mut max_y = f64::MIN;
-    for point in quad {
+    for point in corners {
         min_x = min_x.min(point.x);
         min_y = min_y.min(point.y);
         max_x = max_x.max(point.x);
@@ -709,6 +723,7 @@ fn to_original_coordinates(
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use stitch_domain::Scan;
     use stitch_domain::{
         Descriptor, Feature, FeatureMatch, GrayImage, ImageId, ImageLocator, Keypoint, LoadedImage,
         RgbaImage,
@@ -828,7 +843,7 @@ mod tests {
             id: ImageId(id),
             name: format!("image-{id}"),
             locator: ImageLocator::new(format!("image-{id}")),
-            image: Arc::new(RgbaImage::filled(200, 100, [0, 0, 0, 255])),
+            scan: Scan::decoded(RgbaImage::filled(200, 100, [0, 0, 0, 255])),
             thumbnail: Arc::new(RgbaImage::filled(20, 10, [0, 0, 0, 255])),
             jpeg_quality: None,
         }

@@ -169,7 +169,7 @@ impl PreviewRenderer {
             .map(|texture| (texture.width, texture.height))
     }
 
-    /// Uploads the image if its revision changed and updates the quad rect.
+    /// Uploads the image if its revision changed and updates the image rectangle.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -286,7 +286,7 @@ impl PreviewRenderer {
         })
     }
 
-    /// Draws the textured quad into an existing render pass. The caller sets the
+    /// Draws the image rectangle into an existing render pass. The caller sets the
     /// scissor rect to the viewport clip.
     pub fn paint(&self, render_pass: &mut wgpu::RenderPass<'static>) {
         let Some(texture) = &self.texture else {
