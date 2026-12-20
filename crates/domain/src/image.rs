@@ -462,11 +462,65 @@ mod tests {
         assert_eq!((resized.width(), resized.height()), (50, 25));
     }
 
+    /// Red grows with x, green with y and blue with both, so bilinear
+    /// sampling has exact answers.
+    fn gradient(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            [(40 * x) as u8, (60 * y) as u8, (8 * x * y) as u8, 255]
+        })
+    }
+
     #[test]
-    fn bilinear_sample_out_of_bounds() {
-        let image = RgbaImage::filled(2, 2, [0, 0, 0, 255]);
-        assert!(image.sample_bilinear(-0.1, 0.0).is_none());
-        assert!(image.sample_bilinear(1.5, 0.0).is_none());
+    fn bilinear_samples_blend_the_four_nearest_pixels() {
+        let image = gradient(4, 3);
+        assert_eq!(image.sample_bilinear(1.25, 1.5), Some([50, 90, 15, 255]));
+        assert_eq!(image.sample_bilinear(0.0, 0.0), Some([0, 0, 0, 255]));
+        assert_eq!(image.sample_bilinear(3.0, 2.0), Some([120, 120, 48, 255]));
+        assert_eq!(
+            image.sample_bilinear(3.0 + 1e-10, 2.0),
+            Some([120, 120, 48, 255])
+        );
+        for (x, y) in [
+            (-0.1, 0.0),
+            (0.0, -0.1),
+            (3.01, 0.0),
+            (0.0, 2.01),
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+        ] {
+            assert_eq!(image.sample_bilinear(x, y), None, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn resizing_samples_pixel_centers() {
+        let source = gradient(4, 2);
+        let narrow = source.resize_to(2, 1);
+        assert_eq!(
+            (narrow.pixel(0, 0), narrow.pixel(1, 0)),
+            ([20, 30, 2, 255], [100, 30, 10, 255])
+        );
+        let short = source.resize_to(4, 1);
+        assert_eq!(short.pixel(3, 0), [120, 30, 12, 255]);
+        let wide = gradient(2, 1).resize_to(4, 1);
+        let reds: Vec<_> = (0..4).map(|x| wide.pixel(x, 0)[0]).collect();
+        assert_eq!(reds, [0, 10, 30, 40]);
+    }
+
+    #[test]
+    fn crops_are_clamped_to_the_image() {
+        let image = gradient(4, 3);
+        let crop = image.cropped(1, 1, 2, 5);
+        assert_eq!((crop.width(), crop.height()), (2, 2));
+        assert_eq!(
+            (crop.pixel(0, 0), crop.pixel(1, 1)),
+            (image.pixel(1, 1), image.pixel(2, 2))
+        );
+        let corner = image.cropped(10, 10, 3, 3);
+        assert_eq!(
+            (corner.width(), corner.height(), corner.pixel(0, 0)),
+            (1, 1, image.pixel(3, 2))
+        );
     }
 
     #[test]
@@ -511,11 +565,25 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_rotation_expands_the_bounds() {
-        let image = RgbaImage::filled(40, 20, [10, 20, 30, 255]);
+    fn arbitrary_rotation_turns_clockwise_into_larger_bounds() {
+        let image = RgbaImage::from_fn(40, 20, |x, y| [(4 * x) as u8, (8 * y) as u8, 0, 255]);
         let rotated = image.rotated(30.0);
-        assert!(rotated.width() > 40 && rotated.height() > 20);
-        let dimensions = RgbaImage::rotated_dimensions(40, 20, 30.0);
-        assert_eq!((rotated.width(), rotated.height()), dimensions);
+        assert_eq!((rotated.width(), rotated.height()), (44, 37));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, 30.0), (44, 37));
+        assert_eq!(rotated.pixel(32, 18), [114, 35, 0, 255]);
+        assert_eq!(rotated.pixel(22, 18), [79, 75, 0, 255]);
+        assert_eq!(rotated.pixel(0, 0), [0, 0, 0, 0], "corners are transparent");
+    }
+
+    #[test]
+    fn rotations_wrap_around_full_turns() {
+        let image = numbered_image(5, 3);
+        assert_eq!(image.rotated(360.0 - 1e-5), image);
+        assert_eq!(image.rotated(450.0), image.rotated(90.0));
+        assert_eq!(image.rotated(-90.0), image.rotated(270.0));
+        assert_eq!(image.rotated(90.00001), image.rotated(90.0));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, 90.00001), (20, 40));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, -180.0), (40, 20));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, 270.0), (20, 40));
     }
 }

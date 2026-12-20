@@ -274,7 +274,7 @@ fn solve_dlt(source: &[Point], destination: &[Point]) -> Option<Homography> {
     for (index, value) in row.iter().enumerate() {
         values[index] = *value;
     }
-    let homography = Homography::from_slice(&values);
+    let homography = Homography { m: values };
     if !homography.is_finite() || homography.determinant().abs() < 1e-12 {
         return None;
     }

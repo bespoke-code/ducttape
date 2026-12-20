@@ -336,7 +336,7 @@ fn solve(source: &[Point], target: &[Point]) -> CoreResult<Homography> {
     for (index, value) in row.iter().enumerate() {
         values[index] = *value;
     }
-    let homography = Homography::from_slice(&values);
+    let homography = Homography { m: values };
     if homography.is_finite() {
         Ok(homography)
     } else {

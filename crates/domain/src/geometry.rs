@@ -76,10 +76,6 @@ impl Homography {
         }
     }
 
-    pub fn from_slice(values: &[f64; 9]) -> Self {
-        Self { m: *values }
-    }
-
     pub fn determinant(&self) -> f64 {
         let m = &self.m;
         m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
@@ -157,21 +153,6 @@ impl Homography {
         ])
     }
 
-    /// Rescales the matrix so that the bottom-right element is 1 when possible.
-    /// Useful for diagnostics and stable comparisons; does not change the map.
-    pub fn normalized(&self) -> Self {
-        let s = self.m[8];
-        if s.is_finite() && s.abs() > 1e-12 {
-            let mut m = self.m;
-            for value in &mut m {
-                *value /= s;
-            }
-            Self { m }
-        } else {
-            *self
-        }
-    }
-
     pub fn is_finite(&self) -> bool {
         self.m.iter().all(|v| v.is_finite())
     }
@@ -230,5 +211,32 @@ mod tests {
     fn singular_matrix_has_no_inverse() {
         let h = Homography::from_rows([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]);
         assert!(h.inverse().is_none());
+        assert_eq!(h.determinant(), 0.0);
+    }
+
+    #[test]
+    fn determinants_scale_areas() {
+        let h = Homography::from_rows([[2.0, 1.0, 5.0], [0.5, 3.0, -2.0], [0.25, 0.0, 1.0]]);
+        assert_eq!(h.determinant(), 1.25);
+        assert_eq!(
+            Homography::scale(2.0, 3.0)
+                .then(&Homography::rotation(30.0))
+                .determinant()
+                .round(),
+            6.0
+        );
+    }
+
+    #[test]
+    fn points_and_transforms_know_when_they_are_finite() {
+        assert_eq!(Point::new(1.0, 2.0).distance(Point::new(4.0, -2.0)), 5.0);
+        assert!(Point::new(1.0, -2.0).is_finite());
+        assert!(
+            !Point::new(f64::NAN, 0.0).is_finite() && !Point::new(0.0, f64::INFINITY).is_finite()
+        );
+        assert!(Homography::rotation(10.0).is_finite());
+        let mut broken = Homography::identity();
+        broken.m[7] = f64::NAN;
+        assert!(!broken.is_finite());
     }
 }

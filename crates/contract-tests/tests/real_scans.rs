@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use stitch_application::{StitchService, SystemClock};
 use stitch_domain::{
-    laplacian_variance, FocusMap, ImageId, ImageLocator, ImageRepository, Scan, SourceImage,
+    laplacian_variance, FocusMap, ImageId, ImageLocator, ImageRepository, Point, Scan, SourceImage,
     StitchOptions, StitchResult,
 };
 use stitch_imaging::{BilinearCompositor, FileImageRepository};
@@ -139,16 +139,21 @@ fn real_scans_register_every_frame_with_low_reprojection_error() {
     }
 
     // The set is a 2 x 3 grid: two distinct columns and three distinct rows.
-    let columns = cluster(result, |h| h[2], 1000.0);
-    let rows = cluster(result, |h| h[5], 1000.0);
+    let columns = cluster(result, |origin| origin.x, 1000.0);
+    let rows = cluster(result, |origin| origin.y, 1000.0);
     assert_eq!(columns, 2, "placements did not form two columns");
     assert_eq!(rows, 3, "placements did not form three rows");
 }
 
-fn cluster(result: &StitchResult, pick: impl Fn(&[f64; 9]) -> f64, tolerance: f64) -> usize {
+/// Counts the distinct places where frame origins land along one axis.
+fn cluster(result: &StitchResult, pick: impl Fn(Point) -> f64, tolerance: f64) -> usize {
     let mut centers: Vec<f64> = Vec::new();
     for placement in &result.placements {
-        let value = pick(&placement.homography.normalized().m);
+        let origin = placement
+            .homography
+            .transform(Point::new(0.0, 0.0))
+            .unwrap();
+        let value = pick(origin);
         if centers
             .iter()
             .all(|center| (value - center).abs() > tolerance)
@@ -212,7 +217,13 @@ fn real_scans_expose_soft_frames_without_losing_sharpness() {
         map.median() * 1e6,
         source_tile_median * 1e6
     );
-    let soft = map.soft_tile_fraction(map.median(), 0.25);
+    let threshold = map.median() * 0.25;
+    let soft_tiles = map
+        .values()
+        .iter()
+        .filter(|&&value| value < threshold)
+        .count();
+    let soft = soft_tiles as f64 / map.values().len() as f64;
     assert!(
         soft < 0.3,
         "soft tile fraction {:.3} is too high (median focus {:.1})",
