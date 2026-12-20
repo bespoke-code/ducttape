@@ -331,19 +331,21 @@ fn solve_linear(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
             *entry /= divisor;
         }
         rhs[column] /= divisor;
-        for row in 0..size {
+        let pivot_row = std::mem::take(&mut matrix[column]);
+        for (row, target) in matrix.iter_mut().enumerate() {
             if row == column {
                 continue;
             }
-            let factor = matrix[row][column];
+            let factor = target[column];
             if factor == 0.0 {
                 continue;
             }
-            for index in column..size {
-                matrix[row][index] -= factor * matrix[column][index];
+            for (entry, pivot) in target[column..].iter_mut().zip(&pivot_row[column..]) {
+                *entry -= factor * pivot;
             }
             rhs[row] -= factor * rhs[column];
         }
+        matrix[column] = pivot_row;
     }
     rhs
 }
