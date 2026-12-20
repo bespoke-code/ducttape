@@ -68,11 +68,16 @@ opt-level = 2
 [profile.test]
 opt-level = 2
 
-# Mutation testing builds every mutant: no debug info keeps the links short.
+# Mutation testing rebuilds the mutated crate for every mutant: compile the
+# workspace crates fast and keep dependencies optimized for the tests.
 [profile.mutants]
 inherits = "test"
+opt-level = 0
 debug = "none"
 incremental = false
+
+[profile.mutants.package."*"]
+opt-level = 2
 
 [profile.release]
 lto = "fat"
