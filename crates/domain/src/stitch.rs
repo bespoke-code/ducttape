@@ -460,6 +460,21 @@ mod rough_placement_tests {
     }
 
     #[test]
+    fn a_half_turn_keeps_the_bounds_at_the_corner() {
+        let homography = RoughPlacement {
+            x: 30.0,
+            y: 40.0,
+            rotation: 180.0,
+            zoom: 2.0,
+        }
+        .homography((100.0, 50.0));
+        let near = homography.transform(Point::new(0.0, 0.0)).unwrap();
+        let far = homography.transform(Point::new(100.0, 50.0)).unwrap();
+        assert!((near.x - 230.0).abs() < 1e-9 && (near.y - 140.0).abs() < 1e-9);
+        assert!((far.x - 30.0).abs() < 1e-9 && (far.y - 40.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_placement_survives_its_homography() {
         for placement in [
             RoughPlacement {
@@ -504,5 +519,79 @@ mod rough_placement_tests {
         );
         let infinite = Homography::scale(f64::INFINITY, 1.0);
         assert_eq!(RoughPlacement::of_homography(&infinite, (10.0, 10.0)), None);
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_is_a_clamped_fraction_of_a_known_total() {
+        let progress =
+            |current, total| StitchProgress::new(StitchStage::Matching, current, total, "");
+        assert_eq!(progress(1, 4).fraction(), Some(0.25));
+        assert_eq!(progress(6, 4).fraction(), Some(1.0));
+        assert_eq!(progress(0, 0).fraction(), None);
+        let unknown = StitchProgress {
+            total: None,
+            ..progress(1, 4)
+        };
+        assert_eq!(unknown.fraction(), None);
+    }
+
+    #[test]
+    fn options_are_clamped_into_working_ranges() {
+        let low = StitchOptions {
+            max_analysis_dimension: 1,
+            max_features: 1,
+            match_ratio: 0.0,
+            ransac_threshold: 0.0,
+            min_inliers: 0,
+            ransac_iterations: 0,
+            max_canvas_dimension: 1,
+            max_canvas_pixels: 1,
+            feather_fraction: -1.0,
+            normalize_colors: false,
+        }
+        .sanitized();
+        assert_eq!(
+            (
+                low.max_analysis_dimension,
+                low.max_features,
+                low.min_inliers
+            ),
+            (320, 100, 6)
+        );
+        assert_eq!((low.match_ratio, low.ransac_threshold), (0.5, 0.5));
+        assert_eq!(
+            (
+                low.ransac_iterations,
+                low.max_canvas_dimension,
+                low.max_canvas_pixels
+            ),
+            (100, 512, 1_000_000)
+        );
+        assert_eq!(low.feather_fraction, 0.0);
+        assert!(!low.normalize_colors);
+        let defaults = StitchOptions::default();
+        assert_eq!(
+            defaults.clone().sanitized().max_features,
+            defaults.max_features
+        );
+    }
+
+    #[test]
+    fn a_curve_keeps_the_tables_it_wraps() {
+        let mut lut = [[0u8; 256]; 3];
+        for (level, value) in lut[1].iter_mut().enumerate() {
+            *value = 255 - level as u8;
+        }
+        let curve = ColorCurve::from_lut(lut);
+        assert!(!curve.is_identity());
+        assert_eq!(curve.channel(1)[0], 255);
+        assert_eq!(curve.channel(1)[255], 0);
+        assert_eq!(curve.lut(), &lut);
+        assert!(ColorCurve::identity().is_identity());
     }
 }

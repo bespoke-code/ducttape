@@ -921,9 +921,71 @@ mod tests {
         assert_eq!(rig.status(), ready("Stitched FSC_001."));
         assert_eq!(rig.workbench.result().unwrap().scan.width(), 70);
 
+        // Nothing is left to stitch, so the status stays.
         rig.jobs.stitch_all(&mut rig.workbench);
         assert_eq!(rig.jobs.batch_progress(), None);
+        assert_eq!(rig.status(), ready("Stitched FSC_001."));
         rig.jobs.cancel_batch();
+    }
+
+    #[test]
+    fn a_batch_without_failures_counts_the_stitched_panoramas() {
+        let mut rig = rig();
+        panoramas(&mut rig, 1);
+        let frames = rig.workbench.arrange_frames();
+        rig.workbench
+            .set_manual_placement(frames[1], stitch_domain::Homography::translation(30.0, 0.0));
+        rig.jobs.stitch_all(&mut rig.workbench);
+        rig.poll_until_idle();
+        assert_eq!(rig.status(), ready("Stitched 1 panorama."));
+    }
+
+    #[test]
+    fn a_batch_waits_while_a_stitch_runs() {
+        let mut rig = rig();
+        panoramas(&mut rig, 2);
+        rig.jobs.stitch(&mut rig.workbench);
+        rig.jobs.stitch_all(&mut rig.workbench);
+        assert_eq!(rig.jobs.batch_progress(), None);
+        rig.poll_until_idle();
+    }
+
+    #[test]
+    fn imported_frames_join_in_file_order() {
+        let (sender, receiver) = mpsc::channel();
+        drop(sender);
+        let mut worker = ImportWorker {
+            receiver,
+            handle: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            names: vec!["a".into(), "b".into(), "c".into()],
+            ready: BTreeMap::new(),
+            next: 0,
+        };
+        worker.ready.insert(1, Err(CoreError::EmptyRoll));
+        // The second frame waits for the first while the worker runs.
+        assert!(worker.next_frame(false).is_none());
+        worker.ready.insert(0, Err(CoreError::EmptyRoll));
+        assert_eq!(
+            worker.next_frame(false).map(|(name, _)| name),
+            Some("a".into())
+        );
+        assert_eq!(
+            worker.next_frame(false).map(|(name, _)| name),
+            Some("b".into())
+        );
+        assert_eq!(worker.next, 2);
+        // After a stop leaves a gap, the frames after it still come.
+        worker.ready.insert(3, Err(CoreError::EmptyRoll));
+        assert!(worker.next_frame(false).is_none());
+        assert_eq!(
+            worker.next_frame(true).map(|(name, _)| name),
+            Some(String::new())
+        );
+        assert_eq!(worker.next, 4);
+        assert!(worker.next_frame(true).is_none());
+        assert!(worker.receive());
+        assert!(!worker.finish());
     }
 
     #[test]
