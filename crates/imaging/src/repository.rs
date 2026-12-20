@@ -188,6 +188,34 @@ impl ImageRepository for FileImageRepository {
         let bytes = self.encode(locator, image, options, exif)?;
         self.write(locator, &bytes)
     }
+
+    fn is_folder(&self, locator: &ImageLocator) -> bool {
+        Self::path(locator).is_dir()
+    }
+
+    fn files_in(&self, folder: &ImageLocator) -> Vec<ImageLocator> {
+        std::fs::read_dir(Self::path(folder))
+            .map(|reader| {
+                reader
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_file())
+                    .map(|path| ImageLocator::from(path.as_path()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn exists(&self, locator: &ImageLocator) -> bool {
+        Self::path(locator).exists()
+    }
+
+    fn create_folder(&self, folder: &ImageLocator) -> CoreResult<()> {
+        std::fs::create_dir_all(Self::path(folder)).map_err(|error| CoreError::Io {
+            path: folder.as_str().to_owned(),
+            message: error.to_string(),
+        })
+    }
 }
 
 impl FileImageRepository {
@@ -612,5 +640,34 @@ mod tests {
         assert!(FileImageRepository::default()
             .save(&locator, &image)
             .is_err());
+    }
+
+    #[test]
+    fn folders_list_their_files_and_can_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FileImageRepository::default();
+        let root = ImageLocator::from(dir.path());
+        assert!(repository.is_folder(&root));
+        assert!(repository.files_in(&root).is_empty());
+
+        let roll = ImageLocator::from(dir.path().join("Roll 12").join("Prints").as_path());
+        assert!(!repository.exists(&roll));
+        repository.create_folder(&roll).unwrap();
+        assert!(repository.is_folder(&roll));
+        repository.create_folder(&roll).unwrap();
+
+        let scan = dir.path().join("scan.tif");
+        std::fs::write(&scan, b"scan").unwrap();
+        let scan = ImageLocator::from(scan.as_path());
+        assert!(repository.exists(&scan));
+        assert!(!repository.is_folder(&scan));
+        assert_eq!(repository.files_in(&root), vec![scan.clone()]);
+        assert!(repository.files_in(&scan).is_empty());
+
+        let blocked = ImageLocator::from(dir.path().join("scan.tif").join("inside").as_path());
+        assert!(matches!(
+            repository.create_folder(&blocked),
+            Err(CoreError::Io { path, .. }) if path == blocked.as_str()
+        ));
     }
 }

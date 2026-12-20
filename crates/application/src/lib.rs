@@ -9,11 +9,13 @@ pub mod bundle;
 pub mod canvas;
 pub mod color;
 pub mod config;
+pub mod import;
 pub mod library;
 pub mod stitch_service;
 
 pub use bundle::PairLink;
 pub use canvas::CanvasPlan;
 pub use config::{AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig};
+pub use import::{is_raw_scan, is_supported_scan, ImportPlan, RAW_EXTENSIONS, SCAN_EXTENSIONS};
 pub use library::{FrameLoad, RollService};
 pub use stitch_service::{StitchFrame, StitchService, SystemClock};
