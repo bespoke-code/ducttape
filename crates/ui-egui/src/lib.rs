@@ -1410,13 +1410,22 @@ impl ScanToImgApp {
             });
         }
 
+        let trailing_width = if cfg!(target_os = "macos") {
+            220.0
+        } else {
+            260.0
+        };
         let trailing = egui::Rect::from_min_max(
-            egui::pos2(full.right() - 220.0, full.top()),
+            egui::pos2(full.right() - trailing_width, full.top()),
             full.right_bottom(),
         );
         ui.put(trailing, |ui: &mut egui::Ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
+                if !cfg!(target_os = "macos") {
+                    chosen = chosen.or(self.main_menu(ui));
+                    ui.add_space(6.0);
+                }
                 let export = prominent("Export");
                 if ui
                     .add_enabled(self.can_run(Command::Export) && !self.crop_mode, export)
@@ -1465,18 +1474,13 @@ impl ScanToImgApp {
             Some((modifiers, key)) => {
                 let shortcut =
                     egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key);
-                let os = if cfg!(target_os = "macos") {
-                    egui::os::OperatingSystem::Mac
+                let mac = cfg!(target_os = "macos");
+                let names = if mac {
+                    &egui::ModifierNames::SYMBOLS
                 } else {
-                    egui::os::OperatingSystem::Nix
+                    &egui::ModifierNames::NAMES
                 };
-                format!(
-                    "{title}  {}",
-                    shortcut.format(
-                        &egui::ModifierNames::SYMBOLS,
-                        os == egui::os::OperatingSystem::Mac
-                    )
-                )
+                format!("{title}  {}", shortcut.format(names, mac))
             }
             None => title.to_owned(),
         }
@@ -1553,6 +1557,26 @@ impl ScanToImgApp {
         chosen
     }
 
+    /// The primary menu of a Linux header bar. macOS has these commands in
+    /// the app menu.
+    fn main_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut chosen = None;
+        let response = icons::toolbar_button(ui, Icon::Menu, false, true, "Main Menu");
+        egui::Popup::menu(&response).show(|ui| {
+            for (index, command) in [Command::Settings, Command::Quit].into_iter().enumerate() {
+                if index == 1 {
+                    ui.separator();
+                }
+                let button = egui::Button::new(command.menu_title())
+                    .shortcut_text(shortcut_text(ui.ctx(), command));
+                if ui.add_enabled(self.can_run(command), button).clicked() {
+                    chosen = Some(command);
+                }
+            }
+        });
+        chosen
+    }
+
     fn stitch_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut chosen = None;
         let response = icons::pull_down_button(
@@ -1574,17 +1598,8 @@ impl ScanToImgApp {
                 if index == 2 || index == 3 {
                     ui.separator();
                 }
-                let button = egui::Button::new(command.menu_title()).shortcut_text(
-                    command
-                        .shortcut()
-                        .map(|(modifiers, key)| {
-                            ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
-                                modifiers | egui::Modifiers::COMMAND,
-                                key,
-                            ))
-                        })
-                        .unwrap_or_default(),
-                );
+                let button = egui::Button::new(command.menu_title())
+                    .shortcut_text(shortcut_text(ui.ctx(), command));
                 if ui.add_enabled(self.can_run(command), button).clicked() {
                     chosen = Some(command);
                 }
@@ -2558,7 +2573,11 @@ impl ScanToImgApp {
         };
         let Some(preview) = preview else {
             ui.centered_and_justified(|ui| {
-                ui.weak("Drag scans here, or choose File ▸ Add Images.");
+                ui.weak(if cfg!(target_os = "macos") {
+                    "Drag scans here, or choose File ▸ Add Images."
+                } else {
+                    "Drag scans here, or click Add Images in the toolbar."
+                });
             });
             return;
         };
@@ -2993,6 +3012,18 @@ fn plural(count: usize) -> &'static str {
     } else {
         "s"
     }
+}
+
+fn shortcut_text(ctx: &egui::Context, command: Command) -> String {
+    command
+        .shortcut()
+        .map(|(modifiers, key)| {
+            ctx.format_shortcut(&egui::KeyboardShortcut::new(
+                modifiers | egui::Modifiers::COMMAND,
+                key,
+            ))
+        })
+        .unwrap_or_default()
 }
 
 fn prominent(text: &str) -> egui::Button<'_> {

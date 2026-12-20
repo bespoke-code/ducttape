@@ -27,6 +27,7 @@ pub(crate) enum Icon {
     ZoomIn,
     ZoomOut,
     Fit,
+    Menu,
 }
 
 const BUTTON_SIZE: Vec2 = vec2(32.0, 28.0);
@@ -188,6 +189,11 @@ pub(crate) fn shapes(rect: Rect, icon: Icon, color: Color32) -> Vec<Shape> {
             g.line(&[(2.0, 10.0), (2.0, 14.0), (6.0, 14.0)]);
             g.line(&[(14.0, 10.0), (14.0, 14.0), (10.0, 14.0)]);
         }
+        Icon::Menu => {
+            g.seg((2.5, 4.0), (13.5, 4.0));
+            g.seg((2.5, 8.0), (13.5, 8.0));
+            g.seg((2.5, 12.0), (13.5, 12.0));
+        }
         Icon::Warning => {
             g.circle(8.0, 8.0, 6.5);
             g.seg((8.0, 4.6), (8.0, 8.8));
@@ -346,7 +352,7 @@ pub(crate) fn toolbar_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 18] = [
+    const ALL: &[Icon] = &[
         Icon::Sidebar,
         Icon::Inspector,
         Icon::AddPhoto,
@@ -365,6 +371,7 @@ mod tests {
         Icon::ZoomIn,
         Icon::ZoomOut,
         Icon::Fit,
+        Icon::Menu,
     ];
 
     #[test]
@@ -372,7 +379,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(18.0));
         let half_stroke = Grid::new(rect, Color32::WHITE).stroke.width / 2.0;
         let bounds = rect.expand(half_stroke + 0.01);
-        for icon in ALL {
+        for &icon in ALL {
             let shapes = shapes(rect, icon, Color32::WHITE);
             assert!(!shapes.is_empty(), "{icon:?} paints nothing");
             for shape in &shapes {
