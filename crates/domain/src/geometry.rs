@@ -126,6 +126,7 @@ impl Homography {
 
     /// Applies the transform. Returns `None` if the point maps to or near the
     /// line at infinity.
+    #[inline]
     pub fn transform(&self, point: Point) -> Option<Point> {
         let m = &self.m;
         let w = m[6] * point.x + m[7] * point.y + m[8];
