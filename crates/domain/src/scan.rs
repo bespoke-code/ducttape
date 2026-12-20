@@ -247,6 +247,15 @@ impl Scan {
             }
         }
     }
+
+    /// The preview when it is ready without a file decode: the cached
+    /// preview of a scan on disk, or the preview of a scan in memory.
+    pub fn cached_preview(&self, size: u32) -> Option<Arc<RgbaImage>> {
+        match &self.source {
+            Source::Decoded { .. } => self.preview(size).ok(),
+            Source::OnDisk(file) => file.cache.get(file.key, size),
+        }
+    }
 }
 
 /// The image with its longest side fitted into `size`, without a copy when
@@ -401,5 +410,39 @@ mod tests {
         let scan = Scan::decoded(image.clone());
         assert!(Arc::ptr_eq(&image, &scan.preview(PREVIEW).unwrap()));
         assert!(Arc::ptr_eq(&image, &scan.decode().unwrap()));
+    }
+
+    #[test]
+    fn a_cached_preview_never_decodes_the_file() {
+        let repo = Arc::new(CountingRepo::default());
+        let cache = Arc::new(PreviewCache::new(u64::MAX));
+        let scan = on_disk(&repo, &cache);
+
+        let cached = scan.cached_preview(PREVIEW).unwrap();
+        assert!(Arc::ptr_eq(&cached, &scan.preview(PREVIEW).unwrap()));
+        assert!(scan.cached_preview(1000).is_none());
+        assert_eq!(repo.loads.load(Ordering::Relaxed), 0);
+
+        scan.preview(1000).unwrap();
+        assert_eq!(scan.cached_preview(1000).unwrap().width(), 1000);
+        assert_eq!(repo.loads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn an_evicted_preview_is_not_cached() {
+        let repo = Arc::new(CountingRepo::default());
+        let one = PREVIEW as u64 * 77 * 4;
+        let cache = Arc::new(PreviewCache::new(one));
+        let first = on_disk(&repo, &cache);
+        let _second = on_disk(&repo, &cache);
+
+        assert!(first.cached_preview(PREVIEW).is_none());
+        assert_eq!(repo.loads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_decoded_scan_always_has_a_cached_preview() {
+        let scan = Scan::decoded(RgbaImage::filled(4000, 100, [0; 4]));
+        assert_eq!(scan.cached_preview(1000).unwrap().width(), 1000);
     }
 }

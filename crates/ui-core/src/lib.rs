@@ -287,6 +287,8 @@ pub struct Workbench {
     histogram_cache: RefCell<Option<(u64, Histogram)>>,
     /// Longest side of the image shown on the canvas.
     preview_size: u32,
+    /// Frames and preview sizes a worker could not decode.
+    unreadable_previews: std::collections::HashSet<(ImageId, u32)>,
 }
 
 impl Default for Workbench {
@@ -318,6 +320,7 @@ impl Workbench {
             crop_preview_cache: RefCell::new(None),
             histogram_cache: RefCell::new(None),
             preview_size: MemoryConfig::default().preview_size,
+            unreadable_previews: std::collections::HashSet::new(),
         }
     }
 
@@ -727,9 +730,8 @@ impl Workbench {
                 let frame = self.roll.get(id)?;
                 let image = frame
                     .scan
-                    .preview(self.preview_size)
-                    .map_err(|error| log::warn!("cannot read {}: {error}", frame.name))
-                    .ok()?;
+                    .cached_preview(self.preview_size)
+                    .unwrap_or_else(|| frame.thumbnail.clone());
                 Some(UneditedImage {
                     image,
                     label: frame.name.clone(),
@@ -761,6 +763,34 @@ impl Workbench {
         let unedited = self.unedited_image()?;
         let scale = f64::from(unedited.image.width()) / f64::from(unedited.photo_size.0.max(1));
         Some((unedited, self.current_edits().scaled(scale)))
+    }
+
+    /// The frame on the canvas when its preview is not in memory: the frame,
+    /// its scan and the preview size to decode. The canvas shows the
+    /// thumbnail until [`Self::preview_ready`].
+    pub fn pending_preview(&self) -> Option<(ImageId, stitch_domain::Scan, u32)> {
+        let PreviewTarget::Image(id) = self.preview_target else {
+            return None;
+        };
+        let frame = self.roll.get(id)?;
+        let size = self.preview_size;
+        (frame.scan.cached_preview(size).is_none()
+            && !self.unreadable_previews.contains(&(id, size)))
+        .then(|| (id, frame.scan.clone(), size))
+    }
+
+    /// Shows the preview of frame `id` that a worker decoded in place of its
+    /// thumbnail.
+    pub fn preview_ready(&mut self, id: ImageId) {
+        if self.preview_target == PreviewTarget::Image(id) {
+            self.bump_revision();
+        }
+    }
+
+    /// Keeps the thumbnail of frame `id` on the canvas because its file
+    /// could not be decoded at `size`.
+    pub fn preview_failed(&mut self, id: ImageId, size: u32) {
+        self.unreadable_previews.insert((id, size));
     }
 
     pub fn edits(&self, id: ImageId) -> EditSettings {
@@ -1885,6 +1915,9 @@ mod tests {
         assert_eq!(workbench.preview().unwrap().image.width(), 3072);
 
         workbench.set_preview_size(1024);
+        let (id, scan, size) = workbench.pending_preview().unwrap();
+        scan.preview(size).unwrap();
+        workbench.preview_ready(id);
         let preview = workbench.preview().unwrap();
         assert_eq!(preview.image.width(), 1024);
         assert_eq!(preview.size, (5000, 50));
@@ -3388,5 +3421,50 @@ mod tests {
         let panorama = workbench.current_edits();
         assert!(panorama.invert);
         assert_eq!(panorama.rotation, 0.0);
+    }
+
+    #[test]
+    fn a_frame_without_a_cached_preview_shows_its_thumbnail_until_it_is_ready() {
+        let mut workbench = workbench_with(RgbaImage::filled(5000, 50, [9, 9, 9, 255]));
+        assert!(workbench.pending_preview().is_none());
+
+        workbench.set_preview_size(1024);
+        let thumbnail = workbench.unedited_preview().unwrap();
+        assert_eq!(thumbnail.image.width(), 4);
+        assert_eq!(thumbnail.size, (5000, 50));
+        let crop = workbench.crop_preview().unwrap();
+        assert_eq!((crop.source_width, crop.source_height), (5000, 50));
+
+        let (id, scan, size) = workbench.pending_preview().unwrap();
+        assert_eq!(size, 1024);
+        scan.preview(size).unwrap();
+        workbench.preview_ready(id);
+
+        assert!(workbench.pending_preview().is_none());
+        let preview = workbench.unedited_preview().unwrap();
+        assert_eq!(preview.image.width(), 1024);
+        assert_ne!(preview.revision, thumbnail.revision);
+        assert_eq!(workbench.preview().unwrap().image.width(), 1024);
+        assert_eq!(workbench.crop_preview().unwrap().image.width(), 1024);
+    }
+
+    #[test]
+    fn a_stale_preview_does_not_refresh_the_canvas() {
+        let mut workbench = workbench_with(RgbaImage::filled(50, 50, [9, 9, 9, 255]));
+        let revision = workbench.preview().unwrap().revision;
+        workbench.preview_ready(ImageId(99));
+        assert_eq!(workbench.preview().unwrap().revision, revision);
+    }
+
+    #[test]
+    fn an_unreadable_preview_is_not_decoded_again() {
+        let mut workbench = workbench_with(RgbaImage::filled(5000, 50, [9, 9, 9, 255]));
+        workbench.set_preview_size(1024);
+        let (id, _, size) = workbench.pending_preview().unwrap();
+        workbench.preview_failed(id, size);
+        assert!(workbench.pending_preview().is_none());
+
+        workbench.set_preview_size(2048);
+        assert!(workbench.pending_preview().is_some());
     }
 }

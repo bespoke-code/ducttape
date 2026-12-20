@@ -569,6 +569,9 @@ pub struct ScanToImgApp {
     menu: Option<menu::MenuBar>,
     /// The window fills the screen; it has no window controls then.
     full_screen: bool,
+    /// The frame and preview size a worker decodes now, and the channel
+    /// that tells if the decode succeeded.
+    preview_decode: Option<(ImageId, u32, Receiver<bool>)>,
 }
 
 impl ScanToImgApp {
@@ -633,6 +636,7 @@ impl ScanToImgApp {
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
             full_screen: false,
+            preview_decode: None,
         }
     }
 
@@ -1072,6 +1076,43 @@ impl ScanToImgApp {
         if let Some(import) = &self.import {
             import.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Shows the decoded preview of the frame on the canvas, then starts the
+    /// decode the canvas needs now. One decode runs at a time, so a frame
+    /// that is no longer selected is not decoded.
+    fn poll_preview_decode(&mut self) {
+        if let Some((frame, size, receiver)) = &self.preview_decode {
+            let decoded = match receiver.try_recv() {
+                Ok(decoded) => decoded,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => false,
+            };
+            let (frame, size) = (*frame, *size);
+            self.preview_decode = None;
+            if decoded {
+                self.workbench.preview_ready(frame);
+            } else {
+                self.workbench.preview_failed(frame, size);
+            }
+        }
+        if let Some((frame, scan, size)) = self.workbench.pending_preview() {
+            self.spawn_preview_decode(frame, scan, size);
+        }
+    }
+
+    fn spawn_preview_decode(&mut self, frame: ImageId, scan: stitch_domain::Scan, size: u32) {
+        let ctx = self.ctx.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let decoded = scan
+                .preview(size)
+                .map_err(|error| log::warn!("cannot decode the preview of {frame:?}: {error}"))
+                .is_ok();
+            let _ = sender.send(decoded);
+            ctx.request_repaint();
+        });
+        self.preview_decode = Some((frame, size, receiver));
     }
 
     fn close_arrange(&mut self) {
@@ -2827,6 +2868,7 @@ impl eframe::App for ScanToImgApp {
         self.follow_full_screen(&ctx);
         self.poll_worker(&ctx);
         self.poll_import();
+        self.poll_preview_decode();
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
