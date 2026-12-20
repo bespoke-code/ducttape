@@ -1,8 +1,9 @@
 //! Canvas planning: turns source->reference homographies into a bounded,
 //! memory-safe canvas and a set of source->canvas homographies.
 
+use crate::stitch_service::StitchFrame;
 use stitch_domain::{
-    CoreError, CoreResult, Homography, Point, SourceImage, StitchOptions, WarpLayer,
+    ColorCurve, CoreError, CoreResult, Homography, Point, StitchOptions, WarpLayer,
 };
 
 /// Planned canvas geometry.
@@ -16,10 +17,10 @@ pub struct CanvasPlan {
     pub layers: Vec<WarpLayer>,
 }
 
-/// Computes the union of all transformed image quads, translates it to the
+/// Computes the union of all projected frame outlines, translates it to the
 /// origin and downscales it if it exceeds the configured limits.
 pub fn plan_canvas(
-    images: &[SourceImage],
+    images: &[StitchFrame],
     transforms: &[Homography],
     options: &StitchOptions,
 ) -> CoreResult<CanvasPlan> {
@@ -38,10 +39,10 @@ pub fn plan_canvas(
     let mut max_y = f64::NEG_INFINITY;
 
     for (image, transform) in images.iter().zip(transforms) {
-        let quad = transform
-            .transform_quad(image.image.width(), image.image.height())
+        let corners = transform
+            .project_corners(image.width(), image.height())
             .ok_or_else(|| CoreError::Homography(format!("'{}' maps to infinity", image.name)))?;
-        for point in quad {
+        for point in corners {
             if !point.is_finite() {
                 return Err(CoreError::Homography(format!(
                     "'{}' produced a non-finite corner",
@@ -99,11 +100,11 @@ pub fn plan_canvas(
     let layers = images
         .iter()
         .zip(transforms)
-        .map(|(image, transform)| WarpLayer {
-            name: image.name.clone(),
-            image: image.image.clone(),
+        .map(|(frame, transform)| WarpLayer {
+            name: frame.name.clone(),
+            image: frame.image.clone(),
             homography: normalize.then(transform),
-            color: stitch_domain::ColorCurve::identity(),
+            color: ColorCurve::identity(),
         })
         .collect();
 
@@ -125,16 +126,13 @@ pub fn project_point(transform: &Homography, point: Point) -> Option<Point> {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use stitch_domain::{ImageId, ImageLocator, RgbaImage};
+    use stitch_domain::{ImageId, RgbaImage};
 
-    fn source(id: u64, width: u32, height: u32) -> SourceImage {
-        SourceImage {
+    fn source(id: u64, width: u32, height: u32) -> StitchFrame {
+        StitchFrame {
             id: ImageId(id),
             name: format!("image-{id}"),
-            locator: ImageLocator::new(format!("image-{id}")),
             image: Arc::new(RgbaImage::filled(width, height, [0, 0, 0, 255])),
-            thumbnail: Arc::new(RgbaImage::filled(8, 8, [0, 0, 0, 255])),
-            jpeg_quality: None,
         }
     }
 

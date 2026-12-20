@@ -8,11 +8,13 @@
 pub mod bundle;
 pub mod canvas;
 pub mod color;
+pub mod config;
 pub mod library;
 pub mod stitch_service;
 
 pub use bundle::{refine_transforms, PairLink};
 pub use canvas::{plan_canvas, CanvasPlan};
 pub use color::calibrate_color_curves;
-pub use library::{RollService, DEFAULT_MEMORY_BUDGET};
-pub use stitch_service::{StitchService, SystemClock};
+pub use config::{AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig};
+pub use library::{FrameLoad, RollService};
+pub use stitch_service::{StitchFrame, StitchService, SystemClock};

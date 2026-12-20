@@ -1,41 +1,66 @@
 //! Use case: load frames into a roll and export results.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use stitch_domain::{
-    CoreResult, ImageId, ImageLocator, ImageRepository, LoadEstimate, LoadedImage, PhotoMetadata,
-    RgbaImage, Roll, SaveOptions,
+    CoreResult, ImageId, ImageLocator, ImageRepository, LoadedFrame, PhotoMetadata, PreviewCache,
+    RgbaImage, Roll, SaveOptions, Scan,
 };
 
-/// Memory the service may use for loaded images when no budget is given.
-pub const DEFAULT_MEMORY_BUDGET: u64 = 4 << 30;
+use crate::config::MemoryLimits;
+
+/// One loaded frame, or why its file could not be loaded.
+pub type FrameLoad = CoreResult<LoadedFrame>;
 
 /// Application service around image persistence.
 #[derive(Clone)]
 pub struct RollService {
     repository: Arc<dyn ImageRepository>,
-    memory_budget: u64,
+    limits: MemoryLimits,
+    previews: Arc<PreviewCache>,
 }
+
+/// Memory limit used when nothing else is configured.
+const DEFAULT_TOTAL: u64 = 4 << 30;
 
 impl RollService {
     pub fn new(repository: Arc<dyn ImageRepository>) -> Self {
+        let limits = MemoryLimits::with_total(DEFAULT_TOTAL);
         Self {
             repository,
-            memory_budget: DEFAULT_MEMORY_BUDGET,
+            limits,
+            previews: Arc::new(PreviewCache::new(limits.previews)),
         }
     }
 
-    /// Limits the memory that the roll frames and the decodes in flight
-    /// may use together. Fewer images decode at once on a smaller budget.
-    pub fn with_memory_budget(mut self, bytes: u64) -> Self {
-        self.memory_budget = bytes;
+    /// Limits the memory that frame previews and the decodes in flight may
+    /// use together. The previews get their share; the rest decides how
+    /// many images decode at once.
+    pub fn with_limits(mut self, limits: MemoryLimits) -> Self {
+        self.reconfigure(limits);
         self
+    }
+
+    /// Applies new limits. The preview cache is shared by all copies of the
+    /// service and drops previews at once; an import that runs keeps the
+    /// number of workers it started with.
+    pub fn reconfigure(&mut self, limits: MemoryLimits) {
+        self.limits = limits;
+        self.previews.set_limit(limits.previews);
+    }
+
+    pub const fn limits(&self) -> MemoryLimits {
+        self.limits
     }
 
     pub fn repository(&self) -> &Arc<dyn ImageRepository> {
         &self.repository
+    }
+
+    pub fn previews(&self) -> &Arc<PreviewCache> {
+        &self.previews
     }
 
     /// Loads all locators and appends them to the roll.
@@ -60,96 +85,101 @@ impl RollService {
         if locators.is_empty() {
             return Ok(Vec::new());
         }
-        let loaded = self.load_all(roll, locators)?;
+        let frames = self.load_all(locators)?;
+        Ok(frames
+            .into_iter()
+            .map(|mut frame| {
+                let metadata = std::mem::take(&mut frame.metadata);
+                (roll.add_loaded(frame), metadata)
+            })
+            .collect())
+    }
 
-        let mut added = Vec::with_capacity(loaded.len());
-        for image in loaded {
-            let metadata = image.metadata.clone();
-            let id = roll.add_loaded(image);
-            added.push((id, metadata));
-        }
-        Ok(added)
+    /// Decodes one image and keeps only its thumbnail and preview.
+    fn load_frame(&self, locator: &ImageLocator) -> FrameLoad {
+        let loaded = self.repository.load(locator)?;
+        let scan = Scan::on_disk(
+            &loaded.image,
+            loaded.locator.clone(),
+            self.repository.clone(),
+            self.previews.clone(),
+            self.limits.preview_size,
+        );
+        Ok(LoadedFrame::new(loaded, scan))
     }
 
     /// Decodes the locators on parallel workers and returns them in order.
-    ///
-    /// Decoding a large scan is single-threaded and takes most of the load
-    /// time, so a few workers cut opening a folder by several times.
-    fn load_all(&self, roll: &Roll, locators: &[ImageLocator]) -> CoreResult<Vec<LoadedImage>> {
-        let workers = self.load_workers(roll, locators);
-        if workers <= 1 {
-            return locators
-                .iter()
-                .map(|locator| self.repository.load(locator))
-                .collect();
-        }
-
-        let next = AtomicUsize::new(0);
-        let mut slots: Vec<Option<CoreResult<LoadedImage>>> =
-            locators.iter().map(|_| None).collect();
-        thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut done = Vec::new();
-                        loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(locator) = locators.get(index) else {
-                                break;
-                            };
-                            done.push((index, self.repository.load(locator)));
-                        }
-                        done
-                    })
-                })
-                .collect();
-            for handle in handles {
-                let done = handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                for (index, result) in done {
-                    slots[index] = Some(result);
-                }
-            }
+    fn load_all(&self, locators: &[ImageLocator]) -> CoreResult<Vec<LoadedFrame>> {
+        let arrived = Mutex::new(Vec::with_capacity(locators.len()));
+        self.load_frames(locators, &AtomicBool::new(false), &|index, result| {
+            arrived
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((index, result));
         });
-        slots
-            .into_iter()
-            .map(|slot| slot.expect("every locator has a result"))
-            .collect()
+        let mut arrived = arrived
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        arrived.sort_unstable_by_key(|(index, _)| *index);
+        arrived.into_iter().map(|(_, result)| result).collect()
     }
 
-    /// How many decodes fit in the memory budget at once.
+    /// Decodes the locators on parallel workers and hands each result to
+    /// `deliver` with its index as soon as it is ready, in no fixed order.
     ///
-    /// The roll frames and the new images stay in memory regardless. Each
-    /// decode in flight needs its transient buffers on top, so the rest of the
-    /// budget divided by the largest transient need gives the worker count.
-    /// One worker always runs, even when the images alone exceed the budget.
-    fn load_workers(&self, roll: &Roll, locators: &[ImageLocator]) -> usize {
-        let cores = thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1);
-        let estimates: Vec<LoadEstimate> = locators
+    /// Decoding a large scan is single-threaded and takes most of the load
+    /// time, so a few workers cut opening a folder by several times. No new
+    /// decode starts once `cancel` is set; the call returns when the decodes
+    /// in flight are done.
+    pub fn load_frames(
+        &self,
+        locators: &[ImageLocator],
+        cancel: &AtomicBool,
+        deliver: &(dyn Fn(usize, FrameLoad) + Sync),
+    ) {
+        let next = AtomicUsize::new(0);
+        let work = || loop {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(locator) = locators.get(index) else {
+                break;
+            };
+            deliver(index, self.load_frame(locator));
+        };
+        let workers = self.load_workers(locators);
+        if workers <= 1 {
+            work();
+            return;
+        }
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(work);
+            }
+        });
+    }
+
+    /// How many decodes fit in the memory limit at once.
+    ///
+    /// The previews may fill their share of the limit. Each decode in
+    /// flight needs its full peak on top, because the decoded image is
+    /// dropped only after its preview is made. One worker always runs.
+    fn load_workers(&self, locators: &[ImageLocator]) -> usize {
+        let most = self.limits.parallel_imports;
+        let peak = locators
             .iter()
             .filter_map(|locator| self.repository.estimate_load(locator))
-            .collect();
-        let transient = estimates
-            .iter()
-            .map(|estimate| estimate.peak.saturating_sub(estimate.retained))
+            .map(|estimate| estimate.peak)
             .max()
             .unwrap_or(0);
-        let resident: u64 = roll
-            .images()
-            .iter()
-            .map(|image| image_bytes(&image.image) + image_bytes(&image.thumbnail))
-            .chain(estimates.iter().map(|estimate| estimate.retained))
-            .sum();
-        let fitting = match transient {
-            0 => cores,
-            _ => (self.memory_budget.saturating_sub(resident) / transient)
+        let fitting = match peak {
+            0 => most,
+            _ => (self.limits.total.saturating_sub(self.limits.previews) / peak)
                 .try_into()
                 .unwrap_or(usize::MAX),
         };
-        fitting.clamp(1, cores).min(locators.len().max(1))
+        fitting.clamp(1, most).min(locators.len().max(1))
     }
 
     pub fn export(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
@@ -179,15 +209,11 @@ impl RollService {
     }
 }
 
-fn image_bytes(image: &RgbaImage) -> u64 {
-    image.pixels().len() as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
-    use stitch_domain::CoreError;
+    use stitch_domain::{CoreError, LoadEstimate, LoadedImage};
 
     /// Records how many loads overlap and fails one named locator.
     #[derive(Default)]
@@ -227,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_budget_limits_parallel_loads() {
+    fn the_memory_limit_bounds_parallel_loads() {
         let estimate = LoadEstimate {
             retained: 1_000,
             peak: 3_000,
@@ -236,13 +262,14 @@ mod tests {
             estimate: Some(estimate),
             ..SlowRepository::default()
         });
-        // Eight images keep 8,000 bytes; 4,000 more fit two transient decodes.
-        let service = RollService::new(repository.clone()).with_memory_budget(12_000);
+        // Previews may keep 2,000 bytes; 6,000 more fit two decodes.
+        let service =
+            RollService::new(repository.clone()).with_limits(MemoryLimits::with_total(8_000));
         let locators: Vec<ImageLocator> =
             (0..8).map(|i| ImageLocator::new(i.to_string())).collect();
         let mut roll = Roll::new();
         assert_eq!(
-            service.load_workers(&roll, &locators),
+            service.load_workers(&locators),
             2.min(
                 thread::available_parallelism()
                     .map(|c| c.get())
@@ -252,8 +279,8 @@ mod tests {
         service.add_images(&mut roll, &locators).unwrap();
         assert!(repository.peak.load(Ordering::SeqCst) <= 2);
 
-        let tight = RollService::new(repository).with_memory_budget(1_000);
-        assert_eq!(tight.load_workers(&Roll::new(), &locators), 1);
+        let tight = RollService::new(repository).with_limits(MemoryLimits::with_total(1_000));
+        assert_eq!(tight.load_workers(&locators), 1);
     }
 
     #[test]
@@ -268,7 +295,7 @@ mod tests {
         let order: Vec<u8> = roll
             .images()
             .iter()
-            .map(|image| image.image.pixel(0, 0)[0])
+            .map(|image| image.scan.preview(3072).unwrap().pixel(0, 0)[0])
             .collect();
         assert_eq!(order, (0..8).collect::<Vec<u8>>());
         let cores = thread::available_parallelism()
@@ -281,6 +308,29 @@ mod tests {
             );
         }
         assert!(repository.peak.load(Ordering::SeqCst) <= cores);
+    }
+
+    #[test]
+    fn frames_arrive_one_by_one_until_cancelled() {
+        let service = RollService::new(Arc::new(SlowRepository::default()));
+        let locators: Vec<ImageLocator> =
+            (0..40).map(|i| ImageLocator::new(i.to_string())).collect();
+        let cancel = AtomicBool::new(false);
+        let arrived = Mutex::new(Vec::new());
+        service.load_frames(&locators, &cancel, &|index, result| {
+            assert!(result.is_ok());
+            let mut arrived = arrived.lock().unwrap();
+            arrived.push(index);
+            if arrived.len() == 3 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let arrived = arrived.into_inner().unwrap();
+        // Decodes already in flight still finish, but no new one starts.
+        let cores = thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1);
+        assert!(arrived.len() >= 3 && arrived.len() < 3 + cores);
     }
 
     #[test]

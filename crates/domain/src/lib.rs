@@ -22,6 +22,7 @@ pub mod naming;
 pub mod ports;
 pub mod quality;
 pub mod roll;
+pub mod scan;
 pub mod stitch;
 
 pub use edit::{
@@ -41,8 +42,10 @@ pub use ports::{
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{
-    ImageId, ImageLocator, Panorama, PanoramaId, Roll, RollItem, SourceImage, MAX_PANORAMA_FRAMES,
+    ImageId, ImageLocator, LoadedFrame, Panorama, PanoramaId, Roll, RollItem, SourceImage,
+    MAX_PANORAMA_FRAMES,
 };
+pub use scan::{fit_preview, PreviewCache, Scan};
 pub use stitch::{
     ColorCurve, HomographyEstimate, ImagePlacement, PairDiagnostics, StitchDiagnostics,
     StitchOptions, StitchProgress, StitchResult, StitchStage, WarpLayer, WarpOptions,

@@ -250,29 +250,29 @@ fn prepare_layers(layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<Vec
         let inverse = layer.homography.inverse().ok_or_else(|| {
             CoreError::Compositing(format!("'{}' has a singular transform", layer.name))
         })?;
-        let quad = layer
+        let corners = layer
             .homography
-            .transform_quad(layer.image.width(), layer.image.height())
+            .project_corners(layer.image.width(), layer.image.height())
             .ok_or_else(|| CoreError::Compositing(format!("'{}' maps to infinity", layer.name)))?;
-        let min_x = quad
+        let min_x = corners
             .iter()
             .map(|p| p.x)
             .fold(f64::INFINITY, f64::min)
             .floor()
             .max(0.0) as i64;
-        let min_y = quad
+        let min_y = corners
             .iter()
             .map(|p| p.y)
             .fold(f64::INFINITY, f64::min)
             .floor()
             .max(0.0) as i64;
-        let max_x = quad
+        let max_x = corners
             .iter()
             .map(|p| p.x)
             .fold(f64::NEG_INFINITY, f64::max)
             .ceil()
             .min(options.canvas_width as f64 - 1.0) as i64;
-        let max_y = quad
+        let max_y = corners
             .iter()
             .map(|p| p.y)
             .fold(f64::NEG_INFINITY, f64::max)
@@ -281,7 +281,7 @@ fn prepare_layers(layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<Vec
 
         let outline = convex_outline(
             &layer.homography,
-            &quad,
+            &corners,
             layer.image.width(),
             layer.image.height(),
         );
@@ -315,7 +315,7 @@ fn prepare_layers(layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<Vec
 /// keeps one sign at all corners.
 fn convex_outline(
     homography: &Homography,
-    quad: &[Point; 4],
+    corners: &[Point; 4],
     width: u32,
     height: u32,
 ) -> Option<[Point; 4]> {
@@ -325,7 +325,7 @@ fn convex_outline(
     let scales = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| m[6] * x + m[7] * y + m[8]);
     let positive = scales.iter().all(|scale| *scale > 0.0);
     let negative = scales.iter().all(|scale| *scale < 0.0);
-    (positive || negative).then_some(*quad)
+    (positive || negative).then_some(*corners)
 }
 
 fn inverse_point(inverse: &Homography, x: f64, y: f64) -> Option<(f64, f64)> {

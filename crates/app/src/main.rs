@@ -1,10 +1,14 @@
-//! Native entry point: wires the production adapters into the egui shell.
+//! Native entry point: reads the settings and wires the production adapters
+//! into the egui shell.
+
+mod config_file;
 
 use std::sync::Arc;
 
-use stitch_application::{RollService, StitchService, SystemClock};
-use stitch_imaging::{memory_budget, BilinearCompositor, CacheDir, FileImageRepository};
-use stitch_ui_egui::ScanToImgApp;
+use config_file::ConfigFile;
+use stitch_application::{AppConfig, ConfigStore, RollService, StitchService, SystemClock};
+use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
+use stitch_ui_egui::{ScanToImgApp, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 fn main() -> eframe::Result<()> {
@@ -25,10 +29,26 @@ fn main() -> eframe::Result<()> {
         }
     };
 
-    let repository = Arc::new(FileImageRepository::default());
-    let budget = memory_budget();
-    log::debug!("memory budget: {} MiB", budget >> 20);
-    let roll_service = RollService::new(repository).with_memory_budget(budget);
+    let config_file = ConfigFile::locate();
+    let config = config_file
+        .as_ref()
+        .map_or_else(AppConfig::default, ConfigFile::load);
+    if let Some(file) = &config_file {
+        log::debug!("config file: {}", file.path().display());
+    }
+    let settings = Settings {
+        automatic_memory: automatic_memory_limit(),
+        store: config_file.map(|file| Arc::new(file) as Arc<dyn ConfigStore>),
+        config,
+    };
+
+    let repository = Arc::new(FileImageRepository {
+        max_dimension: settings.config.scan.max_size,
+        thumbnail_size: settings.config.scan.thumbnail_size,
+    });
+    let limits = settings.limits();
+    log::debug!("memory limit: {} MiB", limits.total >> 20);
+    let roll_service = RollService::new(repository).with_limits(limits);
 
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
@@ -68,6 +88,7 @@ fn main() -> eframe::Result<()> {
                 cc,
                 roll_service,
                 stitch_service,
+                settings,
                 initial_paths,
             )))
         }),

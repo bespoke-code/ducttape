@@ -8,22 +8,20 @@
 //! panoramas, numbering and file names; the workbench adds what only matters
 //! while the user works: edits, stitch results, selection and previews.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use stitch_application::{RollService, StitchService};
+use stitch_application::{MemoryConfig, RollService, StitchService};
 use stitch_domain::{
-    sample_color, suggest_film_base, CoreError, CoreResult, CropRect, EditSettings, Histogram,
-    Homography, ImageId, ImageLocator, PhotoMetadata, RgbaImage, Roll, SaveOptions, SourceImage,
-    StitchOptions, StitchProgress, StitchResult, StitchStage, TonePoint,
+    fit_preview, sample_color, suggest_film_base, CoreError, CoreResult, CropRect, EditSettings,
+    Histogram, Homography, ImageId, ImageLocator, LoadedFrame, PhotoMetadata, RgbaImage, Roll,
+    SaveOptions, SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage, TonePoint,
 };
 
 pub use stitch_domain::{PanoramaId, RollItem};
-
-/// Longest side used for an edited preview.
-const PREVIEW_DIMENSION: u32 = 3072;
 
 /// What the preview viewport is currently showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +36,11 @@ pub enum PreviewTarget {
 pub enum WorkbenchStatus {
     Empty,
     Ready(String),
+    /// Frames are loading in the background.
+    Loading {
+        done: usize,
+        total: usize,
+    },
     Busy {
         stage: StitchStage,
         fraction: Option<f32>,
@@ -48,7 +51,7 @@ pub enum WorkbenchStatus {
 
 impl WorkbenchStatus {
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Busy { .. })
+        matches!(self, Self::Busy { .. } | Self::Loading { .. })
     }
 }
 
@@ -109,6 +112,8 @@ pub struct PreviewInfo {
     pub image: Arc<RgbaImage>,
     pub label: String,
     pub revision: u64,
+    /// Pixel size of the photo `image` shows, which can be larger.
+    pub size: (u32, u32),
 }
 
 /// Preview of the rotated source before cropping, for the crop viewport.
@@ -128,6 +133,7 @@ impl CropPreview {
             image: self.image.clone(),
             label: self.label.clone(),
             revision: self.revision,
+            size: (self.source_width, self.source_height),
         }
     }
 }
@@ -168,9 +174,9 @@ struct PreviewCache {
     image: Arc<RgbaImage>,
 }
 
-/// Geometry-dependent preview base, reused while only tone controls change.
+/// The rotated, cropped and fitted preview, reused while only tone controls change.
 #[derive(Clone, Debug)]
-struct PreviewBaseCache {
+struct PreparedPreviewCache {
     source: Arc<RgbaImage>,
     rotation: f32,
     crop: Option<CropRect>,
@@ -181,11 +187,51 @@ struct PreviewBaseCache {
 #[derive(Clone, Debug)]
 struct CropPreviewCache {
     source: Arc<RgbaImage>,
-    base: Arc<RgbaImage>,
+    fitted: Arc<RgbaImage>,
     rotation: f32,
     image: Arc<RgbaImage>,
     source_width: u32,
     source_height: u32,
+}
+
+/// Frames that load in the background and join the roll one by one.
+#[derive(Clone, Debug, Default)]
+struct Import {
+    total: usize,
+    added: usize,
+    failed: Vec<String>,
+}
+
+impl Import {
+    /// Frames that were added or could not be opened.
+    fn done(&self) -> usize {
+        self.added + self.failed.len()
+    }
+
+    /// What the import added and what it did not, one sentence each.
+    fn summary(&self, cancelled: bool) -> String {
+        let mut sentences = vec![format!("Added {} photo{}.", self.added, plural(self.added))];
+        let failed = self.failed.len();
+        if failed > 0 {
+            sentences.push(format!(
+                "{failed} file{} could not be opened.",
+                plural(failed)
+            ));
+        }
+        let skipped = self.total - self.done();
+        if cancelled && skipped > 0 {
+            sentences.push(format!("Stopped before {skipped} more."));
+        }
+        sentences.join(" ")
+    }
+}
+
+/// The unedited image the preview starts from.
+struct UneditedImage {
+    image: Arc<RgbaImage>,
+    label: String,
+    /// Size of the full-resolution image that `image` shows.
+    photo_size: (u32, u32),
 }
 
 /// Camera and lens the user entered, carried over to new images because
@@ -230,14 +276,17 @@ pub struct Workbench {
     active: Option<PanoramaId>,
     /// The panorama a worker is stitching.
     running: Option<PanoramaId>,
+    import: Option<Import>,
     gear: Gear,
     /// Rough placements relative to the reference frame of their panorama.
     manual: HashMap<ImageId, Homography>,
     show_edits: bool,
     preview_cache: RefCell<Option<PreviewCache>>,
-    preview_base_cache: RefCell<Option<PreviewBaseCache>>,
+    prepared_preview_cache: RefCell<Option<PreparedPreviewCache>>,
     crop_preview_cache: RefCell<Option<CropPreviewCache>>,
     histogram_cache: RefCell<Option<(u64, Histogram)>>,
+    /// Longest side of the image shown on the canvas.
+    preview_size: u32,
 }
 
 impl Default for Workbench {
@@ -260,13 +309,15 @@ impl Workbench {
             work: HashMap::new(),
             active: None,
             running: None,
+            import: None,
             gear: Gear::default(),
             manual: HashMap::new(),
             show_edits: true,
             preview_cache: RefCell::new(None),
-            preview_base_cache: RefCell::new(None),
+            prepared_preview_cache: RefCell::new(None),
             crop_preview_cache: RefCell::new(None),
             histogram_cache: RefCell::new(None),
+            preview_size: MemoryConfig::default().preview_size,
         }
     }
 
@@ -524,7 +575,7 @@ impl Workbench {
                         continue;
                     };
                     (
-                        self.edits(id).develop(&image.image),
+                        self.edits(id).develop(image.scan.decode()?.as_ref()),
                         self.image_metadata(id),
                     )
                 }
@@ -557,8 +608,12 @@ impl Workbench {
     // ----- preview -----
 
     /// The unedited image currently selected for preview, with rotation applied.
-    pub fn base_preview(&self) -> Option<PreviewInfo> {
-        let (image, label) = self.base_image()?;
+    pub fn unedited_preview(&self) -> Option<PreviewInfo> {
+        let UneditedImage {
+            image,
+            label,
+            photo_size,
+        } = self.unedited_image()?;
         let rotation = self.current_edits().rotation;
         let image = if stitch_domain::rotation_is_identity(rotation) {
             image
@@ -569,6 +624,7 @@ impl Workbench {
             image,
             label,
             revision: self.revision,
+            size: RgbaImage::rotated_dimensions(photo_size.0, photo_size.1, rotation),
         })
     }
 
@@ -577,16 +633,21 @@ impl Workbench {
     /// The full rotated dimensions are returned so the UI can turn a
     /// normalized selection into source-pixel crop coordinates.
     pub fn crop_preview(&self) -> Option<CropPreview> {
-        let (base, label) = self.base_image()?;
+        let UneditedImage {
+            image: unedited,
+            label,
+            photo_size,
+            ..
+        } = self.unedited_image()?;
         let rotation = self.current_edits().rotation;
         let cached = {
             let cache = self.crop_preview_cache.borrow();
             cache
                 .as_ref()
-                .filter(|cache| Arc::ptr_eq(&cache.source, &base))
+                .filter(|cache| Arc::ptr_eq(&cache.source, &unedited))
                 .map(|cache| {
                     (
-                        cache.base.clone(),
+                        cache.fitted.clone(),
                         cache.rotation,
                         cache.image.clone(),
                         cache.source_width,
@@ -600,11 +661,12 @@ impl Workbench {
             {
                 (cached_image, width, height)
             }
-            Some((cached_base, _, _, _, _)) => {
-                let (image, width, height) = rotated_crop_image(&cached_base, &base, rotation);
+            Some((cached_fitted, _, _, _, _)) => {
+                let (image, width, height) =
+                    rotated_crop_image(&cached_fitted, photo_size, rotation);
                 *self.crop_preview_cache.borrow_mut() = Some(CropPreviewCache {
-                    source: base.clone(),
-                    base: cached_base,
+                    source: unedited.clone(),
+                    fitted: cached_fitted,
                     rotation,
                     image: image.clone(),
                     source_width: width,
@@ -613,11 +675,11 @@ impl Workbench {
                 (image, width, height)
             }
             None => {
-                let fitted = Arc::new(base.resized_to_fit(PREVIEW_DIMENSION));
-                let (image, width, height) = rotated_crop_image(&fitted, &base, rotation);
+                let fitted = fit_preview(&unedited, self.preview_size);
+                let (image, width, height) = rotated_crop_image(&fitted, photo_size, rotation);
                 *self.crop_preview_cache.borrow_mut() = Some(CropPreviewCache {
-                    source: base.clone(),
-                    base: fitted,
+                    source: unedited.clone(),
+                    fitted,
                     rotation,
                     image: image.clone(),
                     source_width: width,
@@ -635,18 +697,70 @@ impl Workbench {
         })
     }
 
-    fn base_image(&self) -> Option<(Arc<RgbaImage>, String)> {
+    /// Changes the longest side of the canvas image. Frames make their new
+    /// preview the next time they are shown.
+    pub fn set_preview_size(&mut self, size: u32) {
+        if size == self.preview_size {
+            return;
+        }
+        self.preview_size = size;
+        self.preview_cache.replace(None);
+        self.prepared_preview_cache.replace(None);
+        self.crop_preview_cache.replace(None);
+        self.revision += 1;
+    }
+
+    /// The unedited image of the preview target. A frame gives its cached
+    /// preview, which is smaller than the scan.
+    fn unedited_image(&self) -> Option<UneditedImage> {
         match self.preview_target {
             PreviewTarget::Stitched => {
                 let id = self.active?;
                 let result = self.panorama_result(id)?;
-                Some((result.image.clone(), self.roll.panorama_name(id)?))
+                Some(UneditedImage {
+                    photo_size: (result.image.width(), result.image.height()),
+                    image: result.image.clone(),
+                    label: self.roll.panorama_name(id)?,
+                })
             }
+            PreviewTarget::Image(id) => {
+                let frame = self.roll.get(id)?;
+                let image = frame
+                    .scan
+                    .preview(self.preview_size)
+                    .map_err(|error| log::warn!("cannot read {}: {error}", frame.name))
+                    .ok()?;
+                Some(UneditedImage {
+                    image,
+                    label: frame.name.clone(),
+                    photo_size: (frame.width(), frame.height()),
+                })
+            }
+        }
+    }
+
+    /// The full-resolution image of the preview target, for export.
+    fn full_image(&self) -> CoreResult<Arc<RgbaImage>> {
+        match self.preview_target {
+            PreviewTarget::Stitched => self
+                .result()
+                .map(|result| result.image.clone())
+                .ok_or(CoreError::NoStitchResult),
             PreviewTarget::Image(id) => self
                 .roll
                 .get(id)
-                .map(|image| (image.image.clone(), image.name.clone())),
+                .ok_or(CoreError::UnknownImage(id.0))?
+                .scan
+                .decode(),
         }
+    }
+
+    /// The unedited image of the preview target and the current edits in
+    /// its pixels, which can be fewer than the photo has.
+    fn unedited_with_edits(&self) -> Option<(UneditedImage, EditSettings)> {
+        let unedited = self.unedited_image()?;
+        let scale = f64::from(unedited.image.width()) / f64::from(unedited.photo_size.0.max(1));
+        Some((unedited, self.current_edits().scaled(scale)))
     }
 
     pub fn edits(&self, id: ImageId) -> EditSettings {
@@ -904,12 +1018,15 @@ impl Workbench {
 
     /// Suggests a film base from the selected preview and stores it.
     pub fn auto_film_base(&mut self) -> CoreResult<[u8; 3]> {
-        let (image, _) = self.base_image().ok_or(CoreError::NoStitchResult)?;
-        let base = suggest_film_base(&image);
+        let image = self
+            .unedited_image()
+            .ok_or(CoreError::NoStitchResult)?
+            .image;
+        let film_base = suggest_film_base(&image);
         let mut settings = self.current_edits();
-        settings.film_base = Some(base);
+        settings.film_base = Some(film_base);
         self.update_current_edits(settings);
-        Ok(base)
+        Ok(film_base)
     }
 
     /// Stores the source color under a point of the preview as the film base.
@@ -952,13 +1069,13 @@ impl Workbench {
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             return None;
         }
-        let image = if self.show_edits {
-            self.base_preview()?.image
+        let (unedited, edits) = self.unedited_with_edits()?;
+        let image = if self.show_edits && !stitch_domain::rotation_is_identity(edits.rotation) {
+            Arc::new(unedited.image.rotated(edits.rotation))
         } else {
-            self.base_image()?.0
+            unedited.image
         };
-        let crop = self
-            .current_edits()
+        let crop = edits
             .crop
             .filter(|_| self.show_edits)
             .and_then(|crop| crop.clamped(image.width(), image.height()));
@@ -1035,6 +1152,72 @@ impl Workbench {
         Ok(ids)
     }
 
+    /// Starts adding `total` frames that a worker loads one by one. The roll
+    /// takes no other change until [`Self::finish_import`].
+    pub fn begin_import(&mut self, total: usize) -> CoreResult<()> {
+        self.ensure_idle()?;
+        self.import = Some(Import {
+            total,
+            ..Import::default()
+        });
+        self.set_status(WorkbenchStatus::Loading { done: 0, total });
+        Ok(())
+    }
+
+    /// Appends a loaded frame as a single photo. The first frame of an
+    /// import is selected, so it can be viewed while the rest load.
+    pub fn add_loaded_frame(&mut self, mut frame: LoadedFrame) -> ImageId {
+        let mut metadata = std::mem::take(&mut frame.metadata);
+        let references = self.references();
+        let id = self.roll.add_loaded(frame);
+        self.gear.fill(&mut metadata);
+        self.edits.insert(id, EditSettings::default());
+        self.metadata.insert(id, metadata);
+        self.after_roll_change(&references, &[]);
+        if let Some(import) = self.import.as_mut() {
+            import.added += 1;
+        }
+        let first_of_import = self.import.as_ref().is_some_and(|import| import.added == 1);
+        if first_of_import || self.selected.is_none() {
+            self.selected = Some(id);
+            self.preview_selection();
+        }
+        self.report_import();
+        id
+    }
+
+    /// Counts a file of the import that could not be loaded.
+    pub fn skip_frame(&mut self, name: &str, error: &CoreError) {
+        log::warn!("could not open {name}: {error}");
+        if let Some(import) = self.import.as_mut() {
+            import.failed.push(name.to_owned());
+        }
+        self.report_import();
+    }
+
+    /// Ends the import and reports what was added and what was not.
+    pub fn finish_import(&mut self, cancelled: bool) {
+        let Some(import) = self.import.take() else {
+            return;
+        };
+        let message = import.summary(cancelled);
+        let status = match (import.added, import.failed.is_empty()) {
+            (0, true) if self.roll.is_empty() => WorkbenchStatus::Empty,
+            (0, false) => WorkbenchStatus::Failed(message),
+            _ => WorkbenchStatus::Ready(message),
+        };
+        self.set_status(status);
+    }
+
+    fn report_import(&mut self) {
+        if let Some(import) = &self.import {
+            self.set_status(WorkbenchStatus::Loading {
+                done: import.done(),
+                total: import.total,
+            });
+        }
+    }
+
     pub fn remove_image(&mut self, id: ImageId) -> CoreResult<()> {
         self.ensure_idle()?;
         let references = self.references();
@@ -1099,8 +1282,9 @@ impl Workbench {
     }
 
     pub fn preview(&self) -> Option<PreviewInfo> {
-        let (base, label) = self.base_image()?;
-        let settings = self.current_edits();
+        let (unedited, settings) = self.unedited_with_edits()?;
+        let size = self.edited_size(unedited.photo_size);
+        let label = unedited.label;
         let image = if self.show_edits && !settings.is_identity() {
             if let Some(cache) = self.preview_cache.borrow().as_ref() {
                 if cache.revision == self.revision {
@@ -1108,10 +1292,11 @@ impl Workbench {
                         image: cache.image.clone(),
                         label,
                         revision: self.revision,
+                        size,
                     });
                 }
             }
-            let prepared = self.preview_base(&base, &settings);
+            let prepared = self.prepared_preview(&unedited.image, &settings);
             let developed = Arc::new(settings.develop_tone(&prepared));
             *self.preview_cache.borrow_mut() = Some(PreviewCache {
                 revision: self.revision,
@@ -1119,30 +1304,52 @@ impl Workbench {
             });
             developed
         } else {
-            base
+            unedited.image
         };
         Some(PreviewInfo {
             image,
             label,
             revision: self.revision,
+            size,
         })
+    }
+
+    /// Size of the photo the preview shows: the full image after rotation
+    /// and crop, or untouched when the edits are hidden.
+    fn edited_size(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        if !self.show_edits {
+            return (width, height);
+        }
+        let edits = self.current_edits();
+        let (width, height) = RgbaImage::rotated_dimensions(width, height, edits.rotation);
+        edits
+            .crop
+            .and_then(|crop| crop.clamped(width, height))
+            .map_or((width, height), |crop| (crop.width, crop.height))
     }
 
     /// Rotation, crop and fitting are expensive but do not change while a tone
     /// slider moves, so the result is cached per source image and geometry.
-    fn preview_base(&self, base: &Arc<RgbaImage>, settings: &EditSettings) -> Arc<RgbaImage> {
-        if let Some(cache) = self.preview_base_cache.borrow().as_ref() {
-            if Arc::ptr_eq(&cache.source, base)
+    fn prepared_preview(
+        &self,
+        unedited: &Arc<RgbaImage>,
+        settings: &EditSettings,
+    ) -> Arc<RgbaImage> {
+        if let Some(cache) = self.prepared_preview_cache.borrow().as_ref() {
+            if Arc::ptr_eq(&cache.source, unedited)
                 && cache.rotation.to_bits() == settings.rotation.to_bits()
                 && cache.crop == settings.crop
             {
                 return cache.image.clone();
             }
         }
-        let prepared = settings.prepared(base);
-        let fitted = Arc::new(prepared.as_ref().resized_to_fit(PREVIEW_DIMENSION));
-        *self.preview_base_cache.borrow_mut() = Some(PreviewBaseCache {
-            source: base.clone(),
+        let prepared = settings.prepared(unedited);
+        let fitted = match prepared {
+            Cow::Borrowed(_) => fit_preview(unedited, self.preview_size),
+            Cow::Owned(prepared) => fit_preview(&Arc::new(prepared), self.preview_size),
+        };
+        *self.prepared_preview_cache.borrow_mut() = Some(PreparedPreviewCache {
+            source: unedited.clone(),
             rotation: settings.rotation,
             crop: settings.crop,
             image: fitted.clone(),
@@ -1158,13 +1365,11 @@ impl Workbench {
                 return Some(histogram.clone());
             }
         }
-        let (base, _) = self.base_image()?;
-        let settings = self.current_edits();
+        let (unedited, settings) = self.unedited_with_edits()?;
         let histogram = if self.show_edits && !settings.is_identity() {
-            let source = self.preview_base(&base, &settings);
-            settings.histogram(&source)
+            settings.histogram(&self.prepared_preview(&unedited.image, &settings))
         } else {
-            Histogram::from_image(&base)
+            Histogram::from_image(&unedited.image)
         };
         *self.histogram_cache.borrow_mut() = Some((self.revision, histogram.clone()));
         Some(histogram)
@@ -1317,9 +1522,9 @@ impl Workbench {
         locator: &ImageLocator,
         options: &SaveOptions,
     ) -> CoreResult<()> {
-        let (base, _) = self.base_image().ok_or(CoreError::NoStitchResult)?;
         self.ensure_not_source(locator)?;
-        let image = self.current_edits().develop(&base);
+        let unedited = self.full_image()?;
+        let image = self.current_edits().develop(&unedited);
         service.export_with_metadata_and_options(
             locator,
             &image,
@@ -1501,11 +1706,11 @@ fn plural(count: usize) -> &'static str {
 
 fn rotated_crop_image(
     fitted: &Arc<RgbaImage>,
-    full: &RgbaImage,
+    (full_width, full_height): (u32, u32),
     rotation: f32,
 ) -> (Arc<RgbaImage>, u32, u32) {
     let (source_width, source_height) =
-        RgbaImage::rotated_dimensions(full.width(), full.height(), rotation);
+        RgbaImage::rotated_dimensions(full_width, full_height, rotation);
     let image = if stitch_domain::rotation_is_identity(rotation) {
         fitted.clone()
     } else {
@@ -1662,6 +1867,60 @@ mod tests {
     }
 
     #[test]
+    fn a_new_preview_size_shows_a_new_preview() {
+        let mut workbench = workbench_with(RgbaImage::filled(5000, 50, [9, 9, 9, 255]));
+        assert_eq!(workbench.preview().unwrap().image.width(), 3072);
+
+        workbench.set_preview_size(1024);
+        let preview = workbench.preview().unwrap();
+        assert_eq!(preview.image.width(), 1024);
+        assert_eq!(preview.size, (5000, 50));
+    }
+
+    #[test]
+    fn a_large_scan_previews_its_crop_and_exports_at_full_size() {
+        let width = MemoryConfig::default().preview_size * 2;
+        let mut workbench = workbench_with(RgbaImage::from_fn(width, 40, |x, _| {
+            if x < width / 2 {
+                [60, 60, 60, 255]
+            } else {
+                [190, 190, 190, 255]
+            }
+        }));
+        let id = workbench.selected().unwrap();
+        let crop = CropRect {
+            x: width / 2 + 200,
+            y: 0,
+            width: 1000,
+            height: 40,
+        };
+        workbench.update_edits(
+            id,
+            EditSettings {
+                crop: Some(crop),
+                ..EditSettings::default()
+            },
+        );
+
+        let preview = workbench.preview().unwrap();
+        assert_eq!((preview.image.width(), preview.image.height()), (500, 20));
+        assert_eq!(preview.size, (1000, 40));
+        assert_eq!(preview.image.pixel(0, 0), [190, 190, 190, 255]);
+        let crop_preview = workbench.crop_preview().unwrap();
+        assert_eq!(crop_preview.source_width, width);
+        assert!(workbench.pick_film_base(0.0, 0.5));
+        assert_eq!(workbench.current_edits().film_base, Some([190, 190, 190]));
+
+        let repo = Arc::new(MemoryRepo::default());
+        let service = RollService::new(repo.clone());
+        workbench
+            .export(&service, &ImageLocator::new("out.png"))
+            .unwrap();
+        let saved = repo.saved.lock().unwrap();
+        assert_eq!((saved[0].1.width(), saved[0].1.height()), (1000, 40));
+    }
+
+    #[test]
     #[ignore = "performance test; run with `just perf`"]
     fn repeated_tone_slider_changes_render_within_a_frame() {
         let repo = Arc::new(MemoryRepo::default());
@@ -1752,7 +2011,7 @@ mod tests {
             },
         );
 
-        // The first frame builds the downscaled base; later frames must be
+        // The first frame builds the prepared preview; later frames must be
         // immediate while the user drags crop handles.
         black_box(workbench.crop_preview());
         let best = (0..6)
@@ -2068,6 +2327,52 @@ mod tests {
             Workbench::new().export_roll(&service, Path::new("x"), "jpg", &SaveOptions::default()),
             Err(CoreError::EmptyRoll)
         ));
+    }
+
+    #[test]
+    fn a_background_import_adds_frames_one_by_one() {
+        let repo = repo_with(3);
+        let service = RollService::new(repo);
+        let locators: Vec<ImageLocator> = ["image-0.png", "missing.png", "image-2.png"]
+            .into_iter()
+            .map(ImageLocator::new)
+            .collect();
+        let results = std::sync::Mutex::new(Vec::new());
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        service.load_frames(&locators, &cancel, &|index, result| {
+            results.lock().unwrap().push((index, result));
+        });
+        let mut results = results.into_inner().unwrap();
+        results.sort_by_key(|(index, _)| *index);
+
+        let mut workbench = Workbench::new();
+        workbench.begin_import(locators.len()).unwrap();
+        assert!(workbench.is_busy());
+        let mut added = Vec::new();
+        for (index, result) in results {
+            match result {
+                Ok(frame) => added.push(workbench.add_loaded_frame(frame)),
+                Err(error) => workbench.skip_frame(locators[index].as_str(), &error),
+            }
+            if index == 0 {
+                assert_eq!(workbench.selected(), Some(added[0]));
+                assert!(workbench.preview().is_some());
+                assert_eq!(
+                    workbench.status(),
+                    &WorkbenchStatus::Loading { done: 1, total: 3 }
+                );
+            }
+        }
+        assert_eq!(workbench.group_frames(&added), Err(CoreError::Busy));
+        workbench.finish_import(false);
+
+        assert!(!workbench.is_busy());
+        assert_eq!(workbench.roll().len(), 2);
+        assert_eq!(workbench.selected(), Some(added[0]));
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready("Added 2 photos. 1 file could not be opened.".to_owned())
+        );
     }
 
     #[test]
@@ -2592,7 +2897,7 @@ mod tests {
     }
 
     #[test]
-    fn rotation_reaches_the_job_and_the_base_preview() {
+    fn rotation_reaches_the_job_and_the_unedited_preview() {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
@@ -2604,7 +2909,7 @@ mod tests {
                 ..EditSettings::default()
             },
         );
-        let preview = workbench.base_preview().unwrap();
+        let preview = workbench.unedited_preview().unwrap();
         assert_eq!((preview.image.width(), preview.image.height()), (30, 40));
         let job = workbench.begin_stitch().unwrap();
         assert_eq!(job.rotations, vec![90.0, 0.0]);

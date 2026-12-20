@@ -145,8 +145,8 @@ impl Homography {
         }
     }
 
-    /// Maps the four image corners (clockwise from top-left).
-    pub fn transform_quad(&self, width: u32, height: u32) -> Option<[Point; 4]> {
+    /// Projects the four corners of a frame (clockwise from top-left).
+    pub fn project_corners(&self, width: u32, height: u32) -> Option<[Point; 4]> {
         let w = width.saturating_sub(1) as f64;
         let h = height.saturating_sub(1) as f64;
         Some([
@@ -208,12 +208,12 @@ mod tests {
     }
 
     #[test]
-    fn quad_is_clockwise() {
-        let quad = Homography::translation(5.0, 7.0)
-            .transform_quad(100, 50)
+    fn corners_are_clockwise() {
+        let corners = Homography::translation(5.0, 7.0)
+            .project_corners(100, 50)
             .unwrap();
-        assert_eq!(quad[0], Point::new(5.0, 7.0));
-        assert_eq!(quad[2], Point::new(104.0, 56.0));
+        assert_eq!(corners[0], Point::new(5.0, 7.0));
+        assert_eq!(corners[2], Point::new(104.0, 56.0));
     }
 
     #[test]
