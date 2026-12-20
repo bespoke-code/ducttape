@@ -461,10 +461,64 @@ mod tests {
             .save(&locator, &RgbaImage::filled(40, 30, [1, 2, 3, 255]))
             .unwrap();
         let estimate = repository.estimate_load(&locator).unwrap();
+        let file_bytes = std::fs::metadata(&path).unwrap().len();
         assert_eq!(estimate.retained, 40 * 30 * 4);
-        assert!(estimate.peak > estimate.retained);
+        assert_eq!(estimate.peak, file_bytes + estimate.retained);
         let missing = ImageLocator::new(dir.path().join("none.png").to_string_lossy());
         assert_eq!(repository.estimate_load(&missing), None);
+    }
+
+    #[test]
+    fn large_scans_shrink_to_the_size_limit_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let locator = ImageLocator::new(dir.path().join("scan.png").to_string_lossy());
+        let repository = FileImageRepository {
+            max_dimension: Some(20),
+            ..FileImageRepository::default()
+        };
+        repository
+            .save(&locator, &RgbaImage::filled(40, 30, [1, 2, 3, 255]))
+            .unwrap();
+        let loaded = repository.load(&locator).unwrap();
+        assert_eq!((loaded.image.width(), loaded.image.height()), (20, 15));
+    }
+
+    #[test]
+    fn sixteen_bit_scans_load_as_eight_bit_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.png");
+        image::ImageBuffer::from_pixel(6, 4, image::Rgb([u16::MAX, 0, 257 * 100]))
+            .save(&path)
+            .unwrap();
+        let loaded = FileImageRepository::default()
+            .load(&ImageLocator::new(path.to_string_lossy()))
+            .unwrap();
+        assert_eq!(loaded.image.pixel(5, 3), [255, 0, 100, 255]);
+    }
+
+    #[test]
+    fn a_quarter_turn_adds_a_second_image_buffer_to_the_peak() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("portrait.jpg");
+        let bytes = jpeg_with_orientation(&image::RgbImage::new(32, 16), 6);
+        std::fs::write(&path, &bytes).unwrap();
+        let estimate = FileImageRepository::default()
+            .estimate_load(&ImageLocator::new(path.to_string_lossy()))
+            .unwrap();
+        let retained = 32 * 16 * 4;
+        assert_eq!(estimate.retained, retained);
+        assert_eq!(estimate.peak, bytes.len() as u64 + 2 * retained);
+    }
+
+    #[test]
+    fn saving_creates_missing_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roll").join("export").join("frame.png");
+        let locator = ImageLocator::new(path.to_string_lossy());
+        FileImageRepository::default()
+            .save(&locator, &RgbaImage::filled(4, 4, [0, 0, 0, 255]))
+            .unwrap();
+        assert!(path.is_file());
     }
 
     #[test]

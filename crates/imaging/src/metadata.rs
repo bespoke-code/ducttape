@@ -567,6 +567,33 @@ mod tests {
         assert_eq!(read.notes, "Roll 3");
     }
 
+    fn block(fields: &[Field]) -> Vec<u8> {
+        let mut writer = Writer::new();
+        fields.iter().for_each(|field| writer.push_field(field));
+        let mut block = Cursor::new(Vec::new());
+        writer.write(&mut block, true).unwrap();
+        block.into_inner()
+    }
+
+    #[test]
+    fn a_description_is_the_note_without_a_comment_and_a_zero_iso_is_skipped() {
+        let read = extract_metadata(&block(&[
+            field(
+                Tag::ImageDescription,
+                Value::Ascii(vec![b"Roll 7".to_vec()]),
+            ),
+            field(Tag::PhotographicSensitivity, Value::Short(vec![0])),
+            field(Tag::ISOSpeed, Value::Long(vec![200])),
+            field(
+                Tag::UserComment,
+                Value::Undefined(b"ASCII\0\0\0 \0".to_vec(), 0),
+            ),
+        ]));
+        assert_eq!((read.notes.as_str(), read.iso.as_str()), ("Roll 7", "200"));
+        let comment = |text: &[u8]| user_comment(&[b"ASCII\0\0\0", text].concat(), true);
+        assert_eq!(comment(b" \0Roll 3\0 \n").as_deref(), Some("Roll 3"));
+    }
+
     #[test]
     fn data_without_exif_gives_empty_metadata() {
         assert!(extract_metadata(b"not an image").is_empty());
@@ -613,6 +640,15 @@ mod tests {
         assert_eq!(parsed.shutter_speed, "1/60");
         assert_eq!(parsed.notes, "first line\nsecond line\nratio 1:31");
         assert_eq!(parsed.location, "Berlin");
+
+        let every_field = "Camera: Nikon FM2\nLens: Nikkor 50mm f/1.8\nFilm: Kodak Portra 400\n\
+            ISO: 400\nAperture: f/2.8\nShutter speed: 1/125\nFocal length: 50 mm\n\
+            Date: 2024-05-01\nLocation: Berlin\nNotes: Pushed one stop\n\n\
+            Developed at 20:30 in HC-110 1:31";
+        assert_eq!(parse_labeled_comment(every_field), portra_frame());
+        assert!(parse_labeled_comment("stray line\nCamera: M6")
+            .notes
+            .is_empty());
     }
 
     #[test]
@@ -634,6 +670,8 @@ mod tests {
             Some("2024:05:01 00:00:00")
         );
         assert_eq!(exif_datetime("May 2024"), None);
+        assert_eq!(exif_datetime("2024/05/01"), None);
+        assert_eq!(normalize_date("2024:05:0").as_deref(), Some("2024:05:0"));
         assert_eq!(exif_datetime(" "), None);
         assert_eq!(
             normalize_date("2024:05:01 12:30:00").as_deref(),
@@ -655,6 +693,13 @@ mod tests {
         assert_eq!(parse_exposure("2.5 s"), Some((5, 2)));
         assert_eq!(parse_exposure("0/60"), None);
         assert_eq!(parse_exposure("-1"), None);
+        assert_eq!(parse_exposure("1/0"), None);
+        assert_eq!(parse_exposure("inf"), None);
+        assert_eq!(parse_exposure("5000"), None);
+        assert_eq!(parse_exposure("1e-12"), None);
+        assert_eq!(parse_exposure("0.9"), Some((1, 1)));
+        assert_eq!(parse_aperture("inf"), None);
+        assert_eq!(parse_focal_length("1e9"), None);
         assert_eq!(parse_aperture("f/2.8"), Some((14, 5)));
         assert_eq!(parse_aperture("F/16"), Some((16, 1)));
         assert_eq!(parse_focal_length("50 mm"), Some((50, 1)));
