@@ -25,10 +25,13 @@ test:
 perf:
     cargo test --release -p stitch-domain -p stitch-ui-core --lib -- --ignored --test-threads=1 --nocapture
 
-# Runs in a Docker container that sees only the source (read-only), cargo's
-# crate cache and its own folders, without network: a mutant can turn any
-# line into a delete. One mutant at a time; results go to `target/mutants`.
-# Find code changes that no test notices; `-f <file>` checks one file.
+# Runs in Docker containers that see only the source (read-only), cargo's
+# crate cache and their own folders, without network: a mutant can turn any
+# line into a delete. Without arguments, one container per crate runs at the
+# same time and results go to `target/mutants/<crate>`; crate names limit the
+# run to those crates. Other arguments, such as `-f <file>`, go to one
+# container, and its results go to `target/mutants`.
+# Find code changes that no test notices.
 test-mutants *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -37,29 +40,97 @@ test-mutants *args:
         exit 1
     fi
     image=scan-to-img-mutants
-    # One run at a time on this machine, from any checkout or agent.
+    # Runs started elsewhere, by another checkout or agent, finish first.
     while [ -n "$(docker ps -q --filter label=$image)" ]; do
         echo "test-mutants: waiting for the mutation run in progress" >&2
         sleep 30
     done
-    work="scan-to-img-work-$(printf %s "$PWD" | shasum | cut -c1-8)"
+    checkout="$(printf %s "$PWD" | shasum | cut -c1-8)"
     docker build -q -t "$image" -f docker/mutants.Dockerfile docker >/dev/null
-    for volume in scan-to-img-cargo "$work"; do
-        if ! docker volume inspect "$volume" >/dev/null 2>&1; then
-            docker volume create "$volume" >/dev/null
-            docker run --rm --user 0 -v "$volume:/volume" "$image" chmod 777 /volume
+    volume() {
+        if ! docker volume inspect "$1" >/dev/null 2>&1; then
+            docker volume create "$1" >/dev/null
+            docker run --rm --user 0 -v "$1:/volume" "$image" chmod 777 /volume
         fi
-    done
+    }
+    volume scan-to-img-cargo
+    # Every exit stops this run's containers and deletes its work volumes,
+    # which hold a copy of the source and its build; the crate cache stays.
+    run="$image=$checkout"
+    volumes=()
+    cleanup() {
+        local running
+        running="$(docker ps -q --filter "label=$run")"
+        if [ -n "$running" ]; then
+            docker kill $running >/dev/null 2>&1 || true
+        fi
+        for work in ${volumes[@]+"${volumes[@]}"}; do
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                docker volume rm "$work" >/dev/null 2>&1 && break
+                sleep 1
+            done
+        done
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT TERM
     user="$(id -u):$(id -g)"
     docker run --rm --user "$user" -v "$PWD:/src:ro" -v scan-to-img-cargo:/cargo -w /src \
         "$image" cargo fetch --locked --quiet
+    # mutate <name> <output folder> <cargo-mutants arguments...>
+    mutate() {
+        local work="scan-to-img-work-$checkout-$1" out="$2"
+        shift 2
+        volume "$work"
+        mkdir -p "$out"
+        docker run --rm --label "$run" --read-only --network none --cap-drop ALL \
+            --security-opt no-new-privileges --user "$user" \
+            -e HOME=/work -e TMPDIR=/work -e CARGO_NET_OFFLINE=true -e CARGO_BUILD_JOBS=2 \
+            -v "$PWD:/src:ro" -v "$PWD/$out:/out" \
+            -v scan-to-img-cargo:/cargo -v "$work:/work" -w /src \
+            "$image" cargo mutants --output /out "$@"
+    }
+    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-ui-core scan-to-img)
+    if [ $# -gt 0 ] && [[ "$1" == -* ]]; then
+        crates=(all)
+    elif [ $# -gt 0 ]; then
+        crates=("$@")
+    fi
+    for crate in "${crates[@]}"; do
+        volumes+=("scan-to-img-work-$checkout-$crate")
+        volume "scan-to-img-work-$checkout-$crate"
+    done
+    if [ "${crates[0]}" = all ]; then
+        mutate all target/mutants "$@"
+        exit
+    fi
+    pids=()
     mkdir -p target/mutants
-    docker run --rm --label "$image" --read-only --network none --cap-drop ALL \
-        --security-opt no-new-privileges --user "$user" \
-        -e HOME=/work -e TMPDIR=/work -e CARGO_NET_OFFLINE=true \
-        -v "$PWD:/src:ro" -v "$PWD/target/mutants:/out" \
-        -v scan-to-img-cargo:/cargo -v "$work:/work" -w /src \
-        "$image" cargo mutants --output /out "$@"
+    for crate in "${crates[@]}"; do
+        mutate "$crate" "target/mutants/$crate" --package "$crate" \
+            > "target/mutants/$crate.log" 2>&1 &
+        pids+=($!)
+    done
+    echo "test-mutants: ${#crates[@]} crates running; logs in target/mutants/<crate>.log"
+    status=0
+    for index in "${!crates[@]}"; do
+        crate="${crates[$index]}"
+        wait "${pids[$index]}" || status=$(( $? > status ? $? : status ))
+        out="target/mutants/$crate/mutants.out"
+        count() { cat "$out/$1.txt" 2>/dev/null | wc -l | tr -d ' '; }
+        echo "$crate: $(count caught) caught, $(count missed) missed, $(count timeout) timed out"
+    done
+    exit "$status"
+
+# Remove what interrupted mutation runs leave behind: stopped containers and
+# work volumes. Volumes of a running run are in use and stay. The git hooks
+# run it on pull and push.
+clean-mutants:
+    #!/usr/bin/env bash
+    docker info >/dev/null 2>&1 || exit 0
+    docker container prune -f --filter label=scan-to-img-mutants >/dev/null
+    for work in $(docker volume ls -q --filter name=scan-to-img-work); do
+        docker volume rm "$work" >/dev/null 2>&1 || true
+    done
 
 # Run every check, then the mutation tests. Not part of the push hook.
 test-everything: check test-mutants

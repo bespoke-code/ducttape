@@ -18,3 +18,5 @@ exclude_re = [
     "log::",
 ]
 profile = "mutants"
+# Each run copies the source; build output and agent worktrees stay behind.
+gitignore = true
