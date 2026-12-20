@@ -3,6 +3,8 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use rayon::prelude::*;
+
 use stitch_domain::{
     Clock, ColorCurve, Compositor, CoreError, CoreResult, FeatureExtractor, FeatureMatcher,
     FeatureSet, Homography, HomographyEstimate, HomographyEstimator, ImageId, ImagePlacement,
@@ -559,9 +561,10 @@ impl StitchFrame {
 }
 
 /// Decodes every frame once for the whole stitch and applies its rotation.
+/// Frames kept on disk are read again here, so the decodes run in parallel.
 fn decode_frames(images: &[SourceImage], rotations: &[f32]) -> CoreResult<Vec<StitchFrame>> {
     images
-        .iter()
+        .par_iter()
         .enumerate()
         .map(|(index, image)| {
             let degrees = rotations.get(index).copied().unwrap_or(0.0);
