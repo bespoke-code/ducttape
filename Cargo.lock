@@ -3091,6 +3091,7 @@ name = "stitch-imaging"
 version = "0.1.0"
 dependencies = [
  "image",
+ "log",
  "rayon",
  "stitch-domain",
  "tempfile",
@@ -3141,6 +3142,7 @@ dependencies = [
  "rfd",
  "stitch-application",
  "stitch-domain",
+ "stitch-imaging",
  "stitch-renderer-wgpu",
  "stitch-ui-core",
  "tempfile",

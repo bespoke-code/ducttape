@@ -527,6 +527,7 @@ struct PendingExport {
 
 /// The egui application shell.
 pub struct ScanToImgApp {
+    was_busy: bool,
     workbench: Workbench,
     roll_service: RollService,
     stitch_service: StitchService,
@@ -594,6 +595,7 @@ impl ScanToImgApp {
         let mut workbench = Workbench::new();
         workbench.set_preview_size(roll_service.limits().preview_size);
         Self {
+            was_busy: false,
             workbench,
             roll_service,
             stitch_service,
@@ -1269,6 +1271,7 @@ impl ScanToImgApp {
             )),
             Err(error) => self.workbench.fail_stitch(error.to_string()),
         }
+        std::thread::spawn(stitch_imaging::release_free_memory);
     }
 
     fn thumbnail(&mut self, ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
@@ -2803,6 +2806,21 @@ impl ScanToImgApp {
     }
 }
 
+impl ScanToImgApp {
+    /// Gives the freed decode buffers back to the system when an import, a
+    /// stitch or a batch stitch ends.
+    fn release_memory_when_idle(&mut self) {
+        let busy = self.workbench.is_busy()
+            || self.worker.is_some()
+            || self.import.is_some()
+            || self.batch.is_some();
+        if self.was_busy && !busy {
+            std::thread::spawn(stitch_imaging::release_free_memory);
+        }
+        self.was_busy = busy;
+    }
+}
+
 impl eframe::App for ScanToImgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -2952,6 +2970,7 @@ impl eframe::App for ScanToImgApp {
                     });
                 }
             });
+        self.release_memory_when_idle();
     }
 }
 

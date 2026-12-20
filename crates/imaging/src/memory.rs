@@ -49,6 +49,32 @@ fn physical_memory() -> Option<u64> {
     None
 }
 
+/// Gives the freed memory that the allocator keeps cached back to the
+/// operating system. Call it after an import, a stitch or an export, when
+/// the decode buffers of the frames are free.
+pub fn release_free_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means all zones and a goal of 0 means as much as possible.
+        #[allow(unsafe_code)]
+        let released = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        log::debug!("gave {released} bytes of freed memory back to the system");
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: malloc_trim only releases free heap pages; a pad of 0 keeps no reserve.
+        #[allow(unsafe_code)]
+        let released = unsafe { malloc_trim(0) } != 0;
+        log::debug!("gave freed memory back to the system: {released}");
+    }
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_meminfo(text: &str) -> Option<u64> {
     let line = text.lines().find(|line| line.starts_with("MemTotal:"))?;
@@ -74,6 +100,13 @@ mod tests {
         let text = "MemTotal:        8048576 kB\nMemFree:          123456 kB\n";
         assert_eq!(parse_meminfo(text), Some(8_048_576 * 1024));
         assert_eq!(parse_meminfo("MemFree: 1 kB"), None);
+    }
+
+    #[test]
+    fn freed_memory_goes_back_to_the_system_without_a_crash() {
+        let frame = vec![1u8; 64 << 20];
+        drop(frame);
+        release_free_memory();
     }
 
     #[test]
