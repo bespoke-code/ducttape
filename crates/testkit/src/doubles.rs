@@ -122,7 +122,11 @@ pub struct InMemoryFeatureExtractor;
 impl FeatureExtractor for InMemoryFeatureExtractor {
     fn extract(&self, image: &GrayImage) -> CoreResult<FeatureSet> {
         let first = image.data().first().copied().unwrap_or_default();
-        if image.data().iter().all(|value| (value - first).abs() < 1e-4) {
+        if image
+            .data()
+            .iter()
+            .all(|value| (value - first).abs() < 1e-4)
+        {
             return Ok(FeatureSet::default());
         }
         let step = (image.width().min(image.height()) / 10).max(8) as i64;
