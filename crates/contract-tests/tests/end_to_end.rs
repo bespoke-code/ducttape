@@ -62,10 +62,10 @@ fn stitches_overlapping_scans_through_the_workbench() {
     workbench.stitch_sync(&production_service()).unwrap();
     let result = workbench.result().expect("a panorama must exist");
     assert!(
-        result.image.width() >= 700,
+        result.scan.width() >= 700,
         "expected a wide panorama, got {}x{}",
-        result.image.width(),
-        result.image.height()
+        result.scan.width(),
+        result.scan.height()
     );
     assert_eq!(result.placements.len(), 2);
     assert!(result
@@ -79,7 +79,7 @@ fn stitches_overlapping_scans_through_the_workbench() {
     assert!(repository.saved().iter().any(|name| name == "panorama.png"));
     assert_eq!(
         repository.stored("panorama.png").unwrap().width(),
-        result.image.width()
+        result.scan.width()
     );
 }
 
@@ -104,14 +104,14 @@ fn color_normalization_matches_exposure_between_frames() {
         )
         .unwrap();
     workbench.stitch_sync(&production_service()).unwrap();
-    let result = workbench.result().unwrap();
+    let panorama = workbench.result().unwrap().scan.decode().unwrap();
 
     let mut output = [0u64; 3];
     let mut expected = [0u64; 3];
     let mut count = 0u64;
     for y in 100..160 {
         for x in 650..720 {
-            let actual = result.image.pixel(x, y);
+            let actual = panorama.pixel(x, y);
             let wanted = base.pixel(x, y);
             for channel in 0..3 {
                 output[channel] += actual[channel] as u64;
@@ -151,8 +151,11 @@ fn manual_placement_aligns_featureless_scans() {
     workbench.set_manual_placement(right_id, stitch_domain::Homography::translation(60.0, 0.0));
     workbench.stitch_sync(&production_service()).unwrap();
     let result = workbench.result().unwrap();
-    assert_eq!((result.image.width(), result.image.height()), (180, 80));
-    assert_eq!(result.image.pixel(170, 40), [20, 20, 20, 255]);
+    assert_eq!((result.scan.width(), result.scan.height()), (180, 80));
+    assert_eq!(
+        result.scan.decode().unwrap().pixel(170, 40),
+        [20, 20, 20, 255]
+    );
 }
 
 #[test]
@@ -182,7 +185,7 @@ fn automatic_registration_wins_over_a_rough_placement() {
     );
     workbench.stitch_sync(&production_service()).unwrap();
     let result = workbench.result().unwrap();
-    assert_eq!((result.image.width(), result.image.height()), (760, 440));
+    assert_eq!((result.scan.width(), result.scan.height()), (760, 440));
 }
 
 #[test]
@@ -246,7 +249,7 @@ fn registers_a_rotated_scan() {
         .pairs
         .iter()
         .any(|pair| pair.used_for_alignment && pair.num_inliers >= 12));
-    assert!(result.image.width() > 640 && result.image.height() > 480);
+    assert!(result.scan.width() > 640 && result.scan.height() > 480);
 
     // A point of the base must land on the same canvas pixel through either
     // frame, otherwise the size check above passes with a wrong transform.

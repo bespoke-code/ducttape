@@ -157,7 +157,7 @@ pub struct StitchJob {
 struct PanoramaWork {
     edits: EditSettings,
     metadata: PhotoMetadata,
-    result: Option<StitchResult>,
+    result: Option<StitchedPanorama>,
     state: StitchState,
 }
 
@@ -165,6 +165,44 @@ impl PanoramaWork {
     fn invalidate(&mut self) {
         self.result = None;
         self.state = StitchState::NotStitched;
+    }
+}
+
+/// A stitched panorama. Its scan keeps the full image on disk and only a
+/// preview in memory, as for frames.
+#[derive(Clone, Debug)]
+pub struct StitchedPanorama {
+    pub scan: stitch_domain::Scan,
+    pub placements: Vec<stitch_domain::ImagePlacement>,
+    pub diagnostics: stitch_domain::StitchDiagnostics,
+}
+
+impl StitchedPanorama {
+    /// Writes the full image to the cache directory of `service` and drops
+    /// it from memory. When the write fails, the image stays in memory.
+    pub fn store(result: StitchResult, service: &RollService) -> Self {
+        let scan = service
+            .store_panorama(&result.image)
+            .unwrap_or_else(|error| {
+                log::warn!("cannot write the panorama to the cache directory: {error}");
+                stitch_domain::Scan::decoded(result.image.clone())
+            });
+        Self {
+            scan,
+            placements: result.placements,
+            diagnostics: result.diagnostics,
+        }
+    }
+}
+
+/// Keeps the full image in memory, for headless use and tests.
+impl From<StitchResult> for StitchedPanorama {
+    fn from(result: StitchResult) -> Self {
+        Self {
+            scan: stitch_domain::Scan::decoded(result.image),
+            placements: result.placements,
+            diagnostics: result.diagnostics,
+        }
     }
 }
 
@@ -334,7 +372,7 @@ impl Workbench {
     }
 
     /// The stitched result of the active panorama.
-    pub fn result(&self) -> Option<&StitchResult> {
+    pub fn result(&self) -> Option<&StitchedPanorama> {
         self.active.and_then(|id| self.panorama_result(id))
     }
 
@@ -429,7 +467,7 @@ impl Workbench {
         )
     }
 
-    pub fn panorama_result(&self, id: PanoramaId) -> Option<&StitchResult> {
+    pub fn panorama_result(&self, id: PanoramaId) -> Option<&StitchedPanorama> {
         self.work.get(&id).and_then(|work| work.result.as_ref())
     }
 
@@ -586,7 +624,10 @@ impl Workbench {
                     let Some(result) = &work.result else {
                         continue;
                     };
-                    (work.edits.develop(&result.image), work.metadata.clone())
+                    (
+                        work.edits.develop(result.scan.decode()?.as_ref()),
+                        work.metadata.clone(),
+                    )
                 }
             };
             service.export_with_metadata_and_options(
@@ -716,11 +757,16 @@ impl Workbench {
         match self.preview_target {
             PreviewTarget::Stitched => {
                 let id = self.active?;
-                let result = self.panorama_result(id)?;
+                let label = self.roll.panorama_name(id)?;
+                let scan = &self.panorama_result(id)?.scan;
+                let image = scan
+                    .preview(self.preview_size)
+                    .map_err(|error| log::warn!("cannot read {label}: {error}"))
+                    .ok()?;
                 Some(UneditedImage {
-                    photo_size: (result.image.width(), result.image.height()),
-                    image: result.image.clone(),
-                    label: self.roll.panorama_name(id)?,
+                    photo_size: (scan.width(), scan.height()),
+                    image,
+                    label,
                 })
             }
             PreviewTarget::Image(id) => {
@@ -744,8 +790,9 @@ impl Workbench {
         match self.preview_target {
             PreviewTarget::Stitched => self
                 .result()
-                .map(|result| result.image.clone())
-                .ok_or(CoreError::NoStitchResult),
+                .ok_or(CoreError::NoStitchResult)?
+                .scan
+                .decode(),
             PreviewTarget::Image(id) => self
                 .roll
                 .get(id)
@@ -1438,7 +1485,8 @@ impl Workbench {
     }
 
     /// Stores the result of the running stitch.
-    pub fn finish_stitch(&mut self, result: StitchResult) {
+    pub fn finish_stitch(&mut self, result: impl Into<StitchedPanorama>) {
+        let result = result.into();
         let Some(id) = self.running.take().or(self.active) else {
             return;
         };
@@ -1457,8 +1505,8 @@ impl Workbench {
         let inherited_metadata = self.image_metadata(first);
         let work = self.work.entry(id).or_default();
         let size_changed = work.result.as_ref().is_some_and(|previous| {
-            previous.image.width() != result.image.width()
-                || previous.image.height() != result.image.height()
+            previous.scan.width() != result.scan.width()
+                || previous.scan.height() != result.scan.height()
         });
         if work.edits.is_identity() {
             work.edits = inherited_edits;
@@ -1681,7 +1729,7 @@ impl Workbench {
 }
 
 /// Stitch internals go to the log, never to the status line.
-fn log_stitch(name: &str, result: &StitchResult) {
+fn log_stitch(name: &str, result: &StitchedPanorama) {
     let pairs = &result.diagnostics.pairs;
     log::info!(
         "stitched '{name}': {}x{} from {} images in {:.1}s ({} matches, {} inliers)",
@@ -2839,6 +2887,52 @@ mod tests {
             placements: Vec::new(),
             diagnostics: stitch_domain::StitchDiagnostics::default(),
         }
+    }
+
+    #[test]
+    fn a_stitched_panorama_stays_on_disk_until_it_is_dropped() {
+        let repo = repo_with(4);
+        let cache = tempfile::tempdir().unwrap();
+        let service = RollService::new(repo.clone()).with_cache_dir(cache.path());
+        let files = || std::fs::read_dir(cache.path()).unwrap().count();
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 4);
+        let ids = frame_ids(&workbench);
+        let a = workbench.group_frames(&ids[0..2]).unwrap();
+        let b = workbench.group_frames(&ids[2..4]).unwrap();
+        let canvas = Arc::new(RgbaImage::filled(5000, 40, [10, 20, 30, 255]));
+        let stitch_on_disk = |workbench: &mut Workbench, id| {
+            workbench.begin_stitch_panorama(id).unwrap();
+            let result = StitchResult {
+                image: canvas.clone(),
+                placements: Vec::new(),
+                diagnostics: stitch_domain::StitchDiagnostics::default(),
+            };
+            workbench.finish_stitch(StitchedPanorama::store(result, &service));
+        };
+
+        stitch_on_disk(&mut workbench, a);
+        workbench.select_panorama(a).unwrap();
+        assert_eq!(
+            Arc::strong_count(&canvas),
+            1,
+            "the workbench keeps no full image"
+        );
+        assert!(format!("{:?}", workbench.result().unwrap().scan).contains("on disk"));
+        assert_eq!(files(), 1);
+        let preview = workbench.unedited_preview().unwrap();
+        assert_eq!(preview.size, (5000, 40));
+        assert!(preview.image.width() < 5000);
+        assert_eq!(workbench.full_image().unwrap().pixels(), canvas.pixels());
+
+        stitch_on_disk(&mut workbench, a);
+        assert_eq!(files(), 1, "a new stitch deletes the old file");
+        stitch_on_disk(&mut workbench, b);
+        assert_eq!(files(), 2);
+        workbench.ungroup(b).unwrap();
+        assert_eq!(files(), 1);
+        workbench.clear();
+        assert_eq!(files(), 0);
     }
 
     #[test]
