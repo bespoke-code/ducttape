@@ -3258,7 +3258,6 @@ dependencies = [
  "stitch-imaging",
  "stitch-renderer-wgpu",
  "stitch-ui-core",
- "tempfile",
 ]
 
 [[package]]

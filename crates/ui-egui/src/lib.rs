@@ -15,30 +15,24 @@ mod settings;
 mod sidebar;
 mod style;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
-use dialog::{
-    folder_has_raw_images, images_in_folder, is_raw_image, is_supported_image,
-    with_format_extension, DialogMode, DialogOutcome, FileDialog, SaveFormat,
-};
+use dialog::{DialogMode, DialogOutcome, FileDialog, SaveFormat};
 use eframe::egui;
 use export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
 use icons::Icon;
 pub use settings::Settings;
 use sidebar::{Sidebar, SidebarAction};
-use stitch_application::{FrameLoad, RollService, StitchService};
+use stitch_application::{RollService, StitchService};
 use stitch_domain::{
-    normalized_rotation, rotation_is_identity, CoreResult, CurvePoint, EditSettings, Histogram,
-    Homography, ImageId, ImageLocator, PanoramaId, RgbaImage, RollItem, SaveOptions, SourceImage,
-    StitchOptions, StitchProgress, StitchResult, ToneCurve, TonePoint,
+    normalized_rotation, rotation_is_identity, CropSelection, CurvePoint, EditSettings, Histogram,
+    ImageId, RgbaImage, RoughPlacement, SaveOptions, SourceImage, StitchOptions, ToneCurve,
+    TonePoint,
 };
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{PreviewTarget, StitchState, Workbench, WorkbenchStatus};
+use stitch_ui_core::{DropEffect, Jobs, PreviewTarget, StitchState, Workbench, WorkbenchStatus};
 
 /// A user intent shared by the menu bar, keyboard shortcuts, the toolbar and
 /// context menus.
@@ -189,67 +183,6 @@ impl Command {
     }
 }
 
-enum WorkerEvent {
-    Progress(StitchProgress),
-    Done(Box<CoreResult<stitch_ui_core::StitchedPanorama>>),
-}
-
-enum ImportEvent {
-    Frame(usize, Box<FrameLoad>),
-    Done,
-}
-
-/// Loads the frames of an import in the background. Frames that finish
-/// early wait in `ready` so they join the roll in file order.
-struct ImportWorker {
-    receiver: Receiver<ImportEvent>,
-    handle: Option<JoinHandle<()>>,
-    cancel: Arc<AtomicBool>,
-    names: Vec<String>,
-    ready: BTreeMap<usize, FrameLoad>,
-    next: usize,
-}
-
-impl ImportWorker {
-    /// Takes the frames that arrived. Returns true when the worker is done.
-    fn receive(&mut self) -> bool {
-        loop {
-            match self.receiver.try_recv() {
-                Ok(ImportEvent::Frame(index, result)) => {
-                    self.ready.insert(index, *result);
-                }
-                Ok(ImportEvent::Done) | Err(TryRecvError::Disconnected) => return true,
-                Err(TryRecvError::Empty) => return false,
-            }
-        }
-    }
-
-    /// The next frame in file order with its file name. Once the worker is
-    /// done, frames after a gap left by a stop also come, still in order.
-    fn next_frame(&mut self, done: bool) -> Option<(String, FrameLoad)> {
-        let (&index, _) = self.ready.first_key_value()?;
-        if index != self.next && !done {
-            return None;
-        }
-        let (index, result) = self.ready.pop_first()?;
-        self.next = index + 1;
-        Some((self.names.get(index).cloned().unwrap_or_default(), result))
-    }
-
-    /// Waits for the worker thread. Returns true when the user stopped it.
-    fn finish(mut self) -> bool {
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-        self.cancel.load(Ordering::Relaxed)
-    }
-}
-
-struct StitchWorker {
-    receiver: Receiver<WorkerEvent>,
-    handle: Option<JoinHandle<()>>,
-}
-
 struct PreviewState {
     zoom: f32,
     pan: egui::Vec2,
@@ -395,48 +328,21 @@ struct ArrangeItem {
 }
 
 impl ArrangeItem {
+    fn placement(&self) -> RoughPlacement {
+        RoughPlacement {
+            x: self.position.x,
+            y: self.position.y,
+            rotation: self.rotation,
+            zoom: self.zoom,
+        }
+    }
+
     fn transformed_size(&self) -> egui::Vec2 {
-        transformed_size(self.source_size, self.rotation, self.zoom)
+        let (width, height) = self
+            .placement()
+            .bounds((self.source_size.x, self.source_size.y));
+        egui::vec2(width, height)
     }
-
-    fn homography(&self) -> Homography {
-        let rotation = Homography::rotation(f64::from(self.rotation));
-        let scale = Homography::scale(f64::from(self.zoom), f64::from(self.zoom));
-        let linear = rotation.then(&scale);
-        let width = f64::from(self.source_size.x);
-        let height = f64::from(self.source_size.y);
-        let (min_x, min_y) = projected_bounds(&linear, width, height);
-        Homography::translation(
-            f64::from(self.position.x) - min_x,
-            f64::from(self.position.y) - min_y,
-        )
-        .then(&linear)
-    }
-}
-
-fn transformed_size(source: egui::Vec2, rotation: f32, zoom: f32) -> egui::Vec2 {
-    let (sin, cos) = rotation.to_radians().sin_cos();
-    let width = source.x * zoom;
-    let height = source.y * zoom;
-    egui::vec2(
-        width * cos.abs() + height * sin.abs(),
-        width * sin.abs() + height * cos.abs(),
-    )
-}
-
-fn projected_bounds(homography: &Homography, width: f64, height: f64) -> (f64, f64) {
-    let corners = [
-        stitch_domain::Point::new(0.0, 0.0),
-        stitch_domain::Point::new(width, 0.0),
-        stitch_domain::Point::new(width, height),
-        stitch_domain::Point::new(0.0, height),
-    ];
-    corners
-        .into_iter()
-        .filter_map(|corner| homography.transform(corner))
-        .fold((f64::INFINITY, f64::INFINITY), |(min_x, min_y), point| {
-            (min_x.min(point.x), min_y.min(point.y))
-        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,12 +422,6 @@ enum InspectorTab {
     Stitch,
 }
 
-/// Panoramas waiting for a batch stitch, stitched one after the other.
-struct Batch {
-    queue: VecDeque<PanoramaId>,
-    total: usize,
-}
-
 /// A roll export that waits for the user to confirm replacing files.
 struct PendingExport {
     folder: PathBuf,
@@ -531,14 +431,8 @@ struct PendingExport {
 
 /// The egui application shell.
 pub struct ScanToImgApp {
-    was_busy: bool,
     workbench: Workbench,
-    roll_service: RollService,
-    stitch_service: StitchService,
-    worker: Option<StitchWorker>,
-    import: Option<ImportWorker>,
-    batch: Option<Batch>,
-    ctx: egui::Context,
+    jobs: Jobs,
     dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     folder_for_export: bool,
@@ -546,7 +440,6 @@ pub struct ScanToImgApp {
     options: StitchOptions,
     preview: PreviewState,
     gpu_available: bool,
-    pending_paths: Vec<PathBuf>,
     picker: Option<Picker>,
     level_channel: LevelChannel,
     levels_open: bool,
@@ -575,9 +468,6 @@ pub struct ScanToImgApp {
     menu: Option<menu::MenuBar>,
     /// The window fills the screen; it has no window controls then.
     full_screen: bool,
-    /// The frame and preview size a worker decodes now, and the channel
-    /// that tells if the decode succeeded.
-    preview_decode: Option<(ImageId, u32, Receiver<bool>)>,
 }
 
 impl ScanToImgApp {
@@ -603,22 +493,23 @@ impl ScanToImgApp {
         let options = StitchOptions::default();
         let mut workbench = Workbench::new();
         workbench.set_preview_size(roll_service.limits().preview_size);
-        Self {
-            was_busy: false,
-            workbench,
+        let ctx = cc.egui_ctx.clone();
+        let mut jobs = Jobs::new(
             roll_service,
             stitch_service,
-            worker: None,
-            import: None,
-            batch: None,
-            ctx: cc.egui_ctx.clone(),
+            Arc::new(move || ctx.request_repaint()),
+            Arc::new(stitch_imaging::release_free_memory),
+        );
+        jobs.add(&mut workbench, pending_paths);
+        Self {
+            workbench,
+            jobs,
             dialog: FileDialog::default(),
             folder_for_export: false,
             thumbnails: HashMap::new(),
             options,
             preview: PreviewState::default(),
             gpu_available,
-            pending_paths,
             picker: None,
             level_channel: LevelChannel::Red,
             levels_open: false,
@@ -643,23 +534,6 @@ impl ScanToImgApp {
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
             full_screen: false,
-            preview_decode: None,
-        }
-    }
-
-    /// Frames shown in Rough Arrange: the active panorama, or the whole roll
-    /// while it has no panorama.
-    fn arrange_frames(&self) -> Vec<ImageId> {
-        let roll = self.workbench.roll();
-        match self.workbench.active_panorama() {
-            Some(id) => roll
-                .panorama(id)
-                .map(|panorama| panorama.frames().to_vec())
-                .unwrap_or_default(),
-            None if roll.panoramas().is_empty() => {
-                roll.images().iter().map(|image| image.id).collect()
-            }
-            None => Vec::new(),
         }
     }
 
@@ -676,15 +550,12 @@ impl ScanToImgApp {
     }
 
     fn can_run(&self, command: Command) -> bool {
-        let busy = self.workbench.is_busy();
-        let empty = self.workbench.roll().is_empty();
-        let has_preview = self.workbench.has_preview();
+        let workbench = &self.workbench;
         match command {
-            Command::NewRoll => !empty && !busy,
-            Command::AddImages => !busy,
-            Command::OpenFolder => !busy,
-            Command::Export => !empty && !busy,
-            Command::ExportPhoto => self.workbench.can_export() && has_preview,
+            Command::NewRoll => workbench.can_start_new_roll(),
+            Command::AddImages | Command::OpenFolder => workbench.can_add_scans(),
+            Command::Export => workbench.can_export_roll(),
+            Command::ExportPhoto => workbench.can_export_photo(),
             Command::Settings
             | Command::Quit
             | Command::ZoomIn
@@ -692,13 +563,15 @@ impl ScanToImgApp {
             | Command::ZoomToFit
             | Command::ToggleSidebar
             | Command::ToggleInspector => true,
-            Command::NewPanorama => self.sidebar.selection.len() >= 2 && !busy,
-            Command::Stitch => self.workbench.can_stitch(),
-            Command::StitchAll => !busy && !self.workbench.unstitched_panoramas().is_empty(),
-            Command::RoughArrange => self.arrange_frames().len() > 1 && !busy,
-            Command::RemoveImage => !self.removal_targets().is_empty() && !busy,
-            Command::LevelsAndCurves | Command::Crop | Command::ShowOriginal => has_preview,
-            Command::ShowPanorama => self.workbench.result().is_some(),
+            Command::NewPanorama => workbench.can_group(&self.sidebar.selection),
+            Command::Stitch => workbench.can_stitch(),
+            Command::StitchAll => workbench.can_stitch_all(),
+            Command::RoughArrange => workbench.can_arrange(),
+            Command::RemoveImage => workbench.can_remove(&self.removal_targets()),
+            Command::LevelsAndCurves | Command::Crop | Command::ShowOriginal => {
+                workbench.can_edit()
+            }
+            Command::ShowPanorama => workbench.can_show_panorama(),
         }
     }
 
@@ -724,7 +597,7 @@ impl ScanToImgApp {
                 self.thumbnails.clear();
                 self.sidebar = Sidebar::new();
                 self.close_arrange();
-                self.batch = None;
+                self.jobs.cancel_batch();
             }
             Command::AddImages => self.request_file(DialogMode::AddImages),
             Command::OpenFolder => self.request_file(DialogMode::OpenFolder),
@@ -736,11 +609,8 @@ impl ScanToImgApp {
                 let frames = self.sidebar.selection.clone();
                 self.group(frames);
             }
-            Command::Stitch => self.start_stitch(ctx),
-            Command::StitchAll => {
-                let ids = self.workbench.unstitched_panoramas();
-                self.start_batch(ctx, ids);
-            }
+            Command::Stitch => self.jobs.stitch(&mut self.workbench),
+            Command::StitchAll => self.jobs.stitch_all(&mut self.workbench),
             Command::RoughArrange => self.open_arrange(ctx),
             Command::RemoveImage => {
                 let frames = self.removal_targets();
@@ -815,12 +685,7 @@ impl ScanToImgApp {
         self.straightening = false;
         self.picker = None;
         self.crop_draft = if self.crop_mode {
-            let crop = self.workbench.current_edits().crop;
-            self.workbench.crop_preview().and_then(|preview| {
-                crop.map(|crop| {
-                    crop_to_normalized(crop, preview.source_width, preview.source_height)
-                })
-            })
+            self.workbench.crop_selection().map(draft_of)
         } else {
             None
         };
@@ -831,8 +696,12 @@ impl ScanToImgApp {
     fn request_file(&mut self, mode: DialogMode) {
         let (start, filename) = match mode {
             DialogMode::AddImages | DialogMode::OpenFolder => (None, String::new()),
-            DialogMode::SaveImage => (self.default_export_dir(), self.default_export_name()),
-            DialogMode::SaveFolder => (self.default_export_dir(), String::new()),
+            DialogMode::SaveImage => (
+                self.workbench.default_export_folder(),
+                self.workbench
+                    .default_photo_name(self.photo_format.extension()),
+            ),
+            DialogMode::SaveFolder => (self.workbench.default_export_folder(), String::new()),
         };
         self.folder_for_export = mode == DialogMode::SaveFolder;
         // SCAN_TO_IMG_BUILTIN_PANELS=1 shows the Linux panels on macOS, so
@@ -847,286 +716,12 @@ impl ScanToImgApp {
         self.dialog.open_in(mode, start, filename);
     }
 
-    fn poll_worker(&mut self, ctx: &egui::Context) {
-        let mut events = Vec::new();
-        let mut disconnected = false;
-        if let Some(worker) = &self.worker {
-            loop {
-                match worker.receiver.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        let mut finished = false;
-        for event in events {
-            match event {
-                WorkerEvent::Progress(progress) => self.workbench.report_progress(progress),
-                WorkerEvent::Done(result) => {
-                    match *result {
-                        Ok(result) => self.workbench.finish_stitch(result),
-                        Err(error) => self.workbench.fail_stitch_error(&error),
-                    }
-                    finished = true;
-                }
-            }
-        }
-        if disconnected && !finished {
-            self.workbench
-                .fail_stitch("The stitching worker stopped unexpectedly.");
-            finished = true;
-        }
-        if finished {
-            if let Some(mut worker) = self.worker.take() {
-                if let Some(handle) = worker.handle.take() {
-                    let _ = handle.join();
-                }
-            }
-            self.next_in_batch(ctx);
-        }
-    }
-
-    fn start_stitch(&mut self, ctx: &egui::Context) {
-        match self.workbench.begin_stitch() {
-            Ok(job) => self.spawn(ctx, job),
-            Err(error) => self.workbench.fail_stitch(error.to_string()),
-        }
-    }
-
-    /// Stitches panoramas one after the other in the background.
-    fn start_batch(&mut self, ctx: &egui::Context, ids: Vec<PanoramaId>) {
-        if ids.is_empty() || self.workbench.is_busy() {
-            return;
-        }
-        self.workbench.queue_panoramas(&ids);
-        self.batch = Some(Batch {
-            total: ids.len(),
-            queue: ids.into(),
-        });
-        self.next_in_batch(ctx);
-    }
-
-    fn next_in_batch(&mut self, ctx: &egui::Context) {
-        let Some(batch) = self.batch.as_mut() else {
-            return;
-        };
-        while let Some(id) = batch.queue.pop_front() {
-            match self.workbench.begin_stitch_panorama(id) {
-                Ok(job) => {
-                    self.spawn(ctx, job);
-                    return;
-                }
-                Err(error) => log::warn!("skipped a panorama in the batch: {error}"),
-            }
-        }
-        let total = batch.total;
-        self.batch = None;
-        self.workbench.cancel_queue();
-        let failed = self
-            .workbench
-            .roll_view()
-            .panoramas
-            .iter()
-            .filter(|row| matches!(row.state, StitchState::Failed(_)))
-            .count();
-        let stitched = total.saturating_sub(failed);
-        self.workbench.notify(match failed {
-            0 => format!("Stitched {stitched} panorama{}.", plural(stitched)),
-            _ => format!(
-                "Stitched {stitched} panorama{}. {failed} need{} arranging by hand.",
-                plural(stitched),
-                if failed == 1 { "s" } else { "" }
-            ),
-        });
-    }
-
-    /// Batch progress for the title bar: done and total panoramas.
-    fn batch_progress(&self) -> Option<(usize, usize)> {
-        self.batch.as_ref().map(|batch| {
-            let remaining = batch.queue.len() + usize::from(self.worker.is_some());
-            (batch.total - remaining, batch.total)
-        })
-    }
-
-    fn spawn(&mut self, ctx: &egui::Context, job: stitch_ui_core::StitchJob) {
-        let service = self.stitch_service.clone();
-        let roll_service = self.roll_service.clone();
-        let (sender, receiver) = mpsc::channel();
-        let progress_sender = sender.clone();
-        let progress_context = ctx.clone();
-        let finish_context = ctx.clone();
-        let handle = std::thread::spawn(move || {
-            let progress = move |progress: StitchProgress| {
-                let _ = progress_sender.send(WorkerEvent::Progress(progress));
-                progress_context.request_repaint();
-            };
-            let result = service.stitch_with_rotations(
-                &job.images,
-                &job.rotations,
-                &job.manual,
-                &job.options,
-                &progress,
-            );
-            // Writing here keeps the full panorama off the UI thread and
-            // out of memory once only its preview is needed.
-            let panorama = result.map(|result: StitchResult| {
-                stitch_ui_core::StitchedPanorama::store(result, &roll_service)
-            });
-            let _ = sender.send(WorkerEvent::Done(Box::new(panorama)));
-            finish_context.request_repaint();
-        });
-        self.worker = Some(StitchWorker {
-            receiver,
-            handle: Some(handle),
-        });
-    }
-
+    /// Adds scans and folders to the roll; Rough Arrange closes when the
+    /// import starts.
     fn add_paths(&mut self, paths: Vec<PathBuf>) {
-        if self.workbench.is_busy() {
-            self.pending_paths.extend(paths);
-            return;
+        if self.jobs.add(&mut self.workbench, paths) {
+            self.close_arrange();
         }
-        let mut images = Vec::new();
-        let mut raw_files = 0usize;
-        for path in paths {
-            if path.is_dir() {
-                images.extend(images_in_folder(&path));
-            } else if is_supported_image(&path) {
-                images.push(path);
-            } else if is_raw_image(&path) {
-                raw_files += 1;
-            }
-        }
-        if images.is_empty() {
-            if raw_files > 0 {
-                self.workbench.notify(
-                    "RAW files are not supported yet. Convert them to TIFF, JPEG or PNG first.",
-                );
-            } else {
-                self.workbench
-                    .notify("No supported images (PNG, JPEG, WebP, BMP, TIFF) were found.");
-            }
-            return;
-        }
-        let was_empty = self.workbench.roll().is_empty();
-        let locators: Vec<ImageLocator> = images
-            .iter()
-            .map(|path| ImageLocator::from(path.as_path()))
-            .collect();
-        if let Err(error) = self.workbench.begin_import(locators.len()) {
-            self.workbench.fail_stitch(error.to_string());
-            return;
-        }
-        // The scans of one roll usually sit in a folder named after it.
-        if was_empty && self.workbench.roll_name() == stitch_domain::UNTITLED_ROLL {
-            if let Some(folder) = images
-                .first()
-                .and_then(|path| path.parent())
-                .and_then(Path::file_name)
-            {
-                self.workbench.rename_roll(&folder.to_string_lossy());
-            }
-        }
-        self.close_arrange();
-        self.spawn_import(locators);
-    }
-
-    /// Loads frames on a worker, so the window keeps drawing and each frame
-    /// shows as soon as it is decoded.
-    fn spawn_import(&mut self, locators: Vec<ImageLocator>) {
-        let service = self.roll_service.clone();
-        let ctx = self.ctx.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let names = locators.iter().map(ImageLocator::display_name).collect();
-        let (sender, receiver) = mpsc::channel();
-        let worker_cancel = cancel.clone();
-        let handle = std::thread::spawn(move || {
-            let frame_sender = sender.clone();
-            let frame_ctx = ctx.clone();
-            service.load_frames(&locators, &worker_cancel, &move |index, result| {
-                let _ = frame_sender.send(ImportEvent::Frame(index, Box::new(result)));
-                frame_ctx.request_repaint();
-            });
-            let _ = sender.send(ImportEvent::Done);
-            ctx.request_repaint();
-        });
-        self.import = Some(ImportWorker {
-            receiver,
-            handle: Some(handle),
-            cancel,
-            names,
-            ready: BTreeMap::new(),
-            next: 0,
-        });
-    }
-
-    /// Adds the frames that arrived, in file order, and ends the import
-    /// when the worker is done.
-    fn poll_import(&mut self) {
-        let Some(import) = self.import.as_mut() else {
-            return;
-        };
-        let done = import.receive();
-        while let Some((name, result)) = import.next_frame(done) {
-            match result {
-                Ok(frame) => {
-                    self.workbench.add_loaded_frame(frame);
-                }
-                Err(error) => self.workbench.skip_frame(&name, &error),
-            }
-        }
-        if done {
-            let cancelled = self.import.take().is_some_and(ImportWorker::finish);
-            self.workbench.finish_import(cancelled);
-        }
-    }
-
-    fn stop_import(&mut self) {
-        if let Some(import) = &self.import {
-            import.cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Shows the decoded preview of the frame on the canvas, then starts the
-    /// decode the canvas needs now. One decode runs at a time, so a frame
-    /// that is no longer selected is not decoded.
-    fn poll_preview_decode(&mut self) {
-        if let Some((frame, size, receiver)) = &self.preview_decode {
-            let decoded = match receiver.try_recv() {
-                Ok(decoded) => decoded,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => false,
-            };
-            let (frame, size) = (*frame, *size);
-            self.preview_decode = None;
-            if decoded {
-                self.workbench.preview_ready(frame);
-            } else {
-                self.workbench.preview_failed(frame, size);
-            }
-        }
-        if let Some((frame, scan, size)) = self.workbench.pending_preview() {
-            self.spawn_preview_decode(frame, scan, size);
-        }
-    }
-
-    fn spawn_preview_decode(&mut self, frame: ImageId, scan: stitch_domain::Scan, size: u32) {
-        let ctx = self.ctx.clone();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let decoded = scan
-                .preview(size)
-                .map_err(|error| log::warn!("cannot decode the preview of {frame:?}: {error}"))
-                .is_ok();
-            let _ = sender.send(decoded);
-            ctx.request_repaint();
-        });
-        self.preview_decode = Some((frame, size, receiver));
     }
 
     fn close_arrange(&mut self) {
@@ -1183,12 +778,11 @@ impl ScanToImgApp {
                 }
                 SidebarAction::Stitch(id) => {
                     let _ = self.workbench.select_panorama(id);
-                    self.start_stitch(ctx);
+                    self.jobs.stitch(&mut self.workbench);
                     Ok(())
                 }
                 SidebarAction::StitchAll => {
-                    let ids = self.workbench.unstitched_panoramas();
-                    self.start_batch(ctx, ids);
+                    self.jobs.stitch_all(&mut self.workbench);
                     Ok(())
                 }
                 SidebarAction::RoughArrange(id) => {
@@ -1204,6 +798,14 @@ impl ScanToImgApp {
                     self.remove(frames);
                     Ok(())
                 }
+                SidebarAction::Drop(target, dragged) => {
+                    self.workbench.drop_frames(target, &dragged).map(|effect| {
+                        if let Some(DropEffect::NewPanorama(_)) = effect {
+                            self.sidebar.selection.clear();
+                            self.close_arrange();
+                        }
+                    })
+                }
             };
             if let Err(error) = result {
                 self.workbench.notify(error.to_string());
@@ -1211,50 +813,12 @@ impl ScanToImgApp {
         }
     }
 
-    /// File name offered by Export Photo: the photo's name in the roll export.
-    fn default_export_name(&self) -> String {
-        let item = match self.workbench.preview_target() {
-            PreviewTarget::Image(id) => RollItem::Single(id),
-            PreviewTarget::Stitched => match self.workbench.active_panorama() {
-                Some(id) => RollItem::Panorama(id),
-                None => return with_format_extension("FSC_001", self.photo_format),
-            },
-        };
-        self.workbench
-            .export_plan(self.photo_format.extension())
-            .into_iter()
-            .find(|entry| entry.item == item)
-            .map(|entry| entry.file_name)
-            .unwrap_or_else(|| with_format_extension("FSC_001", self.photo_format))
-    }
-
-    fn default_export_dir(&self) -> Option<PathBuf> {
-        self.workbench
-            .roll()
-            .images()
-            .first()
-            .and_then(|image| Path::new(image.locator.as_str()).parent())
-            .map(Path::to_path_buf)
-    }
-
     fn handle_dialog_outcome(&mut self, outcome: DialogOutcome) {
         match outcome {
             DialogOutcome::AddImages(paths) => self.add_paths(paths),
             DialogOutcome::OpenFolder(folder) => {
-                let images = images_in_folder(&folder);
-                if images.is_empty() {
-                    if folder_has_raw_images(&folder) {
-                        self.workbench.notify(
-                            "RAW files are not supported yet. Convert them to TIFF, JPEG or PNG first.",
-                        );
-                    } else if !self.workbench.is_busy() {
-                        self.workbench.fail_stitch(format!(
-                            "No supported images were found in {}.",
-                            folder.display()
-                        ));
-                    }
-                } else {
-                    self.add_paths(images);
+                if self.jobs.open_folder(&mut self.workbench, &folder) {
+                    self.close_arrange();
                 }
             }
             DialogOutcome::SaveImage(mut path) => {
@@ -1264,17 +828,7 @@ impl ScanToImgApp {
                         path.set_extension(self.photo_format.extension());
                     }
                 }
-                let locator = ImageLocator::from(path.as_path());
-                match self.workbench.export_with_options(
-                    &self.roll_service,
-                    &locator,
-                    &SaveOptions::default(),
-                ) {
-                    Ok(()) => self
-                        .workbench
-                        .notify(format!("Exported {}.", locator.display_name())),
-                    Err(error) => self.workbench.fail_stitch(error.to_string()),
-                }
+                self.jobs.export_photo(&mut self.workbench, &path);
             }
             DialogOutcome::SaveFolder(folder) => {
                 if self.folder_for_export {
@@ -1287,13 +841,9 @@ impl ScanToImgApp {
 
     /// Checks for files the export would replace and asks first.
     fn begin_roll_export(&mut self, export: PendingExport) {
-        let existing: Vec<String> = self
-            .workbench
-            .export_plan(export.format.extension())
-            .into_iter()
-            .filter(|entry| entry.ready && export.folder.join(&entry.file_name).exists())
-            .map(|entry| entry.file_name)
-            .collect();
+        let existing =
+            self.jobs
+                .files_to_replace(&self.workbench, &export.folder, export.format.extension());
         if existing.is_empty() {
             self.export_roll(export);
         } else {
@@ -1303,30 +853,15 @@ impl ScanToImgApp {
     }
 
     fn export_roll(&mut self, export: PendingExport) {
-        if let Err(error) = std::fs::create_dir_all(&export.folder) {
-            self.workbench.fail_stitch(format!(
-                "Could not create the folder {}: {error}",
-                export.folder.display()
-            ));
-            return;
-        }
         let options = SaveOptions {
             jpeg_quality: export.quality,
         };
-        match self.workbench.export_roll(
-            &self.roll_service,
+        self.jobs.export_roll(
+            &mut self.workbench,
             &export.folder,
             export.format.extension(),
             &options,
-        ) {
-            Ok(count) => self.workbench.notify(format!(
-                "Exported {count} photo{} to {}.",
-                plural(count),
-                self.workbench.roll_folder_name()
-            )),
-            Err(error) => self.workbench.fail_stitch(error.to_string()),
-        }
-        stitch_imaging::release_free_memory();
+        );
     }
 
     fn thumbnail(&mut self, ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
@@ -1343,7 +878,7 @@ impl ScanToImgApp {
 
     /// Subtitle under the roll name: status, or batch progress.
     fn subtitle(&self) -> String {
-        if let Some((done, total)) = self.batch_progress() {
+        if let Some((done, total)) = self.jobs.batch_progress() {
             return format!("Stitching {} of {total}", (done + 1).min(total));
         }
         match self.workbench.status() {
@@ -1378,7 +913,7 @@ impl ScanToImgApp {
             return None;
         };
         let current = fraction.unwrap_or(0.0);
-        Some(match self.batch_progress() {
+        Some(match self.jobs.batch_progress() {
             Some((done, total)) if total > 0 => (done as f32 + current) / total as f32,
             _ => current,
         })
@@ -1439,8 +974,8 @@ impl ScanToImgApp {
             if let Some(progress) = self.progress() {
                 ui.add(egui::ProgressBar::new(progress).desired_width(110.0));
             }
-            if self.import.is_some() && ui.small_button("Stop").clicked() {
-                self.stop_import();
+            if self.jobs.is_importing() && ui.small_button("Stop").clicked() {
+                self.jobs.stop_import();
             }
         });
 
@@ -1705,7 +1240,7 @@ impl ScanToImgApp {
     /// photo.
     fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
         ui.horizontal_centered(|ui| {
-            let mut edits = self.workbench.current_edits();
+            let edits = self.workbench.current_edits();
             icons::toolbar_group(ui, |ui| {
                 if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
                 {
@@ -1727,10 +1262,9 @@ impl ScanToImgApp {
                     self.flip_crop(stitch_domain::edit::Flip::Vertical);
                 }
             });
-            edits = self.workbench.current_edits();
             ui.add_space(8.0);
             if ui.button("Select All").clicked() {
-                self.crop_draft = Some(full_crop());
+                self.crop_draft = Some(draft_of(CropSelection::FULL));
             }
             ui.add_space(8.0);
             if ui.button("Cancel").clicked() {
@@ -1741,7 +1275,7 @@ impl ScanToImgApp {
             }
             let done = prominent("Done");
             if ui.add(done).clicked() {
-                self.apply_crop(&mut edits);
+                self.apply_crop();
             }
         })
         .response
@@ -1790,44 +1324,20 @@ impl ScanToImgApp {
     /// Turns the photo in crop mode to `view_rotation` degrees as the viewer
     /// sees it. The selection turns with the photo and stays inside it.
     fn turn_crop(&mut self, view_rotation: f32) {
-        let mut edits = self.workbench.current_edits();
-        let before = edits.view_rotation();
-        let Some(photo_size) = self.workbench.crop_preview().map(|crop| crop.photo_size) else {
-            return;
-        };
-        edits.set_view_rotation(view_rotation);
-        let after = edits.view_rotation();
-        if before.to_bits() == after.to_bits() {
-            return;
+        let mut selection = self.crop_draft.map(selection_of);
+        if self.workbench.turn_crop(&mut selection, view_rotation) {
+            self.crop_draft = selection.map(draft_of);
+            self.crop_drag = None;
         }
-        self.workbench.update_current_edits(edits);
-        self.crop_draft = Some(turned_crop_draft(
-            self.crop_draft,
-            photo_size,
-            before,
-            after,
-        ));
-        self.crop_drag = None;
     }
 
     /// Mirrors the photo in crop mode. The selection mirrors with it.
     fn flip_crop(&mut self, flip: stitch_domain::edit::Flip) {
-        use stitch_domain::edit::Flip;
-        let mut edits = self.workbench.current_edits();
-        let Some(size) = self.workbench.oriented_size() else {
-            return;
-        };
-        edits.toggle_flip(flip, size);
-        self.workbench.update_current_edits(edits);
-        self.crop_draft = self.crop_draft.map(|draft| match flip {
-            Flip::Horizontal => {
-                egui::Rect::from_x_y_ranges(1.0 - draft.max.x..=1.0 - draft.min.x, draft.y_range())
-            }
-            Flip::Vertical => {
-                egui::Rect::from_x_y_ranges(draft.x_range(), 1.0 - draft.max.y..=1.0 - draft.min.y)
-            }
-        });
-        self.crop_drag = None;
+        let mut selection = self.crop_draft.map(selection_of);
+        if self.workbench.flip_crop(&mut selection, flip) {
+            self.crop_draft = selection.map(draft_of);
+            self.crop_drag = None;
+        }
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
@@ -2064,14 +1574,9 @@ impl ScanToImgApp {
         });
     }
 
-    fn apply_crop(&mut self, edits: &mut EditSettings) {
-        if let (Some(draft), Some(preview)) = (self.crop_draft, self.workbench.crop_preview()) {
-            if let Some(crop) =
-                crop_from_normalized(draft, preview.source_width, preview.source_height)
-            {
-                edits.crop = Some(crop);
-                self.workbench.update_current_edits(edits.clone());
-            }
+    fn apply_crop(&mut self) {
+        if let Some(draft) = self.crop_draft {
+            self.workbench.apply_crop(selection_of(draft));
         }
         self.crop_mode = false;
         self.crop_draft = None;
@@ -2338,7 +1843,7 @@ impl ScanToImgApp {
     /// Hands changed settings to the services and saves them.
     fn apply_settings(&mut self) {
         let limits = self.settings.limits();
-        self.roll_service.reconfigure(limits);
+        self.jobs.reconfigure(limits);
         self.workbench.set_preview_size(limits.preview_size);
         self.settings.save();
     }
@@ -2503,6 +2008,7 @@ impl ScanToImgApp {
     fn open_arrange(&mut self, ctx: &egui::Context) {
         let roll = self.workbench.roll();
         let images: Vec<SourceImage> = self
+            .workbench
             .arrange_frames()
             .into_iter()
             .filter_map(|id| roll.get(id).cloned())
@@ -2518,32 +2024,32 @@ impl ScanToImgApp {
             .collect();
         let sizes: Vec<egui::Vec2> = images
             .iter()
-            .zip(rotations.iter())
-            .map(|(image, rotation)| {
-                let (width, height) =
-                    RgbaImage::rotated_dimensions(image.width(), image.height(), *rotation);
-                egui::vec2(width as f32, height as f32)
+            .map(|image| {
+                let (width, height) = self.workbench.arranged_size(image.id).unwrap_or_default();
+                egui::vec2(width, height)
             })
             .collect();
-        let manual = self.workbench.manual_placements();
         let first_height = sizes.first().map(|size| size.y).unwrap_or(0.0);
         let mut cursor = 0.0f32;
         let mut items = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
             let source_size = sizes[index];
-            let (position, rotation, zoom) = manual
-                .get(&image.id)
-                .copied()
-                .and_then(|placement| decompose_placement(placement, source_size))
-                .unwrap_or_else(|| {
-                    (
-                        egui::vec2(cursor, ((first_height - source_size.y) * 0.5).max(0.0)),
-                        0.0,
-                        1.0,
-                    )
+            let placement = self
+                .workbench
+                .rough_placement(image.id)
+                .unwrap_or(RoughPlacement {
+                    x: cursor,
+                    y: ((first_height - source_size.y) * 0.5).max(0.0),
+                    rotation: 0.0,
+                    zoom: 1.0,
                 });
+            let (position, rotation, zoom) = (
+                egui::vec2(placement.x, placement.y),
+                placement.rotation,
+                placement.zoom,
+            );
             cursor = position.x
-                + transformed_size(source_size, rotation, zoom).x * (1.0 - ARRANGE_OVERLAP);
+                + placement.bounds((source_size.x, source_size.y)).0 * (1.0 - ARRANGE_OVERLAP);
             let texture = if rotation_is_identity(rotations[index]) {
                 self.thumbnail(ctx, image)
             } else {
@@ -2585,17 +2091,18 @@ impl ScanToImgApp {
         self.arrange_open = true;
     }
 
-    fn apply_arrangement(&mut self, ctx: &egui::Context) {
+    fn apply_arrangement(&mut self) {
         let Some(state) = self.arrange.take() else {
             return;
         };
-        self.workbench.clear_manual_placements();
-        for item in state.items.iter().skip(1) {
-            self.workbench
-                .set_manual_placement(item.id, item.homography());
-        }
+        let placements: Vec<(ImageId, RoughPlacement)> = state
+            .items
+            .iter()
+            .map(|item| (item.id, item.placement()))
+            .collect();
+        self.workbench.set_rough_placements(&placements);
         self.arrange_open = false;
-        self.start_stitch(ctx);
+        self.jobs.stitch(&mut self.workbench);
     }
 
     fn arrange_window(&mut self, ctx: &egui::Context) {
@@ -2652,7 +2159,7 @@ impl ScanToImgApp {
             });
         self.arrange_open = open && !action.confirm;
         if action.confirm {
-            self.apply_arrangement(ctx);
+            self.apply_arrangement();
         } else if !self.arrange_open {
             self.arrange = None;
         }
@@ -2763,11 +2270,7 @@ impl ScanToImgApp {
             self.preview.zoom = 1.0;
             self.preview.pan = egui::Vec2::ZERO;
             if self.crop_mode && target_changed {
-                self.crop_draft = crop_preview.as_ref().and_then(|preview| {
-                    self.workbench.current_edits().crop.map(|crop| {
-                        crop_to_normalized(crop, preview.source_width, preview.source_height)
-                    })
-                });
+                self.crop_draft = self.workbench.crop_selection().map(draft_of);
                 self.crop_drag = None;
             }
         }
@@ -3006,28 +2509,13 @@ impl ScanToImgApp {
     }
 }
 
-impl ScanToImgApp {
-    /// Gives the freed decode buffers back to the system when an import, a
-    /// stitch or a batch stitch ends.
-    fn release_memory_when_idle(&mut self) {
-        let busy = self.workbench.is_busy()
-            || self.worker.is_some()
-            || self.import.is_some()
-            || self.batch.is_some();
-        if self.was_busy && !busy {
-            stitch_imaging::release_free_memory();
-        }
-        self.was_busy = busy;
-    }
-}
-
 impl eframe::App for ScanToImgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
-        self.poll_worker(&ctx);
-        self.poll_import();
-        self.poll_preview_decode();
+        if self.jobs.poll(&mut self.workbench).import_started {
+            self.close_arrange();
+        }
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -3036,12 +2524,8 @@ impl eframe::App for ScanToImgApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        // Files dropped during a stitch wait until the worker finishes, so a
-        // panorama always belongs to the frames it was computed from.
-        self.pending_paths.extend(dropped);
-        if !self.pending_paths.is_empty() && !self.workbench.is_busy() {
-            let paths = std::mem::take(&mut self.pending_paths);
-            self.add_paths(paths);
+        if !dropped.is_empty() {
+            self.add_paths(dropped);
         }
 
         for command in self.pending_commands(&ctx) {
@@ -3074,14 +2558,17 @@ impl eframe::App for ScanToImgApp {
         match action {
             Some(ExportSheetAction::ChooseFolder) => self.request_file(DialogMode::SaveFolder),
             Some(ExportSheetAction::Export {
-                folder,
+                parent,
                 format,
                 quality,
-            }) => self.begin_roll_export(PendingExport {
-                folder,
-                format,
-                quality,
-            }),
+            }) => {
+                let folder = self.workbench.export_folder(&parent);
+                self.begin_roll_export(PendingExport {
+                    folder,
+                    format,
+                    quality,
+                });
+            }
             None => {}
         }
         if let Some((mut alert, export)) = self.replace_alert.take() {
@@ -3171,7 +2658,6 @@ impl eframe::App for ScanToImgApp {
                     });
                 }
             });
-        self.release_memory_when_idle();
     }
 }
 
@@ -3407,40 +2893,6 @@ fn metadata_field(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String
     changed
 }
 
-fn decompose_placement(
-    placement: Homography,
-    source_size: egui::Vec2,
-) -> Option<(egui::Vec2, f32, f32)> {
-    let width = f64::from(source_size.x);
-    let height = f64::from(source_size.y);
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
-    let corner = |x, y| placement.transform(stitch_domain::Point::new(x, y));
-    let origin = corner(0.0, 0.0)?;
-    let right = corner(width, 0.0)?;
-    let bottom = corner(0.0, height)?;
-    let opposite = corner(width, height)?;
-    let dx = right.x - origin.x;
-    let dy = right.y - origin.y;
-    let length = (dx * dx + dy * dy).sqrt();
-    if !length.is_finite() || length <= 1e-9 {
-        return None;
-    }
-    let zoom = length / width;
-    let rotation = normalized_rotation(dy.atan2(dx).to_degrees() as f32);
-    let min_x = origin.x.min(right.x).min(bottom.x).min(opposite.x);
-    let min_y = origin.y.min(right.y).min(bottom.y).min(opposite.y);
-    if !zoom.is_finite() || !min_x.is_finite() || !min_y.is_finite() {
-        return None;
-    }
-    Some((
-        egui::vec2(min_x as f32, min_y as f32),
-        rotation,
-        zoom as f32,
-    ))
-}
-
 fn texture_from_rgba(ctx: &egui::Context, name: String, image: &RgbaImage) -> egui::TextureHandle {
     let color = egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
@@ -3450,7 +2902,9 @@ fn texture_from_rgba(ctx: &egui::Context, name: String, image: &RgbaImage) -> eg
 }
 
 fn arrange_corners(item: &ArrangeItem, origin: egui::Pos2, scale: f32) -> [egui::Pos2; 4] {
-    let placement = item.homography();
+    let placement = item
+        .placement()
+        .homography((item.source_size.x, item.source_size.y));
     let width = f64::from(item.source_size.x);
     let height = f64::from(item.source_size.y);
     [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)].map(|(x, y)| {
@@ -3797,80 +3251,6 @@ fn curve_editor(
     changed
 }
 
-fn full_crop() -> CropDraft {
-    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
-}
-
-/// Moves a selection with the photo when it turns from `before` to `after`
-/// degrees clockwise, as the viewer sees it. The selection keeps its size in
-/// photo pixels and shrinks only to stay inside the turned photo, so it has
-/// no empty corners. No selection starts from the whole photo.
-fn turned_crop_draft(
-    draft: Option<CropDraft>,
-    (photo_width, photo_height): (u32, u32),
-    before: f32,
-    after: f32,
-) -> CropDraft {
-    let draft = draft.unwrap_or_else(full_crop);
-    let canvas = |degrees: f32| {
-        let (width, height) = RgbaImage::rotated_dimensions(photo_width, photo_height, degrees);
-        egui::vec2(width as f32, height as f32)
-    };
-    let (old_canvas, new_canvas) = (canvas(before), canvas(after));
-    let delta = (after - before).to_radians();
-    let (sin, cos) = delta.sin_cos();
-    let offset = (draft.center() - egui::pos2(0.5, 0.5)) * old_canvas;
-    let mut center = egui::vec2(
-        offset.x * cos - offset.y * sin,
-        offset.x * sin + offset.y * cos,
-    );
-    let mut size = draft.size() * old_canvas;
-    if ((after - before) / 90.0).round().rem_euclid(2.0) == 1.0 {
-        size = egui::vec2(size.y, size.x);
-    }
-
-    let (sin, cos) = after.to_radians().sin_cos();
-    let half_photo =
-        egui::vec2(photo_width as f32, photo_height as f32) / 2.0 + egui::Vec2::splat(0.5);
-    let inside = |point: egui::Vec2| {
-        let across = point.x * cos + point.y * sin;
-        let down = -point.x * sin + point.y * cos;
-        across.abs() <= half_photo.x && down.abs() <= half_photo.y
-    };
-    let corners_inside = |center: egui::Vec2, size: egui::Vec2| {
-        let half = size / 2.0;
-        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-            .into_iter()
-            .all(|(x, y)| inside(center + egui::vec2(x * half.x, y * half.y)))
-    };
-    // The turned photo is convex and holds the canvas centre, so a binary
-    // search finds the largest fitting step.
-    let largest = |fits: &dyn Fn(f32) -> bool| {
-        if fits(1.0) {
-            return 1.0;
-        }
-        let (mut low, mut high) = (0.0_f32, 1.0_f32);
-        for _ in 0..24 {
-            let middle = (low + high) / 2.0;
-            if fits(middle) {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        low
-    };
-    center *= largest(&|step| inside(center * step));
-    size *= largest(&|step| corners_inside(center, size * step));
-
-    let min = egui::pos2(0.5, 0.5) + (center - size / 2.0) / new_canvas;
-    let max = egui::pos2(0.5, 0.5) + (center + size / 2.0) / new_canvas;
-    egui::Rect::from_min_max(
-        egui::pos2(min.x.clamp(0.0, 1.0), min.y.clamp(0.0, 1.0)),
-        egui::pos2(max.x.clamp(0.0, 1.0), max.y.clamp(0.0, 1.0)),
-    )
-}
-
 /// Thin guide lines that split the selection into `divisions` columns and
 /// rows: thirds while it moves, a fine grid while the photo turns.
 fn draw_crop_grid(painter: &egui::Painter, rect: egui::Rect, divisions: u32) {
@@ -3890,43 +3270,21 @@ fn draw_crop_grid(painter: &egui::Painter, rect: egui::Rect, divisions: u32) {
     }
 }
 
-fn crop_to_normalized(
-    crop: stitch_domain::CropRect,
-    source_width: u32,
-    source_height: u32,
-) -> CropDraft {
-    let width = source_width.max(1) as f32;
-    let height = source_height.max(1) as f32;
-    egui::Rect::from_min_max(
-        egui::pos2(crop.x as f32 / width, crop.y as f32 / height),
-        egui::pos2(
-            (crop.x + crop.width) as f32 / width,
-            (crop.y + crop.height) as f32 / height,
-        ),
-    )
+/// The selection a normalized crop rectangle on the canvas stands for.
+fn selection_of(draft: CropDraft) -> CropSelection {
+    CropSelection {
+        left: draft.min.x,
+        top: draft.min.y,
+        right: draft.max.x,
+        bottom: draft.max.y,
+    }
 }
 
-fn crop_from_normalized(
-    draft: CropDraft,
-    source_width: u32,
-    source_height: u32,
-) -> Option<stitch_domain::CropRect> {
-    let width = source_width.max(1) as f32;
-    let height = source_height.max(1) as f32;
-    let left = (draft.min.x.clamp(0.0, 1.0) * width).round() as u32;
-    let top = (draft.min.y.clamp(0.0, 1.0) * height).round() as u32;
-    let right = (draft.max.x.clamp(0.0, 1.0) * width).round() as u32;
-    let bottom = (draft.max.y.clamp(0.0, 1.0) * height).round() as u32;
-    let x = left.min(source_width.saturating_sub(1));
-    let y = top.min(source_height.saturating_sub(1));
-    let width = right.saturating_sub(x).min(source_width - x);
-    let height = bottom.saturating_sub(y).min(source_height - y);
-    (width >= 8 && height >= 8).then_some(stitch_domain::CropRect {
-        x,
-        y,
-        width,
-        height,
-    })
+fn draft_of(selection: CropSelection) -> CropDraft {
+    egui::Rect::from_min_max(
+        egui::pos2(selection.left, selection.top),
+        egui::pos2(selection.right, selection.bottom),
+    )
 }
 
 fn normalized_rect_to_screen(rect: CropDraft, image_rect: egui::Rect) -> egui::Rect {
@@ -4150,69 +3508,6 @@ fn draw_histogram(ui: &mut egui::Ui, histogram: &Histogram) {
 mod tests {
     use super::*;
 
-    fn assert_rect_near(actual: CropDraft, expected: CropDraft) {
-        assert!(
-            (actual.min - expected.min).length() < 1e-3
-                && (actual.max - expected.max).length() < 1e-3,
-            "{actual:?} != {expected:?}"
-        );
-    }
-
-    #[test]
-    fn a_quarter_turn_moves_the_selection_with_the_photo() {
-        let left_half = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 1.0));
-        let turned = turned_crop_draft(Some(left_half), (200, 100), 0.0, 90.0);
-        let top_half = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 0.5));
-        assert_rect_near(turned, top_half);
-        assert_rect_near(
-            turned_crop_draft(None, (200, 100), 90.0, 180.0),
-            full_crop(),
-        );
-    }
-
-    #[test]
-    fn straightening_keeps_the_selection_inside_the_photo() {
-        let (width, height) = (300_u32, 200_u32);
-        for angle in [2.5_f32, 357.0, 30.0, 92.0] {
-            let draft = turned_crop_draft(None, (width, height), 0.0, angle);
-            let canvas = RgbaImage::rotated_dimensions(width, height, angle);
-            let canvas = egui::vec2(canvas.0 as f32, canvas.1 as f32);
-            assert!(
-                draft.width() > 0.3 && draft.height() > 0.3,
-                "{angle}: {draft:?}"
-            );
-            assert!(draft.width() < 1.0, "{angle}: {draft:?}");
-            let (sin, cos) = angle.to_radians().sin_cos();
-            for corner in [
-                draft.left_top(),
-                draft.right_top(),
-                draft.right_bottom(),
-                draft.left_bottom(),
-            ] {
-                let point = (corner - egui::pos2(0.5, 0.5)) * canvas;
-                let across = point.x * cos + point.y * sin;
-                let down = -point.x * sin + point.y * cos;
-                assert!(
-                    across.abs() <= width as f32 / 2.0 + 1.0,
-                    "{angle}: {corner:?}"
-                );
-                assert!(
-                    down.abs() <= height as f32 / 2.0 + 1.0,
-                    "{angle}: {corner:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_small_turn_keeps_a_small_selection_in_place() {
-        let draft = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), egui::vec2(0.2, 0.2));
-        let turned = turned_crop_draft(Some(draft), (400, 400), 0.0, 1.0);
-        assert!((turned.center() - draft.center()).length() < 1e-3);
-        let pixels = turned.width() * RgbaImage::rotated_dimensions(400, 400, 1.0).0 as f32;
-        assert!((pixels - 80.0).abs() < 0.5, "{pixels}");
-    }
-
     fn developed(settings: EditSettings) -> RgbaImage {
         let image = RgbaImage::from_fn(256, 1, |x, _| [x as u8, x as u8, x as u8, 255]);
         settings.develop(&image)
@@ -4285,18 +3580,6 @@ mod tests {
             worst_channel_change(&before, &after) <= 2,
             "one levels or gamma step moves a channel too far"
         );
-    }
-
-    #[test]
-    fn crop_normalization_round_trips() {
-        let crop = stitch_domain::CropRect {
-            x: 100,
-            y: 50,
-            width: 400,
-            height: 300,
-        };
-        let draft = crop_to_normalized(crop, 1000, 600);
-        assert_eq!(crop_from_normalized(draft, 1000, 600), Some(crop));
     }
 
     #[test]
