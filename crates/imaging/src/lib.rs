@@ -9,5 +9,5 @@ pub mod repository;
 
 pub use cache::CacheDir;
 pub use compositor::BilinearCompositor;
-pub use memory::{automatic_memory_limit, MAX_AUTOMATIC_LIMIT};
+pub use memory::{automatic_memory_limit, release_free_memory, MAX_AUTOMATIC_LIMIT};
 pub use repository::FileImageRepository;

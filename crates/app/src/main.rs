@@ -11,6 +11,11 @@ use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileI
 use stitch_ui_egui::{ScanToImgApp, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
+/// mimalloc returns freed decode buffers to the system on request and keeps
+/// the peak of parallel decoding at about half of the system allocator.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 

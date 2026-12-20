@@ -147,9 +147,9 @@ impl ColorCurve {
     /// Builds a curve from a per-channel multiplier, saturating at 255.
     pub fn from_gain(gain: [f32; 3]) -> Self {
         let mut curve = Self::identity();
-        for channel in 0..3 {
-            for (level, entry) in curve.lut[channel].iter_mut().enumerate() {
-                let value = level as f32 * gain[channel];
+        for (lut, gain) in curve.lut.iter_mut().zip(gain) {
+            for (level, entry) in lut.iter_mut().enumerate() {
+                let value = level as f32 * gain;
                 *entry = value.round().clamp(0.0, 255.0) as u8;
             }
         }
@@ -182,9 +182,9 @@ impl ColorCurve {
     /// Returns a curve that applies `self` first and `next` second.
     pub fn then(&self, next: &Self) -> Self {
         let mut lut = [[0u8; 256]; 3];
-        for channel in 0..3 {
-            for level in 0..256 {
-                lut[channel][level] = next.lut[channel][self.lut[channel][level] as usize];
+        for ((out, first), second) in lut.iter_mut().zip(&self.lut).zip(&next.lut) {
+            for (entry, &level) in out.iter_mut().zip(first) {
+                *entry = second[level as usize];
             }
         }
         Self { lut }
