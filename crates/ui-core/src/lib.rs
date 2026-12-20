@@ -8,9 +8,11 @@
 //! panoramas, numbering and file names; the workbench adds what only matters
 //! while the user works: edits, stitch results, selection and previews.
 
+mod commands;
 mod edits;
 mod export;
 mod import;
+mod jobs;
 mod metadata;
 mod previews;
 mod stitching;
@@ -20,10 +22,11 @@ mod workbench;
 #[cfg(test)]
 mod fixtures;
 
+pub use jobs::{Jobs, Polled, Wake};
 pub use stitch_domain::{PanoramaId, RollItem};
 pub use stitching::{StitchJob, StitchedPanorama};
 pub use view::{
-    CropPreview, ExportEntry, FrameRow, PanoramaRow, PreviewInfo, PreviewTarget, RollView,
-    StitchState, WorkbenchStatus,
+    CropPreview, DropEffect, DropTarget, ExportEntry, FrameRow, PanoramaRow, PreviewInfo,
+    PreviewTarget, RollView, StitchState, WorkbenchStatus,
 };
 pub use workbench::Workbench;

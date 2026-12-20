@@ -3237,6 +3237,7 @@ dependencies = [
  "log",
  "stitch-application",
  "stitch-domain",
+ "stitch-testkit",
  "tempfile",
 ]
 

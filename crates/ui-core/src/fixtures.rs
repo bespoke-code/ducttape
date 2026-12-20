@@ -53,7 +53,12 @@ pub(crate) struct MemoryRepo {
     pub(crate) saved: Mutex<Vec<(String, RgbaImage)>>,
     pub(crate) saved_metadata: Mutex<Vec<(String, Option<PhotoMetadata>)>>,
     pub(crate) saved_options: Mutex<Vec<(String, u8)>>,
+    /// Folders and the files in them.
+    pub(crate) folders: Mutex<HashMap<String, Vec<String>>>,
 }
+
+/// A folder name [`MemoryRepo`] refuses to create.
+pub(crate) const LOCKED_FOLDER: &str = "locked";
 
 impl ImageRepository for MemoryRepo {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
@@ -98,6 +103,50 @@ impl ImageRepository for MemoryRepo {
             .unwrap()
             .push((locator.as_str().to_owned(), options.jpeg_quality));
         self.save_with_metadata(locator, image, metadata)
+    }
+
+    fn is_folder(&self, locator: &ImageLocator) -> bool {
+        self.folders.lock().unwrap().contains_key(locator.as_str())
+    }
+
+    fn files_in(&self, folder: &ImageLocator) -> Vec<ImageLocator> {
+        self.folders
+            .lock()
+            .unwrap()
+            .get(folder.as_str())
+            .map(|files| {
+                files
+                    .iter()
+                    .map(|file| ImageLocator::new(file.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn exists(&self, locator: &ImageLocator) -> bool {
+        self.images.lock().unwrap().contains_key(locator.as_str())
+            || self.is_folder(locator)
+            || self
+                .saved
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(saved, _)| saved == locator.as_str())
+    }
+
+    fn create_folder(&self, folder: &ImageLocator) -> CoreResult<()> {
+        if folder.display_name() == LOCKED_FOLDER {
+            return Err(CoreError::Io {
+                path: folder.as_str().to_owned(),
+                message: "permission denied".to_owned(),
+            });
+        }
+        self.folders
+            .lock()
+            .unwrap()
+            .entry(folder.as_str().to_owned())
+            .or_default();
+        Ok(())
     }
 }
 
