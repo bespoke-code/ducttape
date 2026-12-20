@@ -7,6 +7,7 @@
 //! transforms at once against every accepted overlap, which distributes the
 //! error instead of stacking it.
 
+use nalgebra::{DMatrix, DVector};
 use stitch_domain::{Homography, Point};
 
 const MAX_ITERATIONS: usize = 60;
@@ -64,37 +65,18 @@ pub(crate) fn refine_transforms(
     let mut cost = squared_sum(&base);
     for _ in 0..MAX_ITERATIONS {
         let jacobian = jacobian(&parameters, &reference, &samples, count, &base);
-        let columns = parameters.len();
-        let mut normal = vec![vec![0.0f64; columns]; columns];
-        let mut gradient = vec![0.0f64; columns];
-        for (row, value) in base.iter().enumerate() {
-            let entries = &jacobian[row];
-            for (a, entry_a) in entries.iter().enumerate() {
-                if *entry_a == 0.0 {
-                    continue;
-                }
-                gradient[a] += entry_a * value;
-                for (b, entry_b) in entries.iter().enumerate().skip(a) {
-                    normal[a][b] += entry_a * entry_b;
-                }
-            }
-        }
-        for a in 1..columns {
-            let (upper, lower) = normal.split_at_mut(a);
-            for (entry, row) in lower[0][..a].iter_mut().zip(upper.iter()) {
-                *entry = row[a];
-            }
-        }
-
-        let diagonal: Vec<f64> = (0..columns).map(|index| normal[index][index]).collect();
+        let normal = jacobian.tr_mul(&jacobian);
+        let descent = -jacobian.tr_mul(&DVector::from_column_slice(&base));
+        let diagonal = normal.diagonal().map(|value| value.max(1e-12));
         let mut accepted = false;
         for _ in 0..8 {
+            // Levenberg-Marquardt damping keeps the system positive definite.
             let mut system = normal.clone();
-            let mut rhs: Vec<f64> = gradient.iter().map(|value| -value).collect();
-            for index in 0..columns {
-                system[index][index] += damping * diagonal[index].max(1e-12);
-            }
-            let step = solve(system, &mut rhs);
+            system.set_diagonal(&(normal.diagonal() + &diagonal * damping));
+            let Some(step) = system.cholesky().map(|system| system.solve(&descent)) else {
+                damping *= 10.0;
+                continue;
+            };
             let mut candidate = parameters.clone();
             for (value, delta) in candidate.iter_mut().zip(step.iter()) {
                 *value += delta;
@@ -211,16 +193,16 @@ fn jacobian(
     samples: &[Samples],
     count: usize,
     base: &[f64],
-) -> Vec<Vec<f64>> {
+) -> DMatrix<f64> {
     let columns = parameters.len();
-    let mut matrix = vec![vec![0.0f64; columns]; base.len()];
+    let mut matrix = DMatrix::zeros(base.len(), columns);
     for column in 0..columns {
         let epsilon = 1e-7 * (1.0 + parameters[column].abs());
         let mut perturbed = parameters.to_vec();
         perturbed[column] += epsilon;
         let shifted = residuals(&perturbed, reference, samples, count);
         for (row, value) in shifted.iter().enumerate() {
-            matrix[row][column] = (value - base[row]) / epsilon;
+            matrix[(row, column)] = (value - base[row]) / epsilon;
         }
     }
     matrix
@@ -261,44 +243,6 @@ fn to_homography(parameters: &[f64]) -> Homography {
         [parameters[3], parameters[4], parameters[5]],
         [parameters[6], parameters[7], 1.0],
     ])
-}
-
-fn solve(mut matrix: Vec<Vec<f64>>, rhs: &mut [f64]) -> Vec<f64> {
-    let size = rhs.len();
-    for column in 0..size {
-        let mut pivot = column;
-        for row in column + 1..size {
-            if matrix[row][column].abs() > matrix[pivot][column].abs() {
-                pivot = row;
-            }
-        }
-        matrix.swap(column, pivot);
-        rhs.swap(column, pivot);
-        let divisor = matrix[column][column];
-        if divisor.abs() < 1e-15 {
-            continue;
-        }
-        for entry in &mut matrix[column][column..] {
-            *entry /= divisor;
-        }
-        rhs[column] /= divisor;
-        let pivot_row = std::mem::take(&mut matrix[column]);
-        for (row, target) in matrix.iter_mut().enumerate() {
-            if row == column {
-                continue;
-            }
-            let factor = target[column];
-            if factor == 0.0 {
-                continue;
-            }
-            for (entry, pivot) in target[column..].iter_mut().zip(&pivot_row[column..]) {
-                *entry -= factor * pivot;
-            }
-            rhs[row] -= factor * rhs[column];
-        }
-        matrix[column] = pivot_row;
-    }
-    rhs.to_vec()
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! Camera scans of one negative can differ in exposure and white balance.
 //! Matching the overlap to the registered target keeps seams invisible.
 
+use nalgebra::{DMatrix, DVector};
 use stitch_domain::{ColorCurve, Homography, Point, RgbaImage};
 
 const TARGET_SAMPLES_PER_SIDE: usize = 192;
@@ -39,8 +40,8 @@ fn solve_gains(images: &[&RgbaImage], overlaps: &[(usize, usize, Homography)]) -
     let unknowns = count - 1;
 
     for channel in 0..3 {
-        let mut normal = vec![vec![0.0f64; unknowns]; unknowns];
-        let mut rhs = vec![0.0f64; unknowns];
+        let mut normal = DMatrix::zeros(unknowns, unknowns);
+        let mut rhs = DVector::zeros(unknowns);
 
         for (query, target, homography) in overlaps {
             let (query, target) = (*query, *target);
@@ -69,20 +70,18 @@ fn solve_gains(images: &[&RgbaImage], overlaps: &[(usize, usize, Homography)]) -
             }
         }
 
-        let scale = (0..unknowns)
-            .map(|index| normal[index][index])
-            .fold(0.0f64, f64::max);
+        let scale = normal.diagonal().max();
         if scale <= f64::EPSILON {
             continue;
         }
         // The prior pulls every log gain toward zero, which is unit gain. An
         // image without overlaps then keeps its exposure instead of drifting.
         let lambda = CALIBRATION_REGULARIZATION * scale;
-        for (index, row) in normal.iter_mut().enumerate() {
-            row[index] += lambda;
-        }
+        normal.set_diagonal(&normal.diagonal().add_scalar(lambda));
 
-        let solution = solve_linear(normal, rhs);
+        let Some(solution) = solve_linear(normal, rhs) else {
+            continue;
+        };
         for (image, gain) in gains.iter_mut().enumerate().skip(1) {
             gain[channel] = solution[image - 1].exp().clamp(MIN_GAIN, MAX_GAIN);
         }
@@ -113,8 +112,8 @@ pub(crate) fn calibrate_color_curves(
 
     let mut solutions: Vec<Option<Vec<f64>>> = Vec::with_capacity(3);
     for channel in 0..3 {
-        let mut normal = vec![vec![0.0f64; unknowns]; unknowns];
-        let mut rhs = vec![0.0f64; unknowns];
+        let mut normal = DMatrix::zeros(unknowns, unknowns);
+        let mut rhs = DVector::zeros(unknowns);
 
         for (query, target, homography) in overlaps {
             let (query, target) = (*query, *target);
@@ -149,9 +148,7 @@ pub(crate) fn calibrate_color_curves(
             }
         }
 
-        let scale = (0..unknowns)
-            .map(|index| normal[index][index])
-            .fold(0.0f64, f64::max);
+        let scale = normal.diagonal().max();
         if scale <= f64::EPSILON {
             solutions.push(None);
             continue;
@@ -171,7 +168,7 @@ pub(crate) fn calibrate_color_curves(
             }
         }
 
-        solutions.push(Some(solve_linear(normal, rhs)));
+        solutions.push(solve_linear(normal, rhs));
     }
 
     for (image, lut) in luts.iter_mut().enumerate().skip(1) {
@@ -296,8 +293,8 @@ fn histogram_median(histogram: &[u32; 256], total: u32) -> Option<u8> {
 }
 
 fn accumulate_equation(
-    normal: &mut [Vec<f64>],
-    rhs: &mut [f64],
+    normal: &mut DMatrix<f64>,
+    rhs: &mut DVector<f64>,
     terms: &[(usize, f64)],
     equation_rhs: f64,
     weight: f64,
@@ -306,48 +303,16 @@ fn accumulate_equation(
     for &(row, row_coefficient) in terms {
         rhs[row] += squared * row_coefficient * equation_rhs;
         for &(column, column_coefficient) in terms {
-            normal[row][column] += squared * row_coefficient * column_coefficient;
+            normal[(row, column)] += squared * row_coefficient * column_coefficient;
         }
     }
 }
 
-/// Solves `matrix * x = rhs` with partial pivoting.
-fn solve_linear(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
-    let size = rhs.len();
-    for column in 0..size {
-        let mut pivot = column;
-        for row in column + 1..size {
-            if matrix[row][column].abs() > matrix[pivot][column].abs() {
-                pivot = row;
-            }
-        }
-        matrix.swap(column, pivot);
-        rhs.swap(column, pivot);
-        let divisor = matrix[column][column];
-        if divisor.abs() < 1e-12 {
-            continue;
-        }
-        for entry in &mut matrix[column][column..] {
-            *entry /= divisor;
-        }
-        rhs[column] /= divisor;
-        let pivot_row = std::mem::take(&mut matrix[column]);
-        for (row, target) in matrix.iter_mut().enumerate() {
-            if row == column {
-                continue;
-            }
-            let factor = target[column];
-            if factor == 0.0 {
-                continue;
-            }
-            for (entry, pivot) in target[column..].iter_mut().zip(&pivot_row[column..]) {
-                *entry -= factor * pivot;
-            }
-            rhs[row] -= factor * rhs[column];
-        }
-        matrix[column] = pivot_row;
-    }
-    rhs
+/// Solves the regularized normal equations, which are symmetric and positive
+/// definite unless the input holds non-finite values.
+fn solve_linear(normal: DMatrix<f64>, rhs: DVector<f64>) -> Option<Vec<f64>> {
+    let solution = normal.cholesky()?.solve(&rhs);
+    Some(solution.data.into())
 }
 
 #[cfg(test)]
