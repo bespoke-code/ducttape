@@ -210,8 +210,9 @@ mod tests {
         let dir = CacheDir::create_in(base.path()).unwrap();
         let path = dir.path().to_path_buf();
         std::fs::write(path.join("preview.bin"), b"cached").unwrap();
+        // Forgetting the directory leaves the cleanup to the panic hook.
         let result = std::panic::catch_unwind(move || {
-            let _dir = dir;
+            std::mem::forget(dir);
             panic!("simulated unhandled error");
         });
         assert!(result.is_err());
@@ -237,6 +238,11 @@ mod tests {
         let unrelated = base.join("scan-to-img-not-a-cache");
         std::fs::create_dir_all(&unrelated).unwrap();
 
+        // A lock that cannot be opened may belong to a running process.
+        let unreadable = base.join(format!("{PREFIX}4294967293-0"));
+        std::fs::create_dir_all(&unreadable).unwrap();
+        std::fs::create_dir_all(lock_path_for(&unreadable)).unwrap();
+
         let live = CacheDir::create_in(base).unwrap();
         let fresh = CacheDir::create_in(base).unwrap();
 
@@ -244,7 +250,39 @@ mod tests {
         assert!(!lock_path_for(&stale).exists());
         assert!(!older.exists());
         assert!(unrelated.exists());
+        assert!(unreadable.exists());
         assert!(live.path().exists());
         assert!(fresh.path().exists());
+        assert_eq!(cache_slot().as_deref(), Some(fresh.path()));
+        drop(live);
+        assert_eq!(cache_slot().as_deref(), Some(fresh.path()));
+    }
+
+    #[test]
+    fn a_taken_name_moves_on_to_the_next_attempt() {
+        let _guard = serialized();
+        let base = TempDir::new().unwrap();
+        let taken = base
+            .path()
+            .join(format!("{PREFIX}{}-0", std::process::id()));
+        std::fs::write(&taken, b"not a directory").unwrap();
+        let dir = CacheDir::create_in(base.path()).unwrap();
+        assert_eq!(
+            dir.path(),
+            taken.with_file_name(format!("{PREFIX}{}-1", std::process::id()))
+        );
+        assert!(!lock_path_for(&taken).exists());
+    }
+
+    #[test]
+    fn only_prefix_pid_and_attempt_digits_name_a_cache() {
+        let names = [
+            "scan-to-img-12-3",
+            "scan-to-img--3",
+            "scan-to-img-12-",
+            "scan-to-img-x-3",
+            "scan-to-img-12-y",
+        ];
+        assert_eq!(names.map(is_cache_name), [true, false, false, false, false]);
     }
 }
