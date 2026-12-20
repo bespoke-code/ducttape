@@ -508,6 +508,8 @@ pub struct ScanToImgApp {
     show_stitching_details: bool,
     #[cfg(target_os = "macos")]
     menu: Option<menu::MenuBar>,
+    /// The window fills the screen; it has no window controls then.
+    full_screen: bool,
 }
 
 impl ScanToImgApp {
@@ -564,6 +566,7 @@ impl ScanToImgApp {
             show_stitching_details: std::env::var_os("SCAN_TO_IMG_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
+            full_screen: false,
         }
     }
 
@@ -1197,6 +1200,19 @@ impl ScanToImgApp {
         })
     }
 
+    /// In full screen macOS shows the title bar toolbar as an opaque bar over
+    /// the window content, so the toolbar is hidden while the window fills
+    /// the screen.
+    fn follow_full_screen(&mut self, ctx: &egui::Context) {
+        let full_screen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        if full_screen == self.full_screen {
+            return;
+        }
+        self.full_screen = full_screen;
+        #[cfg(target_os = "macos")]
+        native::show_title_bar_toolbar(!full_screen);
+    }
+
     /// A unified toolbar: on macOS it shares the title bar with the window
     /// controls and drags the window like a title bar does. Leading: sidebar
     /// and the roll. Center: adding, stitching and the photo tools. Trailing:
@@ -1220,7 +1236,7 @@ impl ScanToImgApp {
         let mut chosen = None;
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
-            if cfg!(target_os = "macos") {
+            if cfg!(target_os = "macos") && !self.full_screen {
                 ui.add_space(MACOS_WINDOW_CONTROLS_WIDTH);
             }
             if icons::toolbar_button(
@@ -2651,6 +2667,7 @@ impl ScanToImgApp {
 impl eframe::App for ScanToImgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.follow_full_screen(&ctx);
         self.poll_worker(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
