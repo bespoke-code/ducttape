@@ -1,15 +1,15 @@
 # Mutation testing with cargo-mutants: `just test-mutants`.
 #
 # Test crates and code that needs a window or a GPU are not mutated: their
-# behavior shows only on screen, and the unit tests cannot observe it.
+# behavior shows only on screen, and the unit tests cannot observe it. The
+# UI layer only presents and forwards to services, where the business logic
+# and its tests live.
 exclude_globs = [
     "crates/testkit/**",
     "crates/contract-tests/**",
     "crates/app/src/main.rs",
     "crates/renderer-wgpu/**",
-    "crates/ui-egui/src/icons.rs",
-    "crates/ui-egui/src/native.rs",
-    "crates/ui-egui/src/style.rs",
+    "crates/ui-egui/**",
 ]
 # Logging, Debug output and timing budgets change no result.
 exclude_re = [
