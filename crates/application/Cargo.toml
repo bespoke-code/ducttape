@@ -14,3 +14,6 @@ rayon.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+tempfile.workspace = true

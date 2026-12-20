@@ -2958,6 +2958,7 @@ dependencies = [
  "stitch-imaging",
  "stitch-ui-egui",
  "stitch-vision",
+ "tempfile",
 ]
 
 [[package]]
@@ -3176,6 +3177,7 @@ dependencies = [
  "nalgebra",
  "rayon",
  "stitch-domain",
+ "tempfile",
 ]
 
 [[package]]

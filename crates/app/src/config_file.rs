@@ -87,14 +87,12 @@ mod tests {
 
     #[test]
     fn saved_settings_load_again() {
-        let folder =
-            std::env::temp_dir().join(format!("scan-to-img-config-{}", std::process::id()));
-        let file = ConfigFile::at(folder.join("nested/config"));
+        let folder = tempfile::tempdir().unwrap();
+        let file = ConfigFile::at(folder.path().join("nested/config"));
         let mut config = AppConfig::default();
         config.memory.limit = MemoryLimit::Fixed(1024);
 
         file.save(&config).unwrap();
         assert_eq!(file.load().memory.limit, MemoryLimit::Fixed(1024));
-        fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -6,6 +6,8 @@
 - Performance first: fast, low memory, responsive UI; use threads and parallelism.
 - Avoid comment bloat.
 - Tests check structure and behavior: state, types, API boundaries and lint configuration. Never test by matching strings in source or UI text; such tests go stale and add no value.
+- Tests never write or delete files outside their own temporary folder. Code that deletes the files it finds takes its folder as a parameter; its tests give it a temporary folder, never a shared one such as the system temp folder or `$HOME`.
+- Run mutation tests only with `just mutants`. It runs them in a sandbox that refuses writes outside the run's own folders, because a mutant can turn any line into a delete.
 - Naming: model code uses film digitization and panorama stitching terms (roll, frame, scan, preview, panorama, canvas, corners, crop, film base), never generic jargon such as `quad`. UI code uses Apple HIG component terms (toolbar, sidebar, inspector, segmented control, disclosure group, popover, HUD panel, sheet, pull-down button).
 
 ## UI

@@ -26,9 +26,23 @@ perf:
     cargo test --release -p stitch-domain -p stitch-ui-core --lib -- --ignored --test-threads=1 --nocapture
 
 # Find code changes that no test notices; `-f <file>` checks one file.
-# A private temp folder keeps mutated cleanup code away from other files.
+# Runs only in a sandbox that refuses writes outside its own temp folder,
+# cargo's home and `mutants.out`.
 mutants *args:
-    TMPDIR="$(mktemp -d)" cargo mutants --jobs 4 "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v sandbox-exec >/dev/null; then
+        echo "mutants: no sandbox-exec; mutation tests run only inside a sandbox" >&2
+        exit 1
+    fi
+    run_dir="$(realpath "$(mktemp -d)")"
+    trap 'rm -rf "$run_dir"' EXIT
+    cargo_home="$(realpath "${CARGO_HOME:-$HOME/.cargo}")"
+    output="^$(realpath .)/mutants\.out"
+    export CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS:-4}"
+    TMPDIR="$run_dir" sandbox-exec -f .cargo/mutants.sb \
+        -D RUN_DIR="$run_dir" -D CARGO_HOME="$cargo_home" -D OUTPUT="$output" \
+        cargo mutants "$@"
 
 # Build the release binary for the host.
 build:

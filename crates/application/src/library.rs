@@ -23,7 +23,7 @@ pub struct RollService {
     repository: Arc<dyn ImageRepository>,
     limits: MemoryLimits,
     previews: Arc<PreviewCache>,
-    panorama_dir: PathBuf,
+    panorama_dir: Option<PathBuf>,
 }
 
 /// Memory limit used when nothing else is configured.
@@ -36,7 +36,7 @@ impl RollService {
             repository,
             limits,
             previews: Arc::new(PreviewCache::new(limits.previews)),
-            panorama_dir: std::env::temp_dir(),
+            panorama_dir: None,
         }
     }
 
@@ -204,9 +204,9 @@ impl RollService {
     }
 
     /// Writes stitched panoramas into `directory`, the cache directory of
-    /// the app, in place of the system temporary directory.
+    /// the app. Without one, panoramas stay in memory.
     pub fn with_cache_dir(mut self, directory: impl Into<PathBuf>) -> Self {
-        self.panorama_dir = directory.into();
+        self.panorama_dir = Some(directory.into());
         self
     }
 
@@ -214,7 +214,10 @@ impl RollService {
     /// preview in memory, as for frames. The file is deleted when the last
     /// copy of the returned scan is dropped.
     pub fn store_panorama(&self, panorama: &RgbaImage) -> CoreResult<Scan> {
-        let file = PanoramaFile::write(&self.panorama_dir, panorama)?;
+        let Some(directory) = &self.panorama_dir else {
+            return Ok(Scan::decoded(panorama.clone()));
+        };
+        let file = PanoramaFile::write(directory, panorama)?;
         let locator = ImageLocator::from(file.path.as_path());
         Ok(Scan::on_disk(
             panorama,
@@ -454,8 +457,8 @@ mod tests {
 
     #[test]
     fn a_stored_panorama_keeps_only_its_preview_until_the_last_copy_drops() {
-        let directory =
-            std::env::temp_dir().join(format!("scan-to-img-test-panoramas-{}", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let directory = folder.path().join("panoramas");
         let service =
             RollService::new(Arc::new(SlowRepository::default())).with_cache_dir(&directory);
         let panorama = Arc::new(RgbaImage::from_fn(5000, 40, |x, y| {
@@ -473,6 +476,5 @@ mod tests {
         assert_eq!(files_in(&directory), 1);
         drop(copy);
         assert_eq!(files_in(&directory), 0);
-        fs::remove_dir(&directory).unwrap();
     }
 }
