@@ -116,7 +116,8 @@ pub struct PreviewInfo {
     pub size: (u32, u32),
 }
 
-/// Preview of the rotated source before cropping, for the crop viewport.
+/// The photo as the viewer shows it, only without the crop, for the crop
+/// viewport.
 #[derive(Clone, Debug)]
 pub struct CropPreview {
     pub image: Arc<RgbaImage>,
@@ -125,6 +126,8 @@ pub struct CropPreview {
     /// Full pixel size of the rotated source.
     pub source_width: u32,
     pub source_height: u32,
+    /// Full pixel size of the source before the rotation.
+    pub photo_size: (u32, u32),
 }
 
 impl CropPreview {
@@ -212,24 +215,29 @@ struct PreviewCache {
     image: Arc<RgbaImage>,
 }
 
-/// The rotated, cropped and fitted preview, reused while only tone controls change.
+/// The rotated, flipped, cropped and fitted preview, reused while only tone
+/// controls change.
 #[derive(Clone, Debug)]
 struct PreparedPreviewCache {
     source: Arc<RgbaImage>,
-    rotation: f32,
+    /// The edits that made `image`. Only rotation and flips count.
+    orientation: EditSettings,
     crop: Option<CropRect>,
     image: Arc<RgbaImage>,
 }
 
-/// Downscaled, rotated source for the interactive crop viewport.
+/// The crop viewport image in its three steps, so a crop drag reuses all of
+/// them and a tone change develops only the last one.
 #[derive(Clone, Debug)]
 struct CropPreviewCache {
     source: Arc<RgbaImage>,
     fitted: Arc<RgbaImage>,
-    rotation: f32,
+    /// The edits that made `oriented`. Only rotation and flips count.
+    orientation: EditSettings,
+    oriented: Arc<RgbaImage>,
+    /// The tone edits that made `image`, or `None` when it shows no tones.
+    tones: Option<EditSettings>,
     image: Arc<RgbaImage>,
-    source_width: u32,
-    source_height: u32,
 }
 
 /// Frames that load in the background and join the roll one by one.
@@ -651,28 +659,36 @@ impl Workbench {
 
     // ----- preview -----
 
-    /// The unedited image currently selected for preview, with rotation applied.
+    /// The image currently selected for preview, with rotation and flips
+    /// but without the crop and tone adjustments.
     pub fn unedited_preview(&self) -> Option<PreviewInfo> {
         let UneditedImage {
             image,
             label,
             photo_size,
         } = self.unedited_image()?;
-        let rotation = self.current_edits().rotation;
-        let image = if stitch_domain::rotation_is_identity(rotation) {
-            image
-        } else {
-            Arc::new(image.rotated(rotation))
-        };
+        let edits = self.current_edits();
         Some(PreviewInfo {
-            image,
+            image: shared_oriented(&edits, &image),
             label,
             revision: self.revision,
-            size: RgbaImage::rotated_dimensions(photo_size.0, photo_size.1, rotation),
+            size: RgbaImage::rotated_dimensions(photo_size.0, photo_size.1, edits.rotation),
         })
     }
 
-    /// The rotated source without cropping, downscaled for the crop viewport.
+    /// Full pixel size of the current photo after the rotation, the space
+    /// its crop is in.
+    pub fn oriented_size(&self) -> Option<(u32, u32)> {
+        let (width, height) = self.unedited_image()?.photo_size;
+        Some(RgbaImage::rotated_dimensions(
+            width,
+            height,
+            self.current_edits().rotation,
+        ))
+    }
+
+    /// The photo as the preview shows it, only without the crop, downscaled
+    /// for the crop viewport. Tone adjustments show while edits are shown.
     ///
     /// The full rotated dimensions are returned so the UI can turn a
     /// normalized selection into source-pixel crop coordinates.
@@ -681,63 +697,54 @@ impl Workbench {
             image: unedited,
             label,
             photo_size,
-            ..
         } = self.unedited_image()?;
-        let rotation = self.current_edits().rotation;
-        let cached = {
-            let cache = self.crop_preview_cache.borrow();
-            cache
-                .as_ref()
-                .filter(|cache| Arc::ptr_eq(&cache.source, &unedited))
-                .map(|cache| {
-                    (
-                        cache.fitted.clone(),
-                        cache.rotation,
-                        cache.image.clone(),
-                        cache.source_width,
-                        cache.source_height,
-                    )
-                })
+        let edits = self.current_edits();
+        let tones =
+            (self.show_edits && !edits.same_tones(&EditSettings::default())).then(|| edits.clone());
+        let mut cache = self.crop_preview_cache.borrow_mut();
+        let reusable = cache
+            .take()
+            .filter(|cache| Arc::ptr_eq(&cache.source, &unedited));
+        let fitted = reusable.as_ref().map_or_else(
+            || fit_preview(&unedited, self.preview_size),
+            |cache| cache.fitted.clone(),
+        );
+        let oriented = match &reusable {
+            Some(cache) if cache.orientation.same_orientation(&edits) => cache.oriented.clone(),
+            _ => shared_oriented(&edits, &fitted),
         };
-        let (image, source_width, source_height) = match cached {
-            Some((_, cached_rotation, cached_image, width, height))
-                if cached_rotation.to_bits() == rotation.to_bits() =>
-            {
-                (cached_image, width, height)
-            }
-            Some((cached_fitted, _, _, _, _)) => {
-                let (image, width, height) =
-                    rotated_crop_image(&cached_fitted, photo_size, rotation);
-                *self.crop_preview_cache.borrow_mut() = Some(CropPreviewCache {
-                    source: unedited.clone(),
-                    fitted: cached_fitted,
-                    rotation,
-                    image: image.clone(),
-                    source_width: width,
-                    source_height: height,
-                });
-                (image, width, height)
-            }
-            None => {
-                let fitted = fit_preview(&unedited, self.preview_size);
-                let (image, width, height) = rotated_crop_image(&fitted, photo_size, rotation);
-                *self.crop_preview_cache.borrow_mut() = Some(CropPreviewCache {
-                    source: unedited.clone(),
-                    fitted,
-                    rotation,
-                    image: image.clone(),
-                    source_width: width,
-                    source_height: height,
-                });
-                (image, width, height)
-            }
-        };
+        let developed = reusable
+            .as_ref()
+            .filter(|cache| {
+                Arc::ptr_eq(&cache.oriented, &oriented)
+                    && match (&cache.tones, &tones) {
+                        (Some(cached), Some(tones)) => cached.same_tones(tones),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+            .map(|cache| cache.image.clone());
+        let image = developed.unwrap_or_else(|| match &tones {
+            Some(tones) => Arc::new(tones.develop_tone(&oriented)),
+            None => oriented.clone(),
+        });
+        *cache = Some(CropPreviewCache {
+            source: unedited,
+            fitted,
+            orientation: edits.clone(),
+            oriented,
+            tones,
+            image: image.clone(),
+        });
+        let (source_width, source_height) =
+            RgbaImage::rotated_dimensions(photo_size.0, photo_size.1, edits.rotation);
         Some(CropPreview {
             image,
             label,
             revision: self.revision,
             source_width,
             source_height,
+            photo_size,
         })
     }
 
@@ -1054,6 +1061,8 @@ impl Workbench {
             let current = self.edits.get(&image.id);
             target.rotation = current.map(|current| current.rotation).unwrap_or(0.0);
             target.crop = current.and_then(|current| current.crop);
+            target.flip_horizontal = current.is_some_and(|current| current.flip_horizontal);
+            target.flip_vertical = current.is_some_and(|current| current.flip_vertical);
             if current != Some(&target) {
                 self.edits.insert(image.id, target);
                 changed = true;
@@ -1068,6 +1077,8 @@ impl Workbench {
             let mut target = settings.clone();
             target.rotation = work.edits.rotation;
             target.crop = work.edits.crop;
+            target.flip_horizontal = work.edits.flip_horizontal;
+            target.flip_vertical = work.edits.flip_vertical;
             if work.edits != target {
                 work.edits = target;
                 changed = true;
@@ -1147,8 +1158,8 @@ impl Workbench {
             return None;
         }
         let (unedited, edits) = self.unedited_with_edits()?;
-        let image = if self.show_edits && !stitch_domain::rotation_is_identity(edits.rotation) {
-            Arc::new(unedited.image.rotated(edits.rotation))
+        let image = if self.show_edits {
+            shared_oriented(&edits, &unedited.image)
         } else {
             unedited.image
         };
@@ -1405,7 +1416,7 @@ impl Workbench {
             .map_or((width, height), |crop| (crop.width, crop.height))
     }
 
-    /// Rotation, crop and fitting are expensive but do not change while a tone
+    /// Rotation, flips, crop and fitting are expensive but do not change while a tone
     /// slider moves, so the result is cached per source image and geometry.
     fn prepared_preview(
         &self,
@@ -1414,7 +1425,7 @@ impl Workbench {
     ) -> Arc<RgbaImage> {
         if let Some(cache) = self.prepared_preview_cache.borrow().as_ref() {
             if Arc::ptr_eq(&cache.source, unedited)
-                && cache.rotation.to_bits() == settings.rotation.to_bits()
+                && cache.orientation.same_orientation(settings)
                 && cache.crop == settings.crop
             {
                 return cache.image.clone();
@@ -1427,7 +1438,7 @@ impl Workbench {
         };
         *self.prepared_preview_cache.borrow_mut() = Some(PreparedPreviewCache {
             source: unedited.clone(),
-            rotation: settings.rotation,
+            orientation: settings.clone(),
             crop: settings.crop,
             image: fitted.clone(),
         });
@@ -1795,19 +1806,13 @@ fn plural(count: usize) -> &'static str {
     }
 }
 
-fn rotated_crop_image(
-    fitted: &Arc<RgbaImage>,
-    (full_width, full_height): (u32, u32),
-    rotation: f32,
-) -> (Arc<RgbaImage>, u32, u32) {
-    let (source_width, source_height) =
-        RgbaImage::rotated_dimensions(full_width, full_height, rotation);
-    let image = if stitch_domain::rotation_is_identity(rotation) {
-        fitted.clone()
-    } else {
-        Arc::new(fitted.rotated(rotation))
-    };
-    (image, source_width, source_height)
+/// The image after the rotation and flips of `edits`, shared when they
+/// leave it as it is.
+fn shared_oriented(edits: &EditSettings, image: &Arc<RgbaImage>) -> Arc<RgbaImage> {
+    match edits.oriented(image) {
+        Cow::Borrowed(_) => image.clone(),
+        Cow::Owned(oriented) => Arc::new(oriented),
+    }
 }
 
 /// Lexically normalized, case-folded path used to detect that two locators
@@ -1837,6 +1842,130 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use stitch_domain::{ImageRepository, LoadedImage, MAX_PANORAMA_FRAMES};
+
+    fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, ImageId) {
+        let repo = Arc::new(MemoryRepo::default());
+        repo.images.lock().unwrap().insert(
+            name.to_owned(),
+            LoadedImage {
+                locator: ImageLocator::new(name),
+                name: name.to_owned(),
+                image: frame,
+                thumbnail: RgbaImage::filled(8, 6, [0, 0, 0, 255]),
+                metadata: PhotoMetadata::default(),
+                jpeg_quality: None,
+            },
+        );
+        let mut workbench = Workbench::new();
+        workbench
+            .add_images(&RollService::new(repo), &[ImageLocator::new(name)])
+            .unwrap();
+        let id = workbench.selected().unwrap();
+        (workbench, id)
+    }
+
+    #[test]
+    fn crop_preview_shows_the_edited_photo_without_the_crop() {
+        let frame = patterned_image(120, 80);
+        let (mut workbench, id) = workbench_with_frame("negative.png", frame.clone());
+        let edits = EditSettings {
+            invert: true,
+            exposure: 0.5,
+            rotation: 90.0,
+            flip_horizontal: true,
+            crop: Some(CropRect {
+                x: 4,
+                y: 6,
+                width: 30,
+                height: 40,
+            }),
+            ..EditSettings::default()
+        };
+        // A new rotation drops the crop, so the rotation goes first.
+        workbench.update_edits(
+            id,
+            EditSettings {
+                rotation: 90.0,
+                ..EditSettings::default()
+            },
+        );
+        workbench.update_edits(id, edits.clone());
+        assert_eq!(workbench.edits(id), edits);
+
+        let preview = workbench.crop_preview().unwrap();
+        let uncropped = EditSettings {
+            crop: None,
+            ..edits.clone()
+        };
+        assert_eq!(preview.image.as_ref(), &uncropped.develop(&frame));
+        assert_eq!((preview.source_width, preview.source_height), (80, 120));
+        assert_eq!(preview.photo_size, (120, 80));
+        assert_eq!(
+            workbench.preview().unwrap().image.as_ref(),
+            &edits.develop(&frame)
+        );
+
+        workbench.set_show_edits(false);
+        let unedited = workbench.crop_preview().unwrap();
+        assert_eq!(unedited.image.as_ref(), uncropped.oriented(&frame).as_ref());
+    }
+
+    #[test]
+    fn crop_preview_develops_tones_again_only_when_they_change() {
+        let (mut workbench, id) = workbench_with_frame("frame.png", patterned_image(90, 60));
+        let mut edits = EditSettings {
+            invert: true,
+            rotation: 3.0,
+            ..EditSettings::default()
+        };
+        workbench.update_edits(id, edits.clone());
+        let first = workbench.crop_preview().unwrap().image;
+
+        edits.crop = Some(CropRect {
+            x: 10,
+            y: 10,
+            width: 40,
+            height: 30,
+        });
+        workbench.update_edits(id, edits.clone());
+        assert!(Arc::ptr_eq(
+            &first,
+            &workbench.crop_preview().unwrap().image
+        ));
+
+        edits.exposure = 1.0;
+        workbench.update_edits(id, edits.clone());
+        let brighter = workbench.crop_preview().unwrap().image;
+        assert!(!Arc::ptr_eq(&first, &brighter));
+        assert_ne!(first.as_ref(), brighter.as_ref());
+
+        edits.flip_vertical = true;
+        workbench.update_edits(id, edits);
+        let flipped = workbench.crop_preview().unwrap().image;
+        let mut expected = brighter.as_ref().clone();
+        expected.flip_vertical();
+        assert_eq!(flipped.as_ref(), &expected);
+    }
+
+    #[test]
+    fn copy_to_all_keeps_the_flips_of_each_photo() {
+        let (mut workbench, id) = workbench_with_frame("flipped.png", patterned_image(30, 20));
+        workbench.update_edits(
+            id,
+            EditSettings {
+                flip_horizontal: true,
+                ..EditSettings::default()
+            },
+        );
+        workbench.apply_edits_to_all(EditSettings {
+            invert: true,
+            flip_vertical: true,
+            ..EditSettings::default()
+        });
+        let edits = workbench.edits(id);
+        assert!(edits.invert && edits.flip_horizontal && !edits.flip_vertical);
+        assert_eq!(workbench.oriented_size(), Some((30, 20)));
+    }
 
     /// One display frame at 60 Hz.
     const FRAME_BUDGET: Duration = Duration::from_micros(16_667);

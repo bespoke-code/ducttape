@@ -8,6 +8,9 @@ use rayon::prelude::*;
 
 use crate::error::{CoreError, CoreResult};
 
+/// Below this many pixels a flip runs on one thread.
+const PARALLEL_FLIP_PIXELS: usize = 1 << 16;
+
 /// 8-bit RGBA image with straight (non-premultiplied) alpha.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
@@ -251,6 +254,39 @@ impl RgbaImage {
         })
     }
 
+    /// Mirrors the image left to right in place.
+    pub fn flip_horizontal(&mut self) {
+        let row_bytes = self.width as usize * 4;
+        let mirror_row = |row: &mut [u8]| row.as_chunks_mut::<4>().0.reverse();
+        if self.total_pixels() >= PARALLEL_FLIP_PIXELS {
+            self.pixels.par_chunks_mut(row_bytes).for_each(mirror_row);
+        } else {
+            self.pixels.chunks_mut(row_bytes).for_each(mirror_row);
+        }
+    }
+
+    /// Mirrors the image top to bottom in place.
+    pub fn flip_vertical(&mut self) {
+        let row_bytes = self.width as usize * 4;
+        let half = self.height as usize / 2 * row_bytes;
+        let parallel = self.total_pixels() >= PARALLEL_FLIP_PIXELS;
+        let (top, rest) = self.pixels.split_at_mut(half);
+        let middle = rest.len() - half;
+        let bottom = &mut rest[middle..];
+        let swap_rows = |(top_row, bottom_row): (&mut [u8], &mut [u8])| {
+            top_row.swap_with_slice(bottom_row);
+        };
+        if parallel {
+            top.par_chunks_mut(row_bytes)
+                .zip(bottom.par_rchunks_mut(row_bytes))
+                .for_each(swap_rows);
+        } else {
+            top.chunks_mut(row_bytes)
+                .zip(bottom.rchunks_mut(row_bytes))
+                .for_each(swap_rows);
+        }
+    }
+
     /// Copies an axis-aligned rectangle, clamped to the image bounds.
     pub fn cropped(&self, x: u32, y: u32, width: u32, height: u32) -> Self {
         let x = x.min(self.width - 1);
@@ -433,6 +469,38 @@ impl GrayImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn numbered_image(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| [x as u8, y as u8, (x ^ y) as u8, 255])
+    }
+
+    #[test]
+    fn horizontal_flip_mirrors_each_row() {
+        for (width, height) in [(3, 2), (300, 260)] {
+            let source = numbered_image(width, height);
+            let mut flipped = source.clone();
+            flipped.flip_horizontal();
+            for (x, y) in [(0, 0), (1, 1), (width - 1, height - 1)] {
+                assert_eq!(flipped.pixel(x, y), source.pixel(width - 1 - x, y));
+            }
+            flipped.flip_horizontal();
+            assert_eq!(flipped, source);
+        }
+    }
+
+    #[test]
+    fn vertical_flip_mirrors_each_column() {
+        for (width, height) in [(2, 3), (2, 4), (260, 301)] {
+            let source = numbered_image(width, height);
+            let mut flipped = source.clone();
+            flipped.flip_vertical();
+            for (x, y) in [(0, 0), (1, 1), (width - 1, height - 1), (0, height / 2)] {
+                assert_eq!(flipped.pixel(x, y), source.pixel(x, height - 1 - y));
+            }
+            flipped.flip_vertical();
+            assert_eq!(flipped, source);
+        }
+    }
 
     #[test]
     fn rgba_round_trip_pixels() {

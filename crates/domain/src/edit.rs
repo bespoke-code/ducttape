@@ -451,7 +451,21 @@ pub fn rotation_is_identity(degrees: f32) -> bool {
     normalized <= 1e-4
 }
 
+/// A mirror axis of the photo as the viewer shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flip {
+    /// Mirrors left to right.
+    Horizontal,
+    /// Mirrors top to bottom.
+    Vertical,
+}
+
 /// All adjustments for one photo.
+///
+/// Geometry applies in this order: rotation, flip, crop. Tone and color
+/// adjustments apply last. A flip mirrors the rotated photo, so a stitched
+/// panorama, which gets its frames already rotated, keeps the flip of its
+/// first frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditSettings {
     pub invert: bool,
@@ -462,8 +476,12 @@ pub struct EditSettings {
     pub levels: Levels,
     pub curves: Curves,
     pub crop: Option<CropRect>,
-    /// Clockwise rotation in degrees, applied before the crop.
+    /// Clockwise rotation in degrees, applied first.
     pub rotation: f32,
+    /// Mirrors the rotated photo left to right.
+    pub flip_horizontal: bool,
+    /// Mirrors the rotated photo top to bottom.
+    pub flip_vertical: bool,
 }
 
 impl Default for EditSettings {
@@ -478,6 +496,8 @@ impl Default for EditSettings {
             curves: Curves::default(),
             crop: None,
             rotation: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
         }
     }
 }
@@ -493,7 +513,79 @@ impl EditSettings {
     }
 
     pub fn is_identity(&self) -> bool {
-        self.tone_is_identity() && self.crop.is_none() && rotation_is_identity(self.rotation)
+        self.tone_is_identity() && self.crop.is_none() && self.orientation_is_identity()
+    }
+
+    /// True when rotation and flips leave the photo as it is.
+    pub fn orientation_is_identity(&self) -> bool {
+        rotation_is_identity(self.rotation) && !self.flip_horizontal && !self.flip_vertical
+    }
+
+    /// True when both settings give the same rotation and flips.
+    pub fn same_orientation(&self, other: &Self) -> bool {
+        self.rotation.to_bits() == other.rotation.to_bits()
+            && self.flip_horizontal == other.flip_horizontal
+            && self.flip_vertical == other.flip_vertical
+    }
+
+    /// True when both settings give the same tone and color adjustments.
+    pub fn same_tones(&self, other: &Self) -> bool {
+        let geometry_free = |settings: &Self| Self {
+            crop: None,
+            rotation: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            ..settings.clone()
+        };
+        geometry_free(self) == geometry_free(other)
+    }
+
+    /// True when exactly one flip is on. Then the viewer sees the rotation
+    /// turn counterclockwise.
+    fn mirrored(&self) -> bool {
+        self.flip_horizontal != self.flip_vertical
+    }
+
+    /// Clockwise rotation in degrees as the viewer sees it, after the flips.
+    pub fn view_rotation(&self) -> f32 {
+        if self.mirrored() {
+            normalized_rotation(-self.rotation)
+        } else {
+            normalized_rotation(self.rotation)
+        }
+    }
+
+    /// Sets the rotation so that the viewer sees the photo turned clockwise
+    /// by `degrees`.
+    pub fn set_view_rotation(&mut self, degrees: f32) {
+        self.rotation = if self.mirrored() {
+            normalized_rotation(-degrees)
+        } else {
+            normalized_rotation(degrees)
+        };
+    }
+
+    /// Mirrors the photo as the viewer sees it. The crop mirrors with it, so
+    /// it keeps the same content. `oriented_size` is the photo size after the
+    /// rotation.
+    pub fn toggle_flip(&mut self, flip: Flip, (width, height): (u32, u32)) {
+        let crop = self.crop.and_then(|crop| crop.clamped(width, height));
+        match flip {
+            Flip::Horizontal => {
+                self.flip_horizontal = !self.flip_horizontal;
+                self.crop = crop.map(|crop| CropRect {
+                    x: width - crop.x - crop.width,
+                    ..crop
+                });
+            }
+            Flip::Vertical => {
+                self.flip_vertical = !self.flip_vertical;
+                self.crop = crop.map(|crop| CropRect {
+                    y: height - crop.y - crop.height,
+                    ..crop
+                });
+            }
+        }
     }
 
     /// The same edits for a copy of the image scaled by `factor`, such as a
@@ -588,24 +680,62 @@ impl EditSettings {
         self.develop_exact(fitted.as_ref())
     }
 
-    /// The source image after rotation and cropping, before tone adjustments.
+    /// The source image after rotation and flips, without the crop.
+    pub fn oriented<'a>(&self, image: &'a RgbaImage) -> Cow<'a, RgbaImage> {
+        let rotated = self.rotated(image);
+        if !self.flip_horizontal && !self.flip_vertical {
+            return rotated;
+        }
+        let mut oriented = rotated.into_owned();
+        self.flip(&mut oriented);
+        Cow::Owned(oriented)
+    }
+
+    /// The source image after rotation, flips and cropping, before tone
+    /// adjustments.
     pub fn prepared<'a>(&self, image: &'a RgbaImage) -> Cow<'a, RgbaImage> {
-        let rotated = if rotation_is_identity(self.rotation) {
+        let rotated = self.rotated(image);
+        let (width, height) = (rotated.width(), rotated.height());
+        let Some(crop) = self.crop.and_then(|crop| crop.clamped(width, height)) else {
+            return match rotated {
+                Cow::Borrowed(image) => self.oriented(image),
+                Cow::Owned(mut image) => {
+                    self.flip(&mut image);
+                    Cow::Owned(image)
+                }
+            };
+        };
+        // The crop is in flipped coordinates. Cropping the mirrored region
+        // first means only the small result is flipped.
+        let x = if self.flip_horizontal {
+            width - crop.x - crop.width
+        } else {
+            crop.x
+        };
+        let y = if self.flip_vertical {
+            height - crop.y - crop.height
+        } else {
+            crop.y
+        };
+        let mut cropped = rotated.as_ref().cropped(x, y, crop.width, crop.height);
+        self.flip(&mut cropped);
+        Cow::Owned(cropped)
+    }
+
+    fn rotated<'a>(&self, image: &'a RgbaImage) -> Cow<'a, RgbaImage> {
+        if rotation_is_identity(self.rotation) {
             Cow::Borrowed(image)
         } else {
             Cow::Owned(image.rotated(normalized_rotation(self.rotation)))
-        };
-        match self
-            .crop
-            .and_then(|crop| crop.clamped(rotated.width(), rotated.height()))
-        {
-            Some(crop) => Cow::Owned(rotated.as_ref().cropped(
-                crop.x,
-                crop.y,
-                crop.width,
-                crop.height,
-            )),
-            None => rotated,
+        }
+    }
+
+    fn flip(&self, image: &mut RgbaImage) {
+        if self.flip_horizontal {
+            image.flip_horizontal();
+        }
+        if self.flip_vertical {
+            image.flip_vertical();
         }
     }
 
@@ -1284,6 +1414,110 @@ mod tests {
         let developed = settings.develop(&image);
         assert_eq!((developed.width(), developed.height()), (1, 1));
         assert_eq!(developed.pixel(0, 0), [0, 0, 255, 255]);
+    }
+
+    /// 3x2 frame with a distinct red value per pixel: `10 * (y * 3 + x)`.
+    fn numbered_frame() -> RgbaImage {
+        RgbaImage::from_fn(3, 2, |x, y| [(10 * (y * 3 + x)) as u8, 0, 0, 255])
+    }
+
+    fn reds(image: &RgbaImage) -> Vec<u8> {
+        image
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0])
+            .collect()
+    }
+
+    #[test]
+    fn flips_mirror_the_rotated_photo() {
+        let frame = numbered_frame();
+        let horizontal = EditSettings {
+            flip_horizontal: true,
+            ..EditSettings::default()
+        };
+        assert_eq!(reds(&horizontal.develop(&frame)), [20, 10, 0, 50, 40, 30]);
+        let vertical = EditSettings {
+            flip_vertical: true,
+            ..EditSettings::default()
+        };
+        assert_eq!(reds(&vertical.develop(&frame)), [30, 40, 50, 0, 10, 20]);
+        // Rotated clockwise the frame is 2x3: [30, 0, 40, 10, 50, 20].
+        let rotated_then_flipped = EditSettings {
+            rotation: 90.0,
+            flip_horizontal: true,
+            ..EditSettings::default()
+        };
+        let developed = rotated_then_flipped.develop(&frame);
+        assert_eq!((developed.width(), developed.height()), (2, 3));
+        assert_eq!(reds(&developed), [0, 30, 10, 40, 20, 50]);
+        assert_eq!(rotated_then_flipped.oriented(&frame).as_ref(), &developed);
+    }
+
+    #[test]
+    fn the_crop_selects_the_rotated_and_flipped_photo() {
+        let frame = numbered_frame();
+        let settings = EditSettings {
+            rotation: 90.0,
+            flip_horizontal: true,
+            flip_vertical: true,
+            crop: Some(CropRect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+            }),
+            invert: true,
+            ..EditSettings::default()
+        };
+        // Rotated [30, 0 / 40, 10 / 50, 20], both flips [20, 50 / 10, 40 / 0, 30].
+        let developed = settings.develop(&frame);
+        assert_eq!(reds(&developed), [235, 205, 245, 215]);
+    }
+
+    #[test]
+    fn a_flip_mirrors_the_crop_and_keeps_its_content() {
+        let frame = RgbaImage::from_fn(40, 30, |x, y| [x as u8, y as u8, 0, 255]);
+        let mut settings = EditSettings {
+            rotation: 90.0,
+            crop: Some(CropRect {
+                x: 2,
+                y: 5,
+                width: 10,
+                height: 8,
+            }),
+            ..EditSettings::default()
+        };
+        let mut expected = settings.develop(&frame);
+        settings.toggle_flip(Flip::Horizontal, (30, 40));
+        assert_eq!(settings.crop.unwrap().x, 18);
+        expected.flip_horizontal();
+        assert_eq!(settings.develop(&frame), expected);
+        settings.toggle_flip(Flip::Vertical, (30, 40));
+        assert_eq!(settings.crop.unwrap().y, 27);
+        expected.flip_vertical();
+        assert_eq!(settings.develop(&frame), expected);
+        assert!(!EditSettings::default().same_orientation(&settings));
+    }
+
+    #[test]
+    fn the_view_rotation_turns_clockwise_after_one_flip() {
+        let mut settings = EditSettings {
+            rotation: 10.0,
+            ..EditSettings::default()
+        };
+        assert_eq!(settings.view_rotation(), 10.0);
+        settings.toggle_flip(Flip::Horizontal, (10, 10));
+        assert_eq!(settings.view_rotation(), 350.0);
+        settings.set_view_rotation(5.0);
+        assert_eq!(settings.rotation, 355.0);
+        settings.toggle_flip(Flip::Vertical, (10, 10));
+        assert_eq!(settings.view_rotation(), 355.0);
+        assert!(settings.same_tones(&EditSettings::default()));
+        assert!(!settings.orientation_is_identity());
+        assert!(!settings.is_identity());
     }
 
     #[test]
