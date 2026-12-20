@@ -64,3 +64,17 @@ pub(crate) fn unify_title_bar() {
     window.setToolbarStyle(NSWindowToolbarStyle::Unified);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
 }
+
+/// Shows or hides the empty title bar toolbar.
+pub(crate) fn show_title_bar_toolbar(visible: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let windows = NSApplication::sharedApplication(mtm).windows();
+    if let Some(toolbar) = windows.firstObject().and_then(|window| window.toolbar()) {
+        toolbar.setVisible(visible);
+    }
+}
