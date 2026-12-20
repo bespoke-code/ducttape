@@ -52,6 +52,8 @@ impl MenuBar {
                     }),
                 ),
                 &separator(),
+                &item(Command::Settings),
+                &separator(),
                 &PredefinedMenuItem::services(None),
                 &separator(),
                 &PredefinedMenuItem::hide(Some("Hide Scan to Image")),
@@ -66,15 +68,14 @@ impl MenuBar {
             "File",
             true,
             &[
+                &item(Command::NewRoll),
                 &item(Command::AddImages),
                 &item(Command::OpenFolder),
                 &separator(),
                 &PredefinedMenuItem::close_window(None),
                 &separator(),
                 &item(Command::Export),
-                &item(Command::ExportAll),
-                &separator(),
-                &item(Command::ClearProject),
+                &item(Command::ExportPhoto),
             ],
         )
         .ok()?;
@@ -93,11 +94,11 @@ impl MenuBar {
             "Image",
             true,
             &[
+                &item(Command::NewPanorama),
                 &item(Command::Stitch),
+                &item(Command::StitchAll),
                 &item(Command::RoughArrange),
                 &separator(),
-                &item(Command::MoveUp),
-                &item(Command::MoveDown),
                 &item(Command::RemoveImage),
                 &separator(),
                 &item(Command::LevelsAndCurves),
@@ -111,6 +112,9 @@ impl MenuBar {
             &[
                 &item(Command::ShowOriginal),
                 &item(Command::ShowPanorama),
+                &separator(),
+                &item(Command::ToggleSidebar),
+                &item(Command::ToggleInspector),
                 &separator(),
                 &item(Command::ZoomIn),
                 &item(Command::ZoomOut),
@@ -147,13 +151,24 @@ impl MenuBar {
         self.events.try_iter().collect()
     }
 
-    /// Greys out items that cannot run now. Only changed items reach AppKit.
-    pub(crate) fn update(&mut self, enabled: impl Fn(Command) -> bool) {
+    /// Greys out items that cannot run now and renames toggles. Only changed
+    /// items reach AppKit.
+    pub(crate) fn update(
+        &mut self,
+        enabled: impl Fn(Command) -> bool,
+        title: impl Fn(Command) -> &'static str,
+    ) {
         for (command, item, current) in &mut self.items {
             let next = enabled(*command);
             if next != *current {
                 item.set_enabled(next);
                 *current = next;
+            }
+            if matches!(command, Command::ToggleSidebar | Command::ToggleInspector) {
+                let text = title(*command);
+                if item.text() != text {
+                    item.set_text(text);
+                }
             }
         }
     }
@@ -176,9 +191,12 @@ fn shortcut(command: Command) -> Option<Accelerator> {
         egui::Key::L => Code::KeyL,
         egui::Key::K => Code::KeyK,
         egui::Key::P => Code::KeyP,
+        egui::Key::N => Code::KeyN,
+        egui::Key::G => Code::KeyG,
+        egui::Key::S => Code::KeyS,
+        egui::Key::I => Code::KeyI,
+        egui::Key::Comma => Code::Comma,
         egui::Key::Backspace => Code::Backspace,
-        egui::Key::ArrowUp => Code::ArrowUp,
-        egui::Key::ArrowDown => Code::ArrowDown,
         egui::Key::Equals => Code::Equal,
         egui::Key::Minus => Code::Minus,
         egui::Key::Num9 => Code::Digit9,

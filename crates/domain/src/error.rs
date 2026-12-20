@@ -38,17 +38,23 @@ pub enum CoreError {
     #[error("rendering failed: {0}")]
     Rendering(String),
 
-    #[error("the project already contains the maximum of {max} images")]
+    #[error("a panorama holds at most {max} frames")]
     TooManyImages { max: usize },
 
-    #[error("the project contains no images")]
-    EmptyProject,
+    #[error("the roll contains no frames")]
+    EmptyRoll,
 
     #[error("no stitched result is available yet; run the stitch operation first")]
     NoStitchResult,
 
-    #[error("image {0} is not part of the project")]
+    #[error("frame {0} is not part of the roll")]
     UnknownImage(u64),
+
+    #[error("panorama {0} is not part of the roll")]
+    UnknownPanorama(u64),
+
+    #[error("a panorama needs between 2 and {max} frames")]
+    PanoramaSize { max: usize },
 
     #[error("not enough overlap between '{0}' and the already registered images")]
     NotEnoughOverlap(String),

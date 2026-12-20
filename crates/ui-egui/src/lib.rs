@@ -5,13 +5,16 @@
 //! [`stitch_renderer_wgpu::PreviewRenderer`] inside an egui-wgpu paint callback.
 
 mod dialog;
+mod export_sheet;
+mod icons;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
 mod native;
+mod sidebar;
 mod style;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::JoinHandle;
@@ -21,55 +24,65 @@ use dialog::{
     with_format_extension, DialogMode, DialogOutcome, FileDialog, SaveFormat,
 };
 use eframe::egui;
-use stitch_application::{ProjectService, StitchService};
+use export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
+use icons::Icon;
+use sidebar::{Sidebar, SidebarAction};
+use stitch_application::{RollService, StitchService};
 use stitch_domain::{
     normalized_rotation, rotation_is_identity, CoreResult, CurvePoint, EditSettings, Histogram,
-    Homography, ImageId, ImageLocator, RgbaImage, SaveOptions, SourceImage, StitchOptions,
-    StitchProgress, StitchResult, ToneCurve, TonePoint,
+    Homography, ImageId, ImageLocator, PanoramaId, RgbaImage, RollItem, SaveOptions, SourceImage,
+    StitchOptions, StitchProgress, StitchResult, ToneCurve, TonePoint,
 };
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{PreviewTarget, Workbench, WorkbenchStatus};
+use stitch_ui_core::{PreviewTarget, StitchState, Workbench, WorkbenchStatus};
 
-/// A user intent shared by the menu bar, keyboard shortcuts and buttons.
+/// A user intent shared by the menu bar, keyboard shortcuts, the toolbar and
+/// context menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
+    NewRoll,
     AddImages,
     OpenFolder,
     Export,
-    ExportAll,
-    ClearProject,
+    ExportPhoto,
+    Settings,
     Quit,
+    NewPanorama,
     Stitch,
+    StitchAll,
     RoughArrange,
-    MoveUp,
-    MoveDown,
     RemoveImage,
     LevelsAndCurves,
     Crop,
     ShowOriginal,
     ShowPanorama,
+    ToggleSidebar,
+    ToggleInspector,
     ZoomIn,
     ZoomOut,
     ZoomToFit,
 }
 
 impl Command {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 21] = [
+        Self::NewRoll,
         Self::AddImages,
         Self::OpenFolder,
         Self::Export,
-        Self::ExportAll,
-        Self::ClearProject,
+        Self::ExportPhoto,
+        Self::Settings,
         Self::Quit,
+        Self::NewPanorama,
         Self::Stitch,
+        Self::StitchAll,
         Self::RoughArrange,
-        Self::MoveUp,
-        Self::MoveDown,
         Self::RemoveImage,
         Self::LevelsAndCurves,
         Self::Crop,
         Self::ShowOriginal,
         Self::ShowPanorama,
+        Self::ToggleSidebar,
+        Self::ToggleInspector,
         Self::ZoomIn,
         Self::ZoomOut,
         Self::ZoomToFit,
@@ -78,21 +91,24 @@ impl Command {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn id(self) -> &'static str {
         match self {
+            Self::NewRoll => "new-roll",
             Self::AddImages => "add-images",
             Self::OpenFolder => "open-folder",
             Self::Export => "export",
-            Self::ExportAll => "export-all",
-            Self::ClearProject => "clear-project",
+            Self::ExportPhoto => "export-photo",
+            Self::Settings => "settings",
             Self::Quit => "quit",
+            Self::NewPanorama => "new-panorama",
             Self::Stitch => "stitch",
+            Self::StitchAll => "stitch-all",
             Self::RoughArrange => "rough-arrange",
-            Self::MoveUp => "move-up",
-            Self::MoveDown => "move-down",
             Self::RemoveImage => "remove-image",
             Self::LevelsAndCurves => "levels-and-curves",
             Self::Crop => "crop",
             Self::ShowOriginal => "show-original",
             Self::ShowPanorama => "show-panorama",
+            Self::ToggleSidebar => "toggle-sidebar",
+            Self::ToggleInspector => "toggle-inspector",
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
             Self::ZoomToFit => "zoom-to-fit",
@@ -108,21 +124,24 @@ impl Command {
     /// macOS Human Interface Guidelines ask for.
     pub(crate) fn menu_title(self) -> &'static str {
         match self {
+            Self::NewRoll => "New Roll",
             Self::AddImages => "Add Images…",
             Self::OpenFolder => "Open Folder…",
-            Self::Export => "Export…",
-            Self::ExportAll => "Export All…",
-            Self::ClearProject => "Clear Project",
+            Self::Export => "Export Roll…",
+            Self::ExportPhoto => "Export Photo…",
+            Self::Settings => "Settings…",
             Self::Quit => "Quit Scan to Image",
+            Self::NewPanorama => "New Panorama from Selection",
             Self::Stitch => "Stitch Panorama",
+            Self::StitchAll => "Stitch All Panoramas",
             Self::RoughArrange => "Rough Arrange…",
-            Self::MoveUp => "Move Up",
-            Self::MoveDown => "Move Down",
-            Self::RemoveImage => "Remove Image",
-            Self::LevelsAndCurves => "Levels & Curves…",
+            Self::RemoveImage => "Remove from Roll",
+            Self::LevelsAndCurves => "Levels & Curves",
             Self::Crop => "Crop",
             Self::ShowOriginal => "Show Original",
             Self::ShowPanorama => "Show Panorama",
+            Self::ToggleSidebar => "Show or Hide Sidebar",
+            Self::ToggleInspector => "Show or Hide Inspector",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::ZoomToFit => "Zoom to Fit",
@@ -136,29 +155,33 @@ impl Command {
         let shift = Modifiers::SHIFT;
         let alt = Modifiers::ALT;
         Some(match self {
+            Self::NewRoll => (plain, Key::N),
             Self::AddImages => (plain, Key::O),
             Self::OpenFolder => (shift, Key::O),
             Self::Export => (plain, Key::E),
-            Self::ExportAll => (shift, Key::E),
+            Self::ExportPhoto => (shift, Key::E),
+            Self::Settings => (plain, Key::Comma),
             Self::Quit => (plain, Key::Q),
+            Self::NewPanorama => (alt, Key::G),
             Self::Stitch => (plain, Key::R),
+            Self::StitchAll => (alt, Key::R),
             Self::RoughArrange => (shift, Key::R),
-            Self::MoveUp => (alt, Key::ArrowUp),
-            Self::MoveDown => (alt, Key::ArrowDown),
             Self::RemoveImage => (plain, Key::Backspace),
             Self::LevelsAndCurves => (plain, Key::L),
             Self::Crop => (plain, Key::K),
+            Self::ToggleSidebar => (alt, Key::S),
+            Self::ToggleInspector => (alt, Key::I),
             Self::ZoomIn => (plain, Key::Equals),
             Self::ZoomOut => (plain, Key::Minus),
             Self::ZoomToFit => (plain, Key::Num9),
-            Self::ClearProject | Self::ShowOriginal | Self::ShowPanorama => return None,
+            Self::ShowOriginal | Self::ShowPanorama => return None,
         })
     }
 
-    /// Commands that act on the image list must not fire while a text field
+    /// Commands that act on the sidebar must not fire while a text field
     /// is being edited, where the same keys edit text.
     fn conflicts_with_text(self) -> bool {
-        matches!(self, Self::RemoveImage | Self::MoveUp | Self::MoveDown)
+        matches!(self, Self::RemoveImage)
     }
 }
 
@@ -426,13 +449,37 @@ impl ArrangeState {
     }
 }
 
+/// Tabs of the inspector, as a segmented control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectorTab {
+    Adjust,
+    Info,
+    Stitch,
+}
+
+/// Panoramas waiting for a batch stitch, stitched one after the other.
+struct Batch {
+    queue: VecDeque<PanoramaId>,
+    total: usize,
+}
+
+/// A roll export that waits for the user to confirm replacing files.
+struct PendingExport {
+    folder: PathBuf,
+    format: SaveFormat,
+    quality: u8,
+}
+
 /// The egui application shell.
 pub struct ScanToImgApp {
     workbench: Workbench,
-    project_service: ProjectService,
+    roll_service: RollService,
     stitch_service: StitchService,
     worker: Option<StitchWorker>,
+    batch: Option<Batch>,
     dialog: FileDialog,
+    /// What the in-app or system folder panel was opened for.
+    folder_for_export: bool,
     thumbnails: HashMap<ImageId, egui::TextureHandle>,
     options: StitchOptions,
     preview: PreviewState,
@@ -440,15 +487,25 @@ pub struct ScanToImgApp {
     pending_paths: Vec<PathBuf>,
     picker: Option<Picker>,
     level_channel: LevelChannel,
-    tone_open: bool,
+    levels_open: bool,
     curve_drag: Option<usize>,
     crop_mode: bool,
     crop_draft: Option<CropDraft>,
     crop_drag: Option<CropDrag>,
     arrange_open: bool,
     arrange: Option<ArrangeState>,
-    export_format: SaveFormat,
-    export_quality: Option<u8>,
+    sidebar: Sidebar,
+    show_sidebar: bool,
+    show_inspector: bool,
+    inspector_tab: InspectorTab,
+    export_sheet: ExportSheet,
+    replace_alert: Option<(ReplaceAlert, PendingExport)>,
+    photo_format: SaveFormat,
+    roll_title: Option<String>,
+    settings_open: bool,
+    /// Settings ▸ Advanced: show stitch diagnostics and tuning in the
+    /// inspector. Off by default; the details always go to the log.
+    show_stitching_details: bool,
     #[cfg(target_os = "macos")]
     menu: Option<menu::MenuBar>,
 }
@@ -456,7 +513,7 @@ pub struct ScanToImgApp {
 impl ScanToImgApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        project_service: ProjectService,
+        roll_service: RollService,
         stitch_service: StitchService,
         pending_paths: Vec<PathBuf>,
     ) -> Self {
@@ -470,13 +527,17 @@ impl ScanToImgApp {
         };
 
         style::apply(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        native::unify_title_bar();
         let options = StitchOptions::default();
         Self {
             workbench: Workbench::new(),
-            project_service,
+            roll_service,
             stitch_service,
             worker: None,
+            batch: None,
             dialog: FileDialog::default(),
+            folder_for_export: false,
             thumbnails: HashMap::new(),
             options,
             preview: PreviewState::default(),
@@ -484,36 +545,90 @@ impl ScanToImgApp {
             pending_paths,
             picker: None,
             level_channel: LevelChannel::Red,
-            tone_open: false,
+            levels_open: false,
             curve_drag: None,
             crop_mode: false,
             crop_draft: None,
             crop_drag: None,
             arrange_open: false,
             arrange: None,
-            export_format: SaveFormat::Png,
-            export_quality: None,
+            sidebar: Sidebar::new(),
+            show_sidebar: true,
+            show_inspector: true,
+            inspector_tab: InspectorTab::Adjust,
+            export_sheet: ExportSheet::new(),
+            replace_alert: None,
+            photo_format: SaveFormat::Jpeg,
+            roll_title: None,
+            settings_open: false,
+            show_stitching_details: std::env::var_os("SCAN_TO_IMG_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
         }
     }
 
+    /// Frames shown in Rough Arrange: the active panorama, or the whole roll
+    /// while it has no panorama.
+    fn arrange_frames(&self) -> Vec<ImageId> {
+        let roll = self.workbench.roll();
+        match self.workbench.active_panorama() {
+            Some(id) => roll
+                .panorama(id)
+                .map(|panorama| panorama.frames().to_vec())
+                .unwrap_or_default(),
+            None if roll.panoramas().is_empty() => {
+                roll.images().iter().map(|image| image.id).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Frames a Remove command acts on.
+    fn removal_targets(&self) -> Vec<ImageId> {
+        if self.sidebar.selection.is_empty() {
+            match self.workbench.preview_target() {
+                PreviewTarget::Image(id) => vec![id],
+                PreviewTarget::Stitched => Vec::new(),
+            }
+        } else {
+            self.sidebar.selection.clone()
+        }
+    }
+
     fn can_run(&self, command: Command) -> bool {
         let busy = self.workbench.is_busy();
-        let selected = self.workbench.selected().is_some();
+        let empty = self.workbench.roll().is_empty();
         let has_preview = self.workbench.has_preview();
         match command {
-            Command::AddImages => self.workbench.can_add() && !busy,
+            Command::NewRoll => !empty && !busy,
+            Command::AddImages => !busy,
             Command::OpenFolder => !busy,
-            Command::Export => self.workbench.can_export(),
-            Command::ExportAll => !self.workbench.project().is_empty() && !busy,
-            Command::ClearProject => !self.workbench.project().is_empty() && !busy,
-            Command::Quit | Command::ZoomIn | Command::ZoomOut | Command::ZoomToFit => true,
+            Command::Export => !empty && !busy,
+            Command::ExportPhoto => self.workbench.can_export() && has_preview,
+            Command::Settings
+            | Command::Quit
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::ZoomToFit
+            | Command::ToggleSidebar
+            | Command::ToggleInspector => true,
+            Command::NewPanorama => self.sidebar.selection.len() >= 2 && !busy,
             Command::Stitch => self.workbench.can_stitch(),
-            Command::RoughArrange => self.workbench.project().len() > 1 && !busy,
-            Command::MoveUp | Command::MoveDown | Command::RemoveImage => selected && !busy,
+            Command::StitchAll => !busy && !self.workbench.unstitched_panoramas().is_empty(),
+            Command::RoughArrange => self.arrange_frames().len() > 1 && !busy,
+            Command::RemoveImage => !self.removal_targets().is_empty() && !busy,
             Command::LevelsAndCurves | Command::Crop | Command::ShowOriginal => has_preview,
             Command::ShowPanorama => self.workbench.result().is_some(),
+        }
+    }
+
+    fn menu_title(&self, command: Command) -> &'static str {
+        match command {
+            Command::ToggleSidebar if self.show_sidebar => "Hide Sidebar",
+            Command::ToggleSidebar => "Show Sidebar",
+            Command::ToggleInspector if self.show_inspector => "Hide Inspector",
+            Command::ToggleInspector => "Show Inspector",
+            other => other.menu_title(),
         }
     }
 
@@ -524,34 +639,38 @@ impl ScanToImgApp {
             return;
         }
         match command {
-            Command::AddImages => self.request_file(DialogMode::AddImages),
-            Command::OpenFolder => self.request_file(DialogMode::OpenFolder),
-            Command::Export => self.request_file(DialogMode::SaveImage),
-            Command::ExportAll => self.request_file(DialogMode::SaveFolder),
-            Command::ClearProject => {
+            Command::NewRoll => {
                 self.workbench.clear();
                 self.thumbnails.clear();
-                self.arrange = None;
-                self.arrange_open = false;
+                self.sidebar = Sidebar::new();
+                self.close_arrange();
+                self.batch = None;
             }
+            Command::AddImages => self.request_file(DialogMode::AddImages),
+            Command::OpenFolder => self.request_file(DialogMode::OpenFolder),
+            Command::Export => self.export_sheet.open(),
+            Command::ExportPhoto => self.request_file(DialogMode::SaveImage),
+            Command::Settings => self.settings_open = true,
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Command::Stitch => self.start_stitch(ctx),
-            Command::RoughArrange => self.open_arrange(ctx),
-            Command::MoveUp | Command::MoveDown => {
-                if let Some(id) = self.workbench.selected() {
-                    let moved = if command == Command::MoveUp {
-                        self.workbench.move_up(id)
-                    } else {
-                        self.workbench.move_down(id)
-                    };
-                    if moved.is_ok() {
-                        self.arrange = None;
-                        self.arrange_open = false;
-                    }
-                }
+            Command::NewPanorama => {
+                let frames = self.sidebar.selection.clone();
+                self.group(frames);
             }
-            Command::RemoveImage => self.remove_selected(),
-            Command::LevelsAndCurves => self.tone_open = true,
+            Command::Stitch => self.start_stitch(ctx),
+            Command::StitchAll => {
+                let ids = self.workbench.unstitched_panoramas();
+                self.start_batch(ctx, ids);
+            }
+            Command::RoughArrange => self.open_arrange(ctx),
+            Command::RemoveImage => {
+                let frames = self.removal_targets();
+                self.remove(frames);
+            }
+            Command::LevelsAndCurves => {
+                self.show_inspector = true;
+                self.inspector_tab = InspectorTab::Adjust;
+                self.levels_open = true;
+            }
             Command::Crop => self.toggle_crop(),
             Command::ShowOriginal => {
                 let show = self.workbench.show_edits();
@@ -561,6 +680,8 @@ impl ScanToImgApp {
                 let _ = self.workbench.show_stitched();
                 self.picker = None;
             }
+            Command::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
+            Command::ToggleInspector => self.show_inspector = !self.show_inspector,
             Command::ZoomIn => self.preview.zoom = (self.preview.zoom * 1.25).min(20.0),
             Command::ZoomOut => self.preview.zoom = (self.preview.zoom / 1.25).max(0.1),
             Command::ZoomToFit => {
@@ -605,7 +726,7 @@ impl ScanToImgApp {
     }
 
     fn dialog_open(&self) -> bool {
-        self.dialog.is_open()
+        self.dialog.is_open() || self.export_sheet.is_open() || self.replace_alert.is_some()
     }
 
     fn toggle_crop(&mut self) {
@@ -632,6 +753,7 @@ impl ScanToImgApp {
             DialogMode::SaveImage => (self.default_export_dir(), self.default_export_name()),
             DialogMode::SaveFolder => (self.default_export_dir(), String::new()),
         };
+        self.folder_for_export = mode == DialogMode::SaveFolder;
         // SCAN_TO_IMG_BUILTIN_PANELS=1 shows the Linux panels on macOS, so
         // both can be checked on one machine.
         #[cfg(target_os = "macos")]
@@ -644,17 +766,7 @@ impl ScanToImgApp {
         self.dialog.open_in(mode, start, filename);
     }
 
-    fn jpeg_quality(&self, batch: bool) -> u8 {
-        self.export_quality.unwrap_or_else(|| {
-            if batch {
-                self.workbench.default_batch_jpeg_quality()
-            } else {
-                self.workbench.default_export_jpeg_quality()
-            }
-        })
-    }
-
-    fn poll_worker(&mut self) {
+    fn poll_worker(&mut self, ctx: &egui::Context) {
         let mut events = Vec::new();
         let mut disconnected = false;
         if let Some(worker) = &self.worker {
@@ -694,17 +806,73 @@ impl ScanToImgApp {
                     let _ = handle.join();
                 }
             }
+            self.next_in_batch(ctx);
         }
     }
 
     fn start_stitch(&mut self, ctx: &egui::Context) {
-        let job = match self.workbench.begin_stitch() {
-            Ok(job) => job,
-            Err(error) => {
-                self.workbench.fail_stitch(error.to_string());
-                return;
-            }
+        match self.workbench.begin_stitch() {
+            Ok(job) => self.spawn(ctx, job),
+            Err(error) => self.workbench.fail_stitch(error.to_string()),
+        }
+    }
+
+    /// Stitches panoramas one after the other in the background.
+    fn start_batch(&mut self, ctx: &egui::Context, ids: Vec<PanoramaId>) {
+        if ids.is_empty() || self.workbench.is_busy() {
+            return;
+        }
+        self.workbench.queue_panoramas(&ids);
+        self.batch = Some(Batch {
+            total: ids.len(),
+            queue: ids.into(),
+        });
+        self.next_in_batch(ctx);
+    }
+
+    fn next_in_batch(&mut self, ctx: &egui::Context) {
+        let Some(batch) = self.batch.as_mut() else {
+            return;
         };
+        while let Some(id) = batch.queue.pop_front() {
+            match self.workbench.begin_stitch_panorama(id) {
+                Ok(job) => {
+                    self.spawn(ctx, job);
+                    return;
+                }
+                Err(error) => log::warn!("skipped a panorama in the batch: {error}"),
+            }
+        }
+        let total = batch.total;
+        self.batch = None;
+        self.workbench.cancel_queue();
+        let failed = self
+            .workbench
+            .roll_view()
+            .panoramas
+            .iter()
+            .filter(|row| matches!(row.state, StitchState::Failed(_)))
+            .count();
+        let stitched = total.saturating_sub(failed);
+        self.workbench.notify(match failed {
+            0 => format!("Stitched {stitched} panorama{}.", plural(stitched)),
+            _ => format!(
+                "Stitched {stitched} panorama{}. {failed} need{} arranging by hand.",
+                plural(stitched),
+                if failed == 1 { "s" } else { "" }
+            ),
+        });
+    }
+
+    /// Batch progress for the title bar: done and total panoramas.
+    fn batch_progress(&self) -> Option<(usize, usize)> {
+        self.batch.as_ref().map(|batch| {
+            let remaining = batch.queue.len() + usize::from(self.worker.is_some());
+            (batch.total - remaining, batch.total)
+        })
+    }
+
+    fn spawn(&mut self, ctx: &egui::Context, job: stitch_ui_core::StitchJob) {
         let service = self.stitch_service.clone();
         let (sender, receiver) = mpsc::channel();
         let progress_sender = sender.clone();
@@ -758,51 +926,131 @@ impl ScanToImgApp {
             }
             return;
         }
+        let was_empty = self.workbench.roll().is_empty();
         let locators: Vec<ImageLocator> = images
             .iter()
             .map(|path| ImageLocator::from(path.as_path()))
             .collect();
-        if let Err(error) = self.workbench.add_images(&self.project_service, &locators) {
-            self.workbench.fail_stitch(error.to_string());
-        } else {
-            self.arrange = None;
-            self.arrange_open = false;
+        match self.workbench.add_images(&self.roll_service, &locators) {
+            Ok(_) => {
+                // The scans of one roll usually sit in a folder named after it.
+                if was_empty && self.workbench.roll_name() == stitch_domain::UNTITLED_ROLL {
+                    if let Some(folder) = images
+                        .first()
+                        .and_then(|path| path.parent())
+                        .and_then(Path::file_name)
+                    {
+                        self.workbench.rename_roll(&folder.to_string_lossy());
+                    }
+                }
+                self.close_arrange();
+            }
+            Err(error) => self.workbench.fail_stitch(error.to_string()),
         }
     }
 
-    fn remove_selected(&mut self) {
-        if let Some(id) = self.workbench.selected() {
+    fn close_arrange(&mut self) {
+        self.arrange = None;
+        self.arrange_open = false;
+    }
+
+    fn remove(&mut self, frames: Vec<ImageId>) {
+        for id in frames {
             if let Err(error) = self.workbench.remove_image(id) {
                 self.workbench.fail_stitch(error.to_string());
-            } else {
-                self.arrange = None;
-                self.arrange_open = false;
+                break;
+            }
+            self.thumbnails.remove(&id);
+        }
+        self.sidebar.selection.clear();
+        self.close_arrange();
+    }
+
+    fn group(&mut self, frames: Vec<ImageId>) {
+        match self.workbench.group_frames(&frames) {
+            Ok(id) => {
+                self.sidebar.selection.clear();
+                let _ = self.workbench.select_panorama(id);
+                self.close_arrange();
+            }
+            Err(error) => self.workbench.notify(error.to_string()),
+        }
+    }
+
+    fn handle_sidebar(&mut self, ctx: &egui::Context, actions: Vec<SidebarAction>) {
+        for action in actions {
+            let result = match action {
+                SidebarAction::SelectFrame(id) => {
+                    self.picker = None;
+                    self.workbench.select_image(id)
+                }
+                SidebarAction::SelectPanorama(id) => {
+                    self.picker = None;
+                    self.workbench.select_panorama(id)
+                }
+                SidebarAction::Group(frames) => {
+                    self.group(frames);
+                    Ok(())
+                }
+                SidebarAction::AddToPanorama(frames, id) => {
+                    self.workbench.add_to_panorama(&frames, id)
+                }
+                SidebarAction::MakeSingle(frames) => self.workbench.make_single(&frames),
+                SidebarAction::Ungroup(id) => self.workbench.ungroup(id),
+                SidebarAction::Rename(id, name) => {
+                    self.workbench.rename_panorama(id, &name);
+                    Ok(())
+                }
+                SidebarAction::Stitch(id) => {
+                    let _ = self.workbench.select_panorama(id);
+                    self.start_stitch(ctx);
+                    Ok(())
+                }
+                SidebarAction::StitchAll => {
+                    let ids = self.workbench.unstitched_panoramas();
+                    self.start_batch(ctx, ids);
+                    Ok(())
+                }
+                SidebarAction::RoughArrange(id) => {
+                    let _ = self.workbench.select_panorama(id);
+                    self.open_arrange(ctx);
+                    Ok(())
+                }
+                SidebarAction::SetMonochrome(frames, monochrome) => {
+                    self.workbench.set_monochrome(&frames, monochrome);
+                    Ok(())
+                }
+                SidebarAction::Remove(frames) => {
+                    self.remove(frames);
+                    Ok(())
+                }
+            };
+            if let Err(error) = result {
+                self.workbench.notify(error.to_string());
             }
         }
     }
 
+    /// File name offered by Export Photo: the photo's name in the roll export.
     fn default_export_name(&self) -> String {
-        let image = match self.workbench.preview_target() {
-            PreviewTarget::Image(id) => self.workbench.project().get(id),
-            PreviewTarget::Stitched => self.workbench.project().images().first(),
+        let item = match self.workbench.preview_target() {
+            PreviewTarget::Image(id) => RollItem::Single(id),
+            PreviewTarget::Stitched => match self.workbench.active_panorama() {
+                Some(id) => RollItem::Panorama(id),
+                None => return with_format_extension("FSC_001", self.photo_format),
+            },
         };
-        let stem = image
-            .and_then(|image| Path::new(image.locator.as_str()).file_stem())
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "panorama".to_owned());
-        match self.workbench.preview_target() {
-            PreviewTarget::Stitched => {
-                with_format_extension(&format!("{stem}-stitched"), self.export_format)
-            }
-            PreviewTarget::Image(_) => {
-                with_format_extension(&format!("{stem}-edited"), self.export_format)
-            }
-        }
+        self.workbench
+            .export_plan(self.photo_format.extension())
+            .into_iter()
+            .find(|entry| entry.item == item)
+            .map(|entry| entry.file_name)
+            .unwrap_or_else(|| with_format_extension("FSC_001", self.photo_format))
     }
 
     fn default_export_dir(&self) -> Option<PathBuf> {
         self.workbench
-            .project()
+            .roll()
             .images()
             .first()
             .and_then(|image| Path::new(image.locator.as_str()).parent())
@@ -831,66 +1079,128 @@ impl ScanToImgApp {
             }
             DialogOutcome::SaveImage(mut path) => {
                 match SaveFormat::from_path(&path) {
-                    Some(format) => self.export_format = format,
+                    Some(format) => self.photo_format = format,
                     None => {
-                        path.set_extension(self.export_format.extension());
+                        path.set_extension(self.photo_format.extension());
                     }
                 }
                 let locator = ImageLocator::from(path.as_path());
-                let options = SaveOptions {
-                    jpeg_quality: self.jpeg_quality(false),
-                };
-                match self
-                    .workbench
-                    .export_with_options(&self.project_service, &locator, &options)
-                {
+                match self.workbench.export_with_options(
+                    &self.roll_service,
+                    &locator,
+                    &SaveOptions::default(),
+                ) {
                     Ok(()) => self
                         .workbench
-                        .notify(format!("Exported to {}", path.display())),
+                        .notify(format!("Exported {}.", locator.display_name())),
                     Err(error) => self.workbench.fail_stitch(error.to_string()),
                 }
             }
             DialogOutcome::SaveFolder(folder) => {
-                let options = SaveOptions {
-                    jpeg_quality: self.jpeg_quality(true),
-                };
-                match self.workbench.export_all_with_options(
-                    &self.project_service,
-                    &folder,
-                    self.export_format.extension(),
-                    &options,
-                ) {
-                    Ok(count) => self.workbench.notify(format!(
-                        "Exported {count} image{} to {}.",
-                        if count == 1 { "" } else { "s" },
-                        folder.display()
-                    )),
-                    Err(error) => self.workbench.fail_stitch(error.to_string()),
+                if self.folder_for_export {
+                    self.export_sheet.set_folder(folder);
+                    self.export_sheet.open();
                 }
             }
         }
     }
 
-    fn thumbnail(&mut self, ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
-        if let Some(texture) = self.thumbnails.get(&image.id) {
-            return texture.clone();
+    /// Checks for files the export would replace and asks first.
+    fn begin_roll_export(&mut self, export: PendingExport) {
+        let existing: Vec<String> = self
+            .workbench
+            .export_plan(export.format.extension())
+            .into_iter()
+            .filter(|entry| entry.ready && export.folder.join(&entry.file_name).exists())
+            .map(|entry| entry.file_name)
+            .collect();
+        if existing.is_empty() {
+            self.export_roll(export);
+        } else {
+            let alert = ReplaceAlert::new(self.workbench.roll_folder_name(), existing);
+            self.replace_alert = Some((alert, export));
         }
-        let thumbnail = image.thumbnail.as_ref();
-        let color = egui::ColorImage::from_rgba_unmultiplied(
-            [thumbnail.width() as usize, thumbnail.height() as usize],
-            thumbnail.pixels(),
-        );
-        let texture = ctx.load_texture(
-            format!("thumbnail-{}", image.id.0),
-            color,
-            egui::TextureOptions::LINEAR,
-        );
-        self.thumbnails.insert(image.id, texture.clone());
-        texture
+    }
+
+    fn export_roll(&mut self, export: PendingExport) {
+        if let Err(error) = std::fs::create_dir_all(&export.folder) {
+            self.workbench.fail_stitch(format!(
+                "Could not create the folder {}: {error}",
+                export.folder.display()
+            ));
+            return;
+        }
+        let options = SaveOptions {
+            jpeg_quality: export.quality,
+        };
+        match self.workbench.export_roll(
+            &self.roll_service,
+            &export.folder,
+            export.format.extension(),
+            &options,
+        ) {
+            Ok(count) => self.workbench.notify(format!(
+                "Exported {count} photo{} to {}.",
+                plural(count),
+                self.workbench.roll_folder_name()
+            )),
+            Err(error) => self.workbench.fail_stitch(error.to_string()),
+        }
+    }
+
+    fn thumbnail(&mut self, ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
+        self.thumbnails
+            .entry(image.id)
+            .or_insert_with(|| load_thumbnail(ctx, image))
+            .clone()
+    }
+
+    fn thumbnail_of(&mut self, ctx: &egui::Context, id: ImageId) -> Option<egui::TextureHandle> {
+        let image = self.workbench.roll().get(id)?.clone();
+        Some(self.thumbnail(ctx, &image))
+    }
+
+    /// Subtitle under the roll name: status, or batch progress.
+    fn subtitle(&self) -> String {
+        if let Some((done, total)) = self.batch_progress() {
+            return format!("Stitching {} of {total}", (done + 1).min(total));
+        }
+        match self.workbench.status() {
+            WorkbenchStatus::Busy { .. } => "Stitching…".to_owned(),
+            WorkbenchStatus::Ready(message) => message.clone(),
+            WorkbenchStatus::Empty | WorkbenchStatus::Failed(_) => {
+                let view = self.workbench.roll_view();
+                let frames = self.workbench.roll().len();
+                if frames == 0 {
+                    "No photos".to_owned()
+                } else {
+                    format!(
+                        "{} panorama{} · {frames} photo{}",
+                        view.panoramas.len(),
+                        plural(view.panoramas.len()),
+                        plural(frames)
+                    )
+                }
+            }
+        }
+    }
+
+    /// Overall progress for the title bar while a stitch runs.
+    fn progress(&self) -> Option<f32> {
+        let WorkbenchStatus::Busy { fraction, .. } = self.workbench.status() else {
+            return None;
+        };
+        let current = fraction.unwrap_or(0.0);
+        Some(match self.batch_progress() {
+            Some((done, total)) if total > 0 => (done as f32 + current) / total as f32,
+            _ => current,
+        })
     }
 
     /// A unified toolbar: on macOS it shares the title bar with the window
-    /// controls and drags the window like a title bar does.
+    /// controls and drags the window like a title bar does. Leading: sidebar
+    /// and the roll. Center: adding, stitching and the photo tools. Trailing:
+    /// Original, the inspector and the prominent Export.
     fn toolbar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let background = ui.interact(
             ui.max_rect(),
@@ -908,192 +1218,726 @@ impl ScanToImgApp {
         }
 
         let mut chosen = None;
+        let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
             if cfg!(target_os = "macos") {
                 ui.add_space(MACOS_WINDOW_CONTROLS_WIDTH);
             }
-            ui.label(egui::RichText::new("Scan to Image").strong());
-            ui.add_space(12.0);
-            for command in [Command::AddImages, Command::OpenFolder] {
-                chosen = chosen.or(self.toolbar_button(ui, command, false));
+            if icons::toolbar_button(
+                ui,
+                Icon::Sidebar,
+                false,
+                true,
+                &self.tooltip(Command::ToggleSidebar),
+            )
+            .clicked()
+            {
+                chosen = Some(Command::ToggleSidebar);
             }
-            ui.separator();
-            chosen = chosen.or(self.toolbar_button(ui, Command::Stitch, true));
-            chosen = chosen.or(self.toolbar_button(ui, Command::RoughArrange, false));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for command in [Command::ExportAll, Command::Export] {
-                    chosen = chosen.or(self.toolbar_button(ui, command, false));
-                }
+            ui.add_space(4.0);
+            self.roll_title(ui);
+            if let Some(progress) = self.progress() {
+                ui.add(egui::ProgressBar::new(progress).desired_width(110.0));
+            }
+        });
+
+        if self.crop_mode {
+            ui.put(
+                egui::Rect::from_center_size(full.center(), egui::vec2(420.0, full.height())),
+                |ui: &mut egui::Ui| self.crop_toolbar(ui),
+            );
+        } else {
+            let center =
+                egui::Rect::from_center_size(full.center(), egui::vec2(330.0, full.height()));
+            ui.put(center, |ui: &mut egui::Ui| {
+                ui.horizontal_centered(|ui| {
+                    chosen = chosen.or(self.add_menu(ui));
+                    chosen = chosen.or(self.stitch_menu(ui));
+                    ui.add_space(6.0);
+                    icons::toolbar_group(ui, |ui| {
+                        chosen = chosen.or(self.tool_buttons(ui));
+                    });
+                })
+                .response
             });
+        }
+
+        let trailing = egui::Rect::from_min_max(
+            egui::pos2(full.right() - 220.0, full.top()),
+            full.right_bottom(),
+        );
+        ui.put(trailing, |ui: &mut egui::Ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                let export = prominent("Export");
+                if ui
+                    .add_enabled(self.can_run(Command::Export) && !self.crop_mode, export)
+                    .on_hover_text(self.tooltip(Command::Export))
+                    .clicked()
+                {
+                    chosen = Some(Command::Export);
+                }
+                ui.add_space(6.0);
+                icons::toolbar_group(ui, |ui| {
+                    if icons::toolbar_button(
+                        ui,
+                        Icon::Inspector,
+                        self.show_inspector,
+                        true,
+                        &self.tooltip(Command::ToggleInspector),
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(Command::ToggleInspector);
+                    }
+                    let original = !self.workbench.show_edits();
+                    if icons::toolbar_button(
+                        ui,
+                        Icon::Compare,
+                        original,
+                        self.can_run(Command::ShowOriginal),
+                        "Show Original",
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(Command::ShowOriginal);
+                    }
+                });
+            })
+            .response
         });
         if let Some(command) = chosen {
             self.run_command(ctx, command);
         }
     }
 
-    fn toolbar_button(
-        &self,
-        ui: &mut egui::Ui,
-        command: Command,
-        primary: bool,
-    ) -> Option<Command> {
-        let enabled = self.can_run(command);
-        let mut text = egui::RichText::new(command.menu_title());
-        if primary && enabled {
-            text = text.color(egui::Color32::WHITE);
+    fn tooltip(&self, command: Command) -> String {
+        let title = self.menu_title(command);
+        match command.shortcut() {
+            Some((modifiers, key)) => {
+                let shortcut =
+                    egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key);
+                let os = if cfg!(target_os = "macos") {
+                    egui::os::OperatingSystem::Mac
+                } else {
+                    egui::os::OperatingSystem::Nix
+                };
+                format!(
+                    "{title}  {}",
+                    shortcut.format(
+                        &egui::ModifierNames::SYMBOLS,
+                        os == egui::os::OperatingSystem::Mac
+                    )
+                )
+            }
+            None => title.to_owned(),
         }
-        let mut button = egui::Button::new(text);
-        if primary && enabled {
-            button = button.fill(ui.visuals().selection.bg_fill);
-        }
-        let mut response = ui.add_enabled(enabled, button);
-        if let Some((modifiers, key)) = command.shortcut() {
-            let shortcut = egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key);
-            let hint = ui.ctx().format_shortcut(&shortcut);
-            response = response.on_hover_text(hint);
-        }
-        response.clicked().then_some(command)
     }
 
-    /// A source list with the macOS add, remove and reorder buttons below it.
-    fn image_list(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Images").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(format!(
-                    "{} of {}",
-                    self.workbench.project().len(),
-                    stitch_domain::MAX_IMAGES
-                ));
-            });
-        });
-
-        let images = self.workbench.project().images().to_vec();
-        let selected = self.workbench.selected();
-        let footer = 30.0;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - footer).max(60.0))
-            .show(ui, |ui| {
-                if images.is_empty() {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| {
-                        ui.weak("Drop images here, or choose File > Add Images.");
-                    });
-                    return;
-                }
-                for image in &images {
-                    let texture = self.thumbnail(ctx, image);
-                    let is_selected = selected == Some(image.id);
-                    if source_row(ui, &texture, image, is_selected).clicked() {
-                        let _ = self.workbench.select_image(image.id);
-                        self.picker = None;
+    /// The roll name, renamed in place like a document title.
+    fn roll_title(&mut self, ui: &mut egui::Ui) {
+        let subtitle = self.subtitle();
+        let full = ui.max_rect();
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(ui.cursor().left(), full.center().y - 16.0),
+            egui::vec2(200.0, 32.0),
+        );
+        let builder = egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min));
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            match self.roll_title.as_mut() {
+                Some(draft) => {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(draft)
+                            .desired_width(180.0)
+                            .font(egui::TextStyle::Body),
+                    );
+                    response.request_focus();
+                    let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    if escape {
+                        self.roll_title = None;
+                    } else if enter || response.lost_focus() {
+                        let name = draft.clone();
+                        self.workbench.rename_roll(&name);
+                        self.roll_title = None;
                     }
                 }
-            });
+                None => {
+                    let name = egui::RichText::new(self.workbench.roll_name()).strong();
+                    if ui
+                        .add(egui::Label::new(name).sense(egui::Sense::click()))
+                        .on_hover_text("Rename Roll")
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .clicked()
+                    {
+                        self.roll_title = Some(self.workbench.roll_name().to_owned());
+                    }
+                }
+            }
+            ui.add(egui::Label::new(egui::RichText::new(subtitle).small().weak()).truncate());
+        });
+    }
 
-        ui.separator();
+    fn add_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut chosen = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (command, symbol) in [
-                (Command::AddImages, "+"),
-                (Command::RemoveImage, "−"),
-                (Command::MoveUp, "↑"),
-                (Command::MoveDown, "↓"),
-            ] {
-                let button = egui::Button::new(symbol)
-                    .frame_when_inactive(false)
-                    .min_size(egui::vec2(24.0, 22.0));
+        let response = icons::pull_down_button(
+            ui,
+            Icon::AddPhoto,
+            self.can_run(Command::OpenFolder),
+            "Add Images or Open Folder",
+        );
+        egui::Popup::menu(&response).show(|ui| {
+            for command in [Command::AddImages, Command::OpenFolder] {
                 if ui
-                    .add_enabled(self.can_run(command), button)
-                    .on_hover_text(command.menu_title())
+                    .add_enabled(
+                        self.can_run(command),
+                        egui::Button::new(command.menu_title()),
+                    )
                     .clicked()
                 {
                     chosen = Some(command);
                 }
             }
         });
-        if let Some(command) = chosen {
-            self.run_command(ctx, command);
+        chosen
+    }
+
+    fn stitch_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut chosen = None;
+        let response = icons::pull_down_button(
+            ui,
+            Icon::Stitch,
+            !self.workbench.roll().is_empty(),
+            "Stitch",
+        );
+        egui::Popup::menu(&response).show(|ui| {
+            for (index, command) in [
+                Command::Stitch,
+                Command::StitchAll,
+                Command::RoughArrange,
+                Command::NewPanorama,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index == 2 || index == 3 {
+                    ui.separator();
+                }
+                let button = egui::Button::new(command.menu_title()).shortcut_text(
+                    command
+                        .shortcut()
+                        .map(|(modifiers, key)| {
+                            ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                                modifiers | egui::Modifiers::COMMAND,
+                                key,
+                            ))
+                        })
+                        .unwrap_or_default(),
+                );
+                if ui.add_enabled(self.can_run(command), button).clicked() {
+                    chosen = Some(command);
+                }
+            }
+        });
+        chosen
+    }
+
+    /// Move, the three pickers and Crop. One tool is active at a time.
+    fn tool_buttons(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let enabled = self.workbench.has_preview();
+        if icons::toolbar_button(
+            ui,
+            Icon::Hand,
+            self.picker.is_none(),
+            enabled,
+            "Move and Zoom",
+        )
+        .clicked()
+        {
+            self.picker = None;
+        }
+        for (icon, picker, tip) in [
+            (Icon::Eyedropper, Picker::FilmBase, "Pick Film Base"),
+            (
+                Icon::EyedropperBlack,
+                Picker::Tone(TonePoint::Black),
+                "Pick Black Point",
+            ),
+            (
+                Icon::EyedropperWhite,
+                Picker::Tone(TonePoint::White),
+                "Pick White Point",
+            ),
+        ] {
+            let active = self.picker == Some(picker);
+            if icons::toolbar_button(ui, icon, active, enabled, tip).clicked() {
+                self.picker = (!active).then_some(picker);
+            }
+        }
+        icons::toolbar_button(ui, Icon::Crop, false, enabled, &self.tooltip(Command::Crop))
+            .clicked()
+            .then_some(Command::Crop)
+    }
+
+    /// Crop is a temporary editing state: the toolbar shows only its
+    /// controls, with Cancel and Done.
+    fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        ui.horizontal_centered(|ui| {
+            let mut edits = self.workbench.current_edits();
+            icons::toolbar_group(ui, |ui| {
+                if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
+                {
+                    edits.rotation = normalized_rotation(edits.rotation - 90.0);
+                    self.workbench.update_current_edits(edits.clone());
+                    self.crop_draft = None;
+                }
+                if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
+                    .clicked()
+                {
+                    edits.rotation = normalized_rotation(edits.rotation + 90.0);
+                    self.workbench.update_current_edits(edits.clone());
+                    self.crop_draft = None;
+                }
+            });
+            ui.add_space(8.0);
+            if ui.button("Select All").clicked() {
+                self.crop_draft = Some(full_crop());
+            }
+            ui.add_space(8.0);
+            if ui.button("Cancel").clicked() {
+                self.crop_mode = false;
+                self.crop_draft = None;
+                self.crop_drag = None;
+            }
+            let done = prominent("Done");
+            if ui.add(done).clicked() {
+                self.apply_crop(&mut edits);
+            }
+        })
+        .response
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        centered(ui, |ui| {
+            segmented(
+                ui,
+                &mut self.inspector_tab,
+                &[
+                    (InspectorTab::Adjust, "Adjust"),
+                    (InspectorTab::Info, "Info"),
+                    (InspectorTab::Stitch, "Stitch"),
+                ],
+            );
+        });
+        ui.add_space(10.0);
+        rule(ui, 0.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 0,
+                        bottom: 20,
+                    })
+                    .show(ui, |ui| match self.inspector_tab {
+                        InspectorTab::Adjust => self.adjust_tab(ui),
+                        InspectorTab::Info => self.metadata(ui),
+                        InspectorTab::Stitch => self.stitch_tab(ui),
+                    });
+            });
+    }
+
+    /// A picker in the inspector: on while it waits for a click in the photo.
+    fn tool_toggle(&mut self, ui: &mut egui::Ui, icon: Icon, picker: Picker, hint: &str) {
+        let active = self.picker == Some(picker);
+        if icons::toolbar_button(ui, icon, active, true, hint).clicked() {
+            if !active && self.crop_mode {
+                self.toggle_crop();
+            }
+            self.picker = (!active).then_some(picker);
         }
     }
 
-    fn export_settings(&mut self, ui: &mut egui::Ui) {
-        egui::Grid::new("export-settings")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Export All format:");
-                egui::ComboBox::from_id_salt("export-format")
-                    .selected_text(self.export_format.label())
-                    .show_ui(ui, |ui| {
-                        for format in SaveFormat::ALL {
-                            ui.selectable_value(&mut self.export_format, format, format.label());
-                        }
-                    });
-                ui.end_row();
-                ui.label("JPEG quality:");
-                let mut quality = self.jpeg_quality(false);
-                if ui.add(egui::Slider::new(&mut quality, 1..=100)).changed() {
-                    self.export_quality = Some(quality);
-                }
-                ui.end_row();
+    /// Histogram and disclosure groups: Negative, Light, Levels & Curves,
+    /// Geometry.
+    fn adjust_tab(&mut self, ui: &mut egui::Ui) {
+        if !self.workbench.has_preview() {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.weak("Select a photo or stitch a panorama to adjust it.");
             });
+            return;
+        }
+        if let Some(histogram) = self.workbench.histogram() {
+            draw_histogram(ui, &histogram);
+        }
+
+        let mut edits = self.workbench.current_edits();
+        let mut changed = false;
+
+        disclosure(ui, "Negative", true, |ui| {
+            form_row(ui, "Invert", |ui| {
+                changed |= ui.checkbox(&mut edits.invert, "").changed();
+            });
+            form_row(ui, "Film", |ui| {
+                let mut mono = edits.monochrome;
+                segmented(ui, &mut mono, &[(false, "Color"), (true, "B&W")]);
+                if mono != edits.monochrome {
+                    edits.monochrome = mono;
+                    changed = true;
+                }
+            });
+            form_row(ui, "Film base", |ui| {
+                match edits.film_base {
+                    Some(base) => draw_swatch(ui, base),
+                    None => {
+                        ui.weak("None");
+                    }
+                }
+                self.tool_toggle(
+                    ui,
+                    Icon::Eyedropper,
+                    Picker::FilmBase,
+                    "Pick the film base in the photo",
+                );
+                if ui.button("Auto").clicked() {
+                    if let Some(preview) = self.workbench.base_preview() {
+                        edits.film_base = Some(stitch_domain::suggest_film_base(&preview.image));
+                        changed = true;
+                    }
+                }
+                if edits.film_base.is_some() && ui.button("Clear").clicked() {
+                    edits.film_base = None;
+                    changed = true;
+                }
+            });
+        });
+
+        disclosure(ui, "Light", true, |ui| {
+            form_row(ui, "Tone range", |ui| {
+                self.tool_toggle(
+                    ui,
+                    Icon::EyedropperBlack,
+                    Picker::Tone(TonePoint::Black),
+                    "Pick the black point: click the darkest part of the photo",
+                );
+                self.tool_toggle(
+                    ui,
+                    Icon::EyedropperWhite,
+                    Picker::Tone(TonePoint::White),
+                    "Pick the white point: click the lightest part of the photo",
+                );
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Reset the black and white levels")
+                    .clicked()
+                {
+                    for levels in [
+                        &mut edits.levels.red,
+                        &mut edits.levels.green,
+                        &mut edits.levels.blue,
+                        &mut edits.levels.gray,
+                    ] {
+                        levels.black = 0.0;
+                        levels.white = 1.0;
+                    }
+                    changed = true;
+                }
+            });
+            changed |= slider_row(
+                ui,
+                "Exposure",
+                &mut edits.exposure,
+                -EXPOSURE_RANGE..=EXPOSURE_RANGE,
+                2,
+                EXPOSURE_STEP,
+            );
+            changed |= slider_row(
+                ui,
+                "Contrast",
+                &mut edits.contrast,
+                -1.0..=1.0,
+                3,
+                CONTRAST_STEP,
+            );
+        });
+
+        rule(ui, 14.0);
+        let levels = egui::CollapsingHeader::new(egui::RichText::new("Levels & Curves").strong())
+            .id_salt("levels-and-curves")
+            .open(self.levels_open.then_some(true))
+            .show(ui, |ui| {
+                changed |= self.tone_controls(ui, &mut edits);
+            });
+        if self.levels_open {
+            levels.header_response.scroll_to_me(Some(egui::Align::TOP));
+            self.levels_open = false;
+        }
+
+        disclosure(ui, "Geometry", false, |ui| {
+            form_row(ui, "Rotate", |ui| {
+                if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
+                {
+                    edits.rotation = normalized_rotation(edits.rotation - 90.0);
+                    changed = true;
+                }
+                if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
+                    .clicked()
+                {
+                    edits.rotation = normalized_rotation(edits.rotation + 90.0);
+                    changed = true;
+                }
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut edits.rotation)
+                            .range(0.0..=359.9)
+                            .speed(0.25)
+                            .suffix("°"),
+                    )
+                    .changed();
+            });
+            form_row(ui, "Crop", |ui| {
+                if ui.button("Crop…").clicked() {
+                    self.toggle_crop();
+                }
+                if edits.crop.is_some() && ui.button("Reset").clicked() {
+                    edits.crop = None;
+                    changed = true;
+                }
+            });
+        });
+
+        if changed {
+            self.workbench.update_current_edits(edits.clone());
+        }
+
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if self.export_quality.is_some() && ui.button("Use Source Quality").clicked() {
-                self.export_quality = None;
+            let others = self.workbench.roll().len() > 1 || self.workbench.result().is_some();
+            if ui
+                .add_enabled(others, egui::Button::new("Copy to All"))
+                .on_hover_text("Copy tone and color settings to every photo and panorama")
+                .clicked()
+            {
+                self.workbench.apply_edits_to_all(edits.clone());
+            }
+            if ui.button("Reset All").clicked() {
+                self.workbench.reset_current_edits();
             }
         });
-        ui.weak("JPEG quality starts at the quality of the source JPEG files.");
+    }
+
+    fn apply_crop(&mut self, edits: &mut EditSettings) {
+        if let (Some(draft), Some(preview)) = (self.crop_draft, self.workbench.crop_preview()) {
+            if let Some(crop) =
+                crop_from_normalized(draft, preview.source_width, preview.source_height)
+            {
+                edits.crop = Some(crop);
+                self.workbench.update_current_edits(edits.clone());
+            }
+        }
+        self.crop_mode = false;
+        self.crop_draft = None;
+        self.crop_drag = None;
+    }
+
+    fn metadata(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        if !self.workbench.has_preview() {
+            ui.vertical_centered(|ui| {
+                ui.weak("Select a photo or stitch a panorama to add details.");
+            });
+            return;
+        }
+
+        let mut metadata = self.workbench.current_metadata();
+        let mut changed = false;
+        disclosure(ui, "Camera", true, |ui| {
+            changed |= metadata_field(ui, "Camera", "Nikon FM2", &mut metadata.camera);
+            changed |= metadata_field(ui, "Lens", "Nikkor 50mm f/1.8", &mut metadata.lens);
+            changed |= metadata_field(ui, "Focal length", "50 mm", &mut metadata.focal_length);
+        });
+        disclosure(ui, "Film", true, |ui| {
+            changed |= metadata_field(ui, "Film", "Kodak Portra 400", &mut metadata.film);
+            changed |= metadata_field(ui, "ISO", "400", &mut metadata.iso);
+        });
+        disclosure(ui, "Exposure", true, |ui| {
+            changed |= metadata_field(ui, "Aperture", "f/2.8", &mut metadata.aperture);
+            changed |= metadata_field(ui, "Shutter", "1/125", &mut metadata.shutter_speed);
+        });
+        disclosure(ui, "Date and Place", true, |ui| {
+            changed |= metadata_field(ui, "Date", "YYYY-MM-DD", &mut metadata.date);
+            changed |= metadata_field(ui, "Location", "", &mut metadata.location);
+        });
+        disclosure(ui, "Notes", true, |ui| {
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut metadata.notes)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Development, scanner, push process…"),
+                )
+                .changed();
+        });
+
+        let mut reset = false;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let others = self.workbench.roll().len() > 1 || self.workbench.result().is_some();
+            if ui
+                .add_enabled(others, egui::Button::new("Copy to All"))
+                .on_hover_text("Copy these details to every photo and panorama")
+                .clicked()
+            {
+                self.workbench.apply_metadata_to_all(metadata.clone());
+            }
+            reset = ui.button("Reset").clicked();
+        });
+
+        if reset {
+            self.workbench.reset_current_metadata();
+        } else if changed {
+            self.workbench.update_current_metadata(metadata);
+        }
+    }
+
+    /// Name and stitch actions of the active panorama, then the batch.
+    /// Diagnostics and tuning appear only with Show Stitching Details on.
+    fn stitch_tab(&mut self, ui: &mut egui::Ui) {
+        let view = self.workbench.roll_view();
+        let active = self
+            .workbench
+            .active_panorama()
+            .and_then(|id| view.panoramas.iter().find(|row| row.id == id));
+        let mut command = None;
+        disclosure(ui, "Panorama", true, |ui| match active {
+            Some(row) => {
+                form_row(ui, "Name", |ui| {
+                    let mut name = if row.named {
+                        row.name.clone()
+                    } else {
+                        String::new()
+                    };
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(row.name.as_str())
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.workbench.rename_panorama(row.id, &name);
+                    }
+                });
+                form_row(ui, "Frames", |ui| {
+                    ui.label(row.frames.len().to_string());
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(self.can_run(Command::Stitch), prominent("Stitch Panorama"))
+                        .clicked()
+                    {
+                        command = Some(Command::Stitch);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.can_run(Command::RoughArrange),
+                            egui::Button::new("Rough Arrange…").min_size(egui::vec2(0.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        command = Some(Command::RoughArrange);
+                    }
+                });
+            }
+            None => {
+                ui.weak("Select a panorama in the sidebar.");
+            }
+        });
+
+        let stitched = view
+            .panoramas
+            .iter()
+            .filter(|row| row.state == StitchState::Stitched)
+            .count();
+        disclosure(ui, "All Panoramas", true, |ui| {
+            form_row(ui, "Stitched", |ui| {
+                ui.label(format!("{stitched} of {}", view.panoramas.len()));
+            });
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(
+                    self.can_run(Command::StitchAll),
+                    egui::Button::new("Stitch All").min_size(egui::vec2(0.0, 28.0)),
+                )
+                .clicked()
+            {
+                command = Some(Command::StitchAll);
+            }
+        });
+
+        if self.show_stitching_details {
+            disclosure(ui, "Diagnostics", true, |ui| self.diagnostics(ui));
+            disclosure(ui, "Stitch Tuning", false, |ui| self.settings(ui));
+        }
+        if let Some(command) = command {
+            let ctx = ui.ctx().clone();
+            self.run_command(&ctx, command);
+        }
     }
 
     fn diagnostics(&self, ui: &mut egui::Ui) {
-        match self.workbench.result() {
-            Some(result) => {
-                let diagnostics = &result.diagnostics;
-                ui.label(format!(
-                    "Output: {} × {} at {:.0}% scale",
-                    diagnostics.output_width,
-                    diagnostics.output_height,
-                    diagnostics.output_scale * 100.0
-                ));
-                ui.label(format!(
-                    "Duration: {:.2}s",
-                    diagnostics.duration_ms as f64 / 1000.0
-                ));
-                ui.label(format!(
-                    "Features: {}",
-                    diagnostics
-                        .features_per_image
-                        .iter()
-                        .map(usize::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-                ui.separator();
-                egui::Grid::new("pair-diagnostics")
-                    .num_columns(4)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong("Pair");
-                        ui.strong("Matches");
-                        ui.strong("Inliers");
-                        ui.strong("Used");
-                        ui.end_row();
-                        for pair in &diagnostics.pairs {
-                            ui.label(format!("#{} → #{}", pair.from.0, pair.to.0));
-                            ui.label(pair.num_matches.to_string());
-                            ui.label(format!("{} ({:.2}px)", pair.num_inliers, pair.rms_error));
-                            ui.label(if pair.used_for_alignment { "yes" } else { "no" });
-                            ui.end_row();
-                        }
-                    });
+        let monospace = |text: String| egui::RichText::new(text).monospace().small();
+        let Some(result) = self.workbench.result() else {
+            if let Some(StitchState::Failed(message)) = self
+                .workbench
+                .active_panorama()
+                .and_then(|id| self.workbench.panorama_state(id))
+            {
+                ui.label(monospace(message));
+            } else {
+                ui.weak("Stitch the panorama to see its diagnostics.");
             }
-            None => {
-                ui.weak("Stitch a project to see registration diagnostics.");
-            }
+            return;
+        };
+        let diagnostics = &result.diagnostics;
+        ui.label(monospace(format!(
+            "canvas {}×{} · scale {:.0}% · {:.2} s",
+            diagnostics.output_width,
+            diagnostics.output_height,
+            diagnostics.output_scale * 100.0,
+            diagnostics.duration_ms as f64 / 1000.0
+        )));
+        ui.label(monospace(format!(
+            "features {}",
+            diagnostics
+                .features_per_image
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+        for pair in &diagnostics.pairs {
+            let from = self.workbench.frame_number(pair.from).unwrap_or(0);
+            let to = self.workbench.frame_number(pair.to).unwrap_or(0);
+            ui.label(monospace(format!(
+                "{from} → {to}  matches {}  inliers {}  rms {:.2} px{}",
+                pair.num_matches,
+                pair.num_inliers,
+                pair.rms_error,
+                if pair.used_for_alignment {
+                    ""
+                } else {
+                    "  rejected"
+                }
+            )));
         }
     }
 
@@ -1135,307 +1979,193 @@ impl ScanToImgApp {
                 self.options = StitchOptions::default();
             }
         });
-        ui.weak("Settings changes discard the current panorama.");
     }
 
-    fn picker_toggle(&mut self, ui: &mut egui::Ui, picker: Picker, label: &str, hint: &str) {
-        let active = self.picker == Some(picker);
-        if ui
-            .selectable_label(active, label)
-            .on_hover_text(hint)
-            .clicked()
-        {
-            if !active && self.crop_mode {
-                self.toggle_crop();
-            }
-            self.picker = (!active).then_some(picker);
-        }
-    }
-
-    fn develop(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("Develop").strong());
-        if !self.workbench.has_preview() {
-            ui.weak("Select an image or stitch a panorama to edit it.");
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
             return;
         }
-
-        let mut edits = self.workbench.current_edits();
-        let mut changed = false;
-        changed |= ui.checkbox(&mut edits.invert, "Invert negative").changed();
-        changed |= ui.checkbox(&mut edits.monochrome, "Monochrome").changed();
-
-        ui.horizontal(|ui| {
-            ui.label("Film base");
-            match edits.film_base {
-                Some(base) => draw_swatch(ui, base),
-                None => {
-                    ui.weak("none");
-                }
-            }
-            self.picker_toggle(
-                ui,
-                Picker::FilmBase,
-                "Pick",
-                "Click the film base in the preview",
-            );
-            if ui.button("Auto").clicked() {
-                if let Some(preview) = self.workbench.base_preview() {
-                    edits.film_base = Some(stitch_domain::suggest_film_base(&preview.image));
-                    changed = true;
-                }
-            }
-            if edits.film_base.is_some() && ui.button("Clear").clicked() {
-                edits.film_base = None;
-                changed = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Tone range");
-            self.picker_toggle(
-                ui,
-                Picker::Tone(TonePoint::Black),
-                "Black Point",
-                "Click the darkest part of the photo to make it pure black",
-            );
-            self.picker_toggle(
-                ui,
-                Picker::Tone(TonePoint::White),
-                "White Point",
-                "Click the lightest part of the photo to make it pure white",
-            );
-            if ui
-                .button("Reset")
-                .on_hover_text("Reset the black and white levels")
-                .clicked()
-            {
-                for levels in [
-                    &mut edits.levels.red,
-                    &mut edits.levels.green,
-                    &mut edits.levels.blue,
-                    &mut edits.levels.gray,
-                ] {
-                    levels.black = 0.0;
-                    levels.white = 1.0;
-                }
-                changed = true;
-            }
-        });
-        match self.picker {
-            Some(Picker::FilmBase) => {
-                ui.weak("Click the orange film base in the preview.");
-            }
-            Some(Picker::Tone(TonePoint::Black)) => {
-                ui.weak("Click the darkest point of the photo.");
-            }
-            Some(Picker::Tone(TonePoint::White)) => {
-                ui.weak("Click the lightest point of the photo.");
-            }
-            None => {}
-        }
-
-        changed |= ui
-            .add(
-                egui::Slider::new(&mut edits.exposure, -EXPOSURE_RANGE..=EXPOSURE_RANGE)
-                    .text("Exposure (EV)")
-                    .fixed_decimals(2)
-                    .step_by(EXPOSURE_STEP)
-                    .drag_value_speed(EXPOSURE_STEP),
-            )
-            .on_hover_text("Arrow keys move 0.01 EV. Drag or type the value for fine control.")
-            .changed();
-        changed |= ui
-            .add(
-                egui::Slider::new(&mut edits.contrast, -1.0..=1.0)
-                    .text("Contrast")
-                    .fixed_decimals(3)
-                    .step_by(CONTRAST_STEP)
-                    .drag_value_speed(CONTRAST_STEP),
-            )
-            .on_hover_text("Arrow keys move 0.005. Drag or type the value for fine control.")
-            .changed();
-
-        ui.horizontal(|ui| {
-            ui.label("Rotate");
-            if ui
-                .button("Left 90°")
-                .on_hover_text("Rotate a quarter turn counter-clockwise")
-                .clicked()
-            {
-                edits.rotation = normalized_rotation(edits.rotation - 90.0);
-                changed = true;
-            }
-            if ui
-                .button("Right 90°")
-                .on_hover_text("Rotate a quarter turn clockwise")
-                .clicked()
-            {
-                edits.rotation = normalized_rotation(edits.rotation + 90.0);
-                changed = true;
-            }
-            if ui.button("Reset").clicked() {
-                edits.rotation = 0.0;
-                changed = true;
-            }
-        });
-        changed |= ui
-            .add(
-                egui::DragValue::new(&mut edits.rotation)
-                    .range(0.0..=359.9)
-                    .speed(0.25)
-                    .suffix("°"),
-            )
-            .changed();
-
-        if ui.button("Levels & Curves…").clicked() {
-            self.tone_open = true;
-        }
-
-        if changed {
-            self.workbench.update_current_edits(edits.clone());
-        }
-
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.crop_mode, "Crop")
-                .on_hover_text("Adjust the crop on the preview, then press Apply Crop")
-                .clicked()
-            {
-                self.toggle_crop();
-                if self.crop_mode {
-                    // Build the downscaled base before the first drag so the
-                    // first click lands in an already responsive viewport.
-                    let _ = self.workbench.crop_preview();
-                }
-            }
-            if !self.crop_mode && edits.crop.is_some() && ui.button("Reset Crop").clicked() {
-                edits.crop = None;
-                changed = true;
-            }
-        });
-        if self.crop_mode {
-            ui.horizontal(|ui| {
-                if ui.button("Apply Crop").clicked() {
-                    self.apply_crop(&mut edits);
-                }
-                if ui.button("Cancel").clicked() {
-                    self.crop_mode = false;
-                    self.crop_draft = None;
-                    self.crop_drag = None;
-                }
-                if ui.button("Select All").clicked() {
-                    self.crop_draft = Some(full_crop());
-                }
+        let mut open = true;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.strong("Advanced");
+                ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
+                    .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
             });
-            ui.weak("Drag inside to move, drag a handle to resize, then Apply Crop.");
-        }
-        if let Some(crop) = edits.crop {
-            ui.weak(format!(
-                "Crop {} × {} at {}, {}",
-                crop.width, crop.height, crop.x, crop.y
-            ));
-        }
-        if changed {
-            self.workbench.update_current_edits(edits.clone());
-        }
-
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.workbench.project().len() > 1 || self.workbench.result().is_some(),
-                    egui::Button::new("Apply to All"),
-                )
-                .on_hover_text("Copy tone and color settings to every photo and the panorama")
-                .clicked()
-            {
-                self.workbench.apply_edits_to_all(edits.clone());
-            }
-            if ui.button("Reset").clicked() {
-                self.workbench.reset_current_edits();
-            }
-        });
-
-        let mut show = self.workbench.show_edits();
-        if ui.checkbox(&mut show, "Preview edits").changed() {
-            self.workbench.set_show_edits(show);
-        }
+        self.settings_open = open;
     }
 
-    fn apply_crop(&mut self, edits: &mut EditSettings) {
-        if let (Some(draft), Some(preview)) = (self.crop_draft, self.workbench.crop_preview()) {
-            if let Some(crop) =
-                crop_from_normalized(draft, preview.source_width, preview.source_height)
-            {
-                edits.crop = Some(crop);
-                self.workbench.update_current_edits(edits.clone());
-            }
-        }
-        self.crop_mode = false;
-        self.crop_draft = None;
-        self.crop_drag = None;
-    }
-
-    fn metadata(&mut self, ui: &mut egui::Ui) {
-        if !self.workbench.has_preview() {
-            ui.weak("Select an image or stitch a panorama to add metadata.");
+    /// Errors that stop the user, shown as an alert.
+    fn error_alert(&mut self, ctx: &egui::Context) {
+        let WorkbenchStatus::Failed(message) = self.workbench.status().clone() else {
             return;
-        }
-
-        let mut metadata = self.workbench.current_metadata();
-        let mut changed = false;
-        egui::Grid::new("photo-metadata")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                changed |= metadata_field(ui, "Camera", "Nikon FM2", &mut metadata.camera);
-                changed |= metadata_field(ui, "Lens", "Nikkor 50mm f/1.8", &mut metadata.lens);
-                changed |= metadata_field(ui, "Film", "Kodak Portra 400", &mut metadata.film);
-                changed |= metadata_field(ui, "ISO", "400", &mut metadata.iso);
-                changed |= metadata_field(ui, "Aperture", "f/2.8", &mut metadata.aperture);
-                changed |= metadata_field(ui, "Shutter", "1/125", &mut metadata.shutter_speed);
-                changed |= metadata_field(ui, "Focal length", "50 mm", &mut metadata.focal_length);
-                changed |= metadata_field(ui, "Date", "YYYY-MM-DD", &mut metadata.date);
-                changed |= metadata_field(ui, "Location", "", &mut metadata.location);
-                ui.label("Notes");
-                changed |= ui
-                    .add(
-                        egui::TextEdit::multiline(&mut metadata.notes)
-                            .desired_rows(3)
-                            .desired_width(160.0)
-                            .hint_text("Development, scanner, push process…"),
-                    )
-                    .changed();
-                ui.end_row();
-            });
-
-        let mut reset = false;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.workbench.project().len() > 1 || self.workbench.result().is_some(),
-                    egui::Button::new("Apply to All"),
-                )
-                .on_hover_text("Copy these details to every photo and the panorama")
-                .clicked()
-            {
-                self.workbench.apply_metadata_to_all(metadata.clone());
-            }
-            reset = ui.button("Reset").clicked();
+        };
+        let modal = egui::Modal::new(egui::Id::unique("error-alert")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.strong("Something went wrong");
+            ui.label(message);
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.button("OK").clicked()
+            })
+            .inner
         });
-        ui.weak("Metadata is written into exported PNG, JPEG and WebP files.");
-
-        if reset {
-            self.workbench.reset_current_metadata();
-        } else if changed {
-            self.workbench.update_current_metadata(metadata);
+        if modal.inner || modal.should_close() {
+            self.workbench.acknowledge_error();
         }
+    }
+
+    /// What the canvas shows when there is no photo to preview: the frames of
+    /// an unstitched panorama, or several selected frames, with a card that
+    /// offers the next step.
+    fn stage(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
+        let selection = self.sidebar.selection.clone();
+        let multiple = selection.len() > 1;
+        let panorama = match self.workbench.preview_target() {
+            PreviewTarget::Stitched if self.workbench.result().is_none() => {
+                self.workbench.active_panorama()
+            }
+            _ => None,
+        };
+        if !multiple && panorama.is_none() {
+            return false;
+        }
+        let view = self.workbench.roll_view();
+        let row = panorama.and_then(|id| view.panoramas.iter().find(|row| row.id == id));
+        let frames: Vec<ImageId> = if multiple {
+            selection.clone()
+        } else {
+            row.map(|row| row.frames.iter().map(|frame| frame.id).collect())
+                .unwrap_or_default()
+        };
+        let textures: Vec<egui::TextureHandle> = frames
+            .iter()
+            .filter_map(|id| self.thumbnail_of(ctx, *id))
+            .collect();
+        let mut command = None;
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.18).max(12.0));
+            let columns = textures.len().clamp(1, 4);
+            let cell = ((ui.available_width() - 80.0) / columns as f32).clamp(80.0, 180.0);
+            let tint = if multiple {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_white_alpha(150)
+            };
+            for row in textures.chunks(columns) {
+                let sizes: Vec<egui::Vec2> = row
+                    .iter()
+                    .map(|texture| fit_size(texture.size_vec2(), egui::vec2(cell, cell)))
+                    .collect();
+                let width =
+                    sizes.iter().map(|size| size.x).sum::<f32>() + 6.0 * (sizes.len() as f32 - 1.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+                    for (texture, size) in row.iter().zip(sizes) {
+                        ui.add(egui::Image::new(texture).fit_to_exact_size(size).tint(tint));
+                    }
+                });
+            }
+            ui.add_space(16.0);
+            egui::Frame::group(ui.style())
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::symmetric(18, 14))
+                .show(ui, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.vertical_centered(|ui| {
+                        if multiple {
+                            ui.strong(format!("{} frames selected", frames.len()));
+                            ui.label("Group them to stitch them into one photo.");
+                            if ui
+                                .add_enabled(
+                                    self.can_run(Command::NewPanorama),
+                                    prominent(Command::NewPanorama.menu_title()),
+                                )
+                                .clicked()
+                            {
+                                command = Some(Command::NewPanorama);
+                            }
+                            return;
+                        }
+                        let Some(row) = row else {
+                            return;
+                        };
+                        match &row.state {
+                            StitchState::Failed(_) => {
+                                ui.strong(format!("{} could not be stitched", row.name));
+                                ui.label(
+                                    "One frame shares no detail the app can match. \
+                                     Place the frames by hand, then stitch again.",
+                                );
+                                if ui.add(prominent("Rough Arrange…")).clicked() {
+                                    command = Some(Command::RoughArrange);
+                                }
+                            }
+                            StitchState::Queued | StitchState::Stitching => {
+                                ui.strong(if row.state == StitchState::Queued {
+                                    "Waiting to stitch…"
+                                } else {
+                                    "Stitching…"
+                                });
+                                if let (StitchState::Stitching, Some(progress)) =
+                                    (&row.state, self.progress())
+                                {
+                                    ui.add(egui::ProgressBar::new(progress).desired_width(220.0));
+                                }
+                                ui.weak("You can keep editing other photos.");
+                            }
+                            StitchState::NotStitched | StitchState::Stitched => {
+                                ui.strong("Not stitched yet");
+                                ui.label(format!(
+                                    "{} frames. The app finds how they fit together.",
+                                    row.frames.len()
+                                ));
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            self.can_run(Command::StitchAll),
+                                            egui::Button::new("Stitch All"),
+                                        )
+                                        .clicked()
+                                    {
+                                        command = Some(Command::StitchAll);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.can_run(Command::Stitch),
+                                            prominent("Stitch Panorama"),
+                                        )
+                                        .clicked()
+                                    {
+                                        command = Some(Command::Stitch);
+                                    }
+                                });
+                            }
+                        }
+                    });
+                });
+        });
+        if let Some(command) = command {
+            self.run_command(ctx, command);
+        }
+        true
     }
 
     fn open_arrange(&mut self, ctx: &egui::Context) {
-        let images = self.workbench.project().images().to_vec();
+        let roll = self.workbench.roll();
+        let images: Vec<SourceImage> = self
+            .arrange_frames()
+            .into_iter()
+            .filter_map(|id| roll.get(id).cloned())
+            .collect();
         if images.len() < 2 {
             self.workbench
-                .notify("Add at least two images before arranging them.");
+                .notify("Group at least two frames before arranging them.");
             return;
         }
         let rotations: Vec<f32> = images
@@ -1461,9 +2191,8 @@ impl ScanToImgApp {
         for (index, image) in images.iter().enumerate() {
             let source_size = sizes[index];
             let (position, rotation, zoom) = manual
-                .get(index)
+                .get(&image.id)
                 .copied()
-                .flatten()
                 .and_then(|placement| decompose_placement(placement, source_size))
                 .unwrap_or_else(|| {
                     (
@@ -1539,11 +2268,7 @@ impl ScanToImgApp {
             .default_size(egui::vec2(860.0, 620.0))
             .resizable(true)
             .show(ctx, |ui| {
-                ui.weak(
-                    "Drag frames until the overlap looks right. Frame 1 is the reference and stays fixed. \
-                     Rotate or scale a frame to fit scans that were captured at an angle. \
-                     The stitcher still refines every frame automatically and uses these placements only when no match is found.",
-                );
+                ui.weak("Drag the frames until they overlap. The first frame stays in place.");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Row").clicked() {
                         action.reset = Some(ArrangeLayout::Horizontal);
@@ -1589,26 +2314,6 @@ impl ScanToImgApp {
             self.apply_arrangement(ctx);
         } else if !self.arrange_open {
             self.arrange = None;
-        }
-    }
-
-    fn tone_window(&mut self, ctx: &egui::Context) {
-        if !self.tone_open {
-            return;
-        }
-        let mut open = self.tone_open;
-        let mut edits = self.workbench.current_edits();
-        let mut changed = false;
-        egui::Window::new("Levels & Curves")
-            .open(&mut open)
-            .default_width(320.0)
-            .resizable(false)
-            .show(ctx, |ui| {
-                changed = self.tone_controls(ui, &mut edits);
-            });
-        self.tone_open = open;
-        if changed {
-            self.workbench.update_current_edits(edits);
         }
     }
 
@@ -1683,39 +2388,6 @@ impl ScanToImgApp {
         changed
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let status = self.workbench.status().clone();
-        ui.horizontal(|ui| match status {
-            WorkbenchStatus::Empty => {
-                ui.weak("Add up to sixteen overlapping images, then stitch.");
-            }
-            WorkbenchStatus::Ready(message) => {
-                ui.label(message);
-            }
-            WorkbenchStatus::Busy {
-                stage,
-                fraction,
-                message,
-            } => {
-                ui.spinner();
-                ui.label(format!("{}: {message}", stage.label()));
-                if let Some(fraction) = fraction {
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .desired_width(220.0)
-                            .show_percentage(),
-                    );
-                }
-            }
-            WorkbenchStatus::Failed(message) => {
-                ui.colored_label(egui::Color32::from_rgb(230, 110, 110), message);
-                if ui.small_button("Dismiss").clicked() {
-                    self.workbench.acknowledge_error();
-                }
-            }
-        });
-    }
-
     fn preview_area(&mut self, ui: &mut egui::Ui) {
         let crop_preview = if self.crop_mode {
             self.workbench.crop_preview()
@@ -1729,7 +2401,7 @@ impl ScanToImgApp {
         };
         let Some(preview) = preview else {
             ui.centered_and_justified(|ui| {
-                ui.weak("Add images to start. Drag and drop works too.");
+                ui.weak("Drag scans here, or choose File ▸ Add Images.");
             });
             return;
         };
@@ -1755,49 +2427,9 @@ impl ScanToImgApp {
             }
         }
 
-        ui.horizontal(|ui| {
-            ui.label(&preview.label);
-            let showing_original = !self.workbench.show_edits();
-            if ui
-                .selectable_label(showing_original, "Original")
-                .on_hover_text("Show the unedited photo")
-                .clicked()
-            {
-                self.workbench.set_show_edits(showing_original);
-            }
-            if self.workbench.result().is_some() && ui.button("Show Panorama").clicked() {
-                let _ = self.workbench.show_stitched();
-                self.picker = None;
-            }
-            ui.separator();
-            if ui.button("−").clicked() {
-                self.preview.zoom = (self.preview.zoom / 1.25).max(0.1);
-            }
-            ui.label(format!("{:.0}%", self.preview.zoom * 100.0));
-            if ui.button("+").clicked() {
-                self.preview.zoom = (self.preview.zoom * 1.25).min(20.0);
-            }
-            if ui.button("Zoom to Fit").clicked() {
-                self.preview.zoom = 1.0;
-                self.preview.pan = egui::Vec2::ZERO;
-            }
-            ui.weak(format!(
-                "{} × {}",
-                preview.image.width(),
-                preview.image.height()
-            ));
-        });
-
         let available = ui.available_size();
         let (response, painter) = ui.allocate_painter(available, egui::Sense::click_and_drag());
         let viewport = response.rect;
-        painter.rect_filled(viewport, 0.0, egui::Color32::from_gray(24));
-        painter.rect_stroke(
-            viewport,
-            0.0,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(60)),
-            egui::StrokeKind::Inside,
-        );
 
         let fit = (viewport.width() / image_size.x)
             .min(viewport.height() / image_size.y)
@@ -1928,13 +2560,98 @@ impl ScanToImgApp {
                 }
             }
         }
+        self.canvas_overlays(ui, viewport, &preview.label, image_size);
+    }
+
+    /// A chip naming the photo and a HUD with the zoom controls, floating
+    /// over the canvas.
+    fn canvas_overlays(
+        &mut self,
+        ui: &mut egui::Ui,
+        viewport: egui::Rect,
+        label: &str,
+        size: egui::Vec2,
+    ) {
+        let palette = style::palette(ui.visuals());
+        let overlay = |radius: u8, margin: egui::Margin| {
+            egui::Frame::new()
+                .fill(palette.hud)
+                .stroke(egui::Stroke::new(1.0, palette.separator))
+                .corner_radius(radius)
+                .inner_margin(margin)
+        };
+
+        let chip = egui::RichText::new(format!("{label} · {} × {}", size.x, size.y))
+            .size(11.0)
+            .color(palette.secondary);
+        let chip_rect = egui::Rect::from_min_size(
+            viewport.min + egui::vec2(14.0, 14.0),
+            egui::vec2(viewport.width() - 28.0, 22.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(chip_rect), |ui| {
+            overlay(6, egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| ui.add(egui::Label::new(chip).truncate()));
+        });
+
+        let hud_rect = egui::Rect::from_center_size(
+            egui::pos2(viewport.center().x, viewport.bottom() - 36.0),
+            egui::vec2(156.0, 36.0),
+        );
+        let mut command = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
+            overlay(12, egui::Margin::same(4))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(64),
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if icons::toolbar_button(
+                            ui,
+                            Icon::ZoomOut,
+                            false,
+                            true,
+                            &self.tooltip(Command::ZoomOut),
+                        )
+                        .clicked()
+                        {
+                            command = Some(Command::ZoomOut);
+                        }
+                        ui.add_sized(
+                            [44.0, 28.0],
+                            egui::Label::new(
+                                egui::RichText::new(format!("{:.0}%", self.preview.zoom * 100.0))
+                                    .size(12.0)
+                                    .color(palette.secondary),
+                            ),
+                        );
+                        for (icon, zoom) in [
+                            (Icon::ZoomIn, Command::ZoomIn),
+                            (Icon::Fit, Command::ZoomToFit),
+                        ] {
+                            if icons::toolbar_button(ui, icon, false, true, &self.tooltip(zoom))
+                                .clicked()
+                            {
+                                command = Some(zoom);
+                            }
+                        }
+                    });
+                });
+        });
+        if let Some(command) = command {
+            let ctx = ui.ctx().clone();
+            self.run_command(&ctx, command);
+        }
     }
 }
 
 impl eframe::App for ScanToImgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_worker();
+        self.poll_worker(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -1943,8 +2660,8 @@ impl eframe::App for ScanToImgApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        // Files dropped during a stitch wait until the worker finishes, so the
-        // panorama always belongs to the images it was computed from.
+        // Files dropped during a stitch wait until the worker finishes, so a
+        // panorama always belongs to the frames it was computed from.
         self.pending_paths.extend(dropped);
         if !self.pending_paths.is_empty() && !self.workbench.is_busy() {
             let paths = std::mem::take(&mut self.pending_paths);
@@ -1956,78 +2673,282 @@ impl eframe::App for ScanToImgApp {
         }
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.menu.take() {
-            menu.update(|command| self.can_run(command));
+            menu.update(
+                |command| self.can_run(command),
+                |command| self.menu_title(command),
+            );
             self.menu = Some(menu);
         }
 
         if let Some(outcome) = self.dialog.show(&ctx) {
             self.handle_dialog_outcome(outcome);
         }
-        self.tone_window(&ctx);
         self.arrange_window(&ctx);
+        self.settings_window(&ctx);
+        self.error_alert(&ctx);
+
+        let roll_name = self.workbench.roll_name().to_owned();
+        let folder_name = self.workbench.roll_folder_name();
+        let workbench = &self.workbench;
+        let action = self
+            .export_sheet
+            .show(&ctx, &roll_name, &folder_name, &|extension| {
+                workbench.export_plan(extension)
+            });
+        match action {
+            Some(ExportSheetAction::ChooseFolder) => self.request_file(DialogMode::SaveFolder),
+            Some(ExportSheetAction::Export {
+                folder,
+                format,
+                quality,
+            }) => self.begin_roll_export(PendingExport {
+                folder,
+                format,
+                quality,
+            }),
+            None => {}
+        }
+        if let Some((mut alert, export)) = self.replace_alert.take() {
+            match alert.show(&ctx) {
+                Some(true) => self.export_roll(export),
+                Some(false) => self.export_sheet.open(),
+                None => self.replace_alert = Some((alert, export)),
+            }
+        }
 
         let toolbar_height = if cfg!(target_os = "macos") {
             MACOS_TITLE_BAR_HEIGHT
         } else {
-            36.0
+            44.0
         };
+        let palette = style::palette(&ctx.global_style().visuals);
         egui::Panel::top("toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.toolbar)
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 10,
+                        top: 0,
+                        bottom: 0,
+                    }),
+            )
             .exact_size(toolbar_height)
             .resizable(false)
             .show(ui, |ui| {
                 self.toolbar(&ctx, ui);
             });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            self.status_bar(ui);
-        });
-        egui::Panel::left("images")
-            .resizable(true)
-            .default_size(280.0)
-            .size_range(220.0..=420.0)
-            .show(ui, |ui| {
-                self.image_list(&ctx, ui);
-            });
-        egui::Panel::right("inspector")
-            .resizable(true)
-            .default_size(320.0)
-            .size_range(260.0..=460.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(histogram) = self.workbench.histogram() {
-                            draw_histogram(ui, &histogram);
-                            ui.separator();
+        if self.show_sidebar {
+            egui::Panel::left("sidebar")
+                .frame(egui::Frame::new().fill(palette.sidebar))
+                .resizable(true)
+                .default_size(256.0)
+                .size_range(220.0..=380.0)
+                .show(ui, |ui| {
+                    let view = self.workbench.roll_view();
+                    let active = self.workbench.active_panorama();
+                    let shown = match self.workbench.preview_target() {
+                        PreviewTarget::Image(id) => Some(id),
+                        PreviewTarget::Stitched => None,
+                    };
+                    let busy = self.workbench.is_busy();
+                    let mut thumbnails = std::mem::take(&mut self.thumbnails);
+                    let roll = self.workbench.roll();
+                    let mut thumbnail = |id: ImageId| {
+                        if let Some(texture) = thumbnails.get(&id) {
+                            return Some(texture.clone());
                         }
-                        self.develop(ui);
-                        ui.separator();
-                        egui::CollapsingHeader::new("Metadata")
-                            .default_open(true)
-                            .show(ui, |ui| self.metadata(ui));
-                        egui::CollapsingHeader::new("Export")
-                            .default_open(false)
-                            .show(ui, |ui| self.export_settings(ui));
-                        egui::CollapsingHeader::new("Stitch Settings")
-                            .default_open(false)
-                            .show(ui, |ui| self.settings(ui));
-                        egui::CollapsingHeader::new("Diagnostics")
-                            .default_open(false)
-                            .show(ui, |ui| self.diagnostics(ui));
-                    });
-            });
-        egui::CentralPanel::default().show(ui, |ui| {
-            if self.gpu_available {
-                self.preview_area(ui);
-            } else {
-                ui.centered_and_justified(|ui| {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(230, 110, 110),
-                        "GPU preview unavailable. Start the app with a wgpu-capable backend.",
-                    );
+                        let image = roll.get(id)?;
+                        let texture = load_thumbnail(&ctx, image);
+                        thumbnails.insert(id, texture.clone());
+                        Some(texture)
+                    };
+                    let actions = self
+                        .sidebar
+                        .show(ui, &view, active, shown, busy, &mut thumbnail);
+                    self.thumbnails = thumbnails;
+                    self.handle_sidebar(&ctx, actions);
                 });
-            }
-        });
+        }
+        if self.show_inspector {
+            egui::Panel::right("inspector")
+                .frame(egui::Frame::new().fill(palette.inspector))
+                .resizable(true)
+                .default_size(300.0)
+                .size_range(260.0..=420.0)
+                .show(ui, |ui| self.inspector(ui));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(palette.canvas))
+            .show(ui, |ui| {
+                if self.stage(&ctx, ui) {
+                    return;
+                }
+                if self.gpu_available {
+                    self.preview_area(ui);
+                } else {
+                    ui.centered_and_justified(|ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(230, 110, 110),
+                            "GPU preview unavailable. Start the app with a wgpu-capable backend.",
+                        );
+                    });
+                }
+            });
     }
+}
+
+fn load_thumbnail(ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
+    let thumbnail = image.thumbnail.as_ref();
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [thumbnail.width() as usize, thumbnail.height() as usize],
+        thumbnail.pixels(),
+    );
+    ctx.load_texture(
+        format!("thumbnail-{}", image.id.0),
+        color,
+        egui::TextureOptions::LINEAR,
+    )
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+fn prominent(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE))
+        .fill(style::ACCENT)
+        .corner_radius(7)
+        .min_size(egui::vec2(0.0, 28.0))
+}
+
+/// A separator across the whole panel, `inset` being the margin of the
+/// content it sits in.
+fn rule(ui: &mut egui::Ui, inset: f32) {
+    let rect = ui.available_rect_before_wrap();
+    let stroke = egui::Stroke::new(1.0, style::palette(ui.visuals()).separator);
+    ui.painter().hline(
+        (rect.left() - inset)..=(rect.right() + inset),
+        rect.top(),
+        stroke,
+    );
+    ui.add_space(1.0);
+}
+
+/// A segmented control: one choice of a few, drawn as joined buttons.
+fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let palette = style::palette(ui.visuals());
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(palette.control)
+        .corner_radius(7)
+        .inner_margin(2.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (option, label) in options {
+                    let selected = *value == *option;
+                    let button = egui::Button::new(egui::RichText::new(*label).size(12.0))
+                        .fill(if selected {
+                            palette.segment
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .corner_radius(5)
+                        .min_size(egui::vec2(52.0, 20.0));
+                    if ui.add(button).clicked() && !selected {
+                        *value = *option;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
+/// A row of the inspector: a right-aligned label column, then the controls.
+fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(FORM_LABEL_WIDTH, 28.0), layout, |ui| {
+            ui.set_min_width(FORM_LABEL_WIDTH);
+            ui.label(egui::RichText::new(label).size(12.0).weak());
+        });
+        add(ui);
+    });
+}
+
+const FORM_LABEL_WIDTH: f32 = 84.0;
+
+/// A labelled slider as in the mockup: the name and value on one line, the
+/// slider across the full width below.
+fn slider_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    decimals: usize,
+    step: f64,
+) -> bool {
+    let mut changed = false;
+    ui.add_space(6.0);
+    egui::Sides::new().height(20.0).show(
+        ui,
+        |ui| {
+            ui.label(egui::RichText::new(label).size(12.0));
+        },
+        |ui| {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(value)
+                        .range(range.clone())
+                        .fixed_decimals(decimals)
+                        .speed(step),
+                )
+                .changed();
+        },
+    );
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.visuals_mut().selection.bg_fill = style::ACCENT;
+    changed |= ui
+        .add(
+            egui::Slider::new(value, range)
+                .show_value(false)
+                .step_by(step),
+        )
+        .on_hover_text("Arrow keys move one step. Type the value for fine control.")
+        .changed();
+    changed
+}
+
+/// Centers content of unknown width, using its width from the last frame.
+fn centered(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.scope_id().with("centered-width");
+    let width: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+        let start = ui.cursor().left();
+        add(ui);
+        let measured = ui.min_rect().right() - start;
+        if (measured - width).abs() > 0.5 {
+            ui.data_mut(|data| data.insert_temp(id, measured));
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
+/// A disclosure group with a bold title, as inspectors use.
+fn disclosure(ui: &mut egui::Ui, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    rule(ui, 14.0);
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+        .id_salt(title)
+        .default_open(open)
+        .show(ui, add);
 }
 
 const MIN_PREVIEW_ZOOM: f32 = 0.1;
@@ -2079,79 +3000,21 @@ impl ViewGesture {
 
 /// Width kept free for the close, minimize and zoom buttons when the toolbar
 /// shares the macOS title bar.
-const MACOS_WINDOW_CONTROLS_WIDTH: f32 = 70.0;
+const MACOS_WINDOW_CONTROLS_WIDTH: f32 = 78.0;
 /// Height of the standard macOS title bar, which the toolbar fills.
-const MACOS_TITLE_BAR_HEIGHT: f32 = 30.0;
-
-/// One row of the image source list: thumbnail, name and size, highlighted
-/// with the accent color when selected.
-fn source_row(
-    ui: &mut egui::Ui,
-    texture: &egui::TextureHandle,
-    image: &SourceImage,
-    selected: bool,
-) -> egui::Response {
-    let height = 48.0;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
-    );
-    let visuals = ui.visuals();
-    if selected {
-        ui.painter()
-            .rect_filled(rect, 6.0, visuals.selection.bg_fill);
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
-    }
-    let thumb_bounds = egui::Rect::from_min_size(
-        rect.left_top() + egui::vec2(6.0, 4.0),
-        egui::vec2(52.0, height - 8.0),
-    );
-    let thumb = egui::Rect::from_center_size(
-        thumb_bounds.center(),
-        fit_size(texture.size_vec2(), thumb_bounds.size()),
-    );
-    ui.painter().image(
-        texture.id(),
-        thumb,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        egui::Color32::WHITE,
-    );
-    let (primary, secondary) = if selected {
-        (egui::Color32::WHITE, egui::Color32::from_white_alpha(200))
-    } else {
-        (visuals.text_color(), visuals.weak_text_color())
-    };
-    let text_left = thumb_bounds.right() + 8.0;
-    let painter = ui.painter_at(rect.shrink2(egui::vec2(4.0, 0.0)));
-    painter.text(
-        egui::pos2(text_left, rect.center().y - 8.0),
-        egui::Align2::LEFT_CENTER,
-        &image.name,
-        egui::FontId::proportional(13.0),
-        primary,
-    );
-    painter.text(
-        egui::pos2(text_left, rect.center().y + 9.0),
-        egui::Align2::LEFT_CENTER,
-        format!("{} × {}", image.image.width(), image.image.height()),
-        egui::FontId::proportional(11.0),
-        secondary,
-    );
-    response
-}
+const MACOS_TITLE_BAR_HEIGHT: f32 = 52.0;
 
 fn metadata_field(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String) -> bool {
-    ui.label(label);
-    let changed = ui
-        .add(
-            egui::TextEdit::singleline(value)
-                .desired_width(160.0)
-                .hint_text(hint),
-        )
-        .changed();
-    ui.end_row();
+    let mut changed = false;
+    form_row(ui, label, |ui| {
+        changed = ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            )
+            .changed();
+    });
     changed
 }
 

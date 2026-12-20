@@ -64,24 +64,23 @@ scan-to-img scans/*.jpg
 
 ## Use
 
-1. Open a folder, add up to 16 images, or drag files onto the window.
-2. Put overlapping frames in order and press **Stitch panorama**. Use the rotate
-   controls in the Develop pane when a scan is sideways.
-3. If a pair has no usable detail, press **Rough arrange…**, then drag, rotate or
-   scale the frames and apply. Row and Column give a fresh starting layout.
-4. Inspect the result in the preview: pinch or scroll with two fingers on a
-   trackpad, use the mouse wheel, or double-click for actual pixels. Rotate the
-   panorama if needed.
-   Use **Crop** to drag a selection, move or resize it, then press **Apply crop**.
-   For full contrast, press **Black Point** and click the darkest part of the
-   photo, then **White Point** and click the lightest part. The tones between
-   them stretch over the full range.
-5. Existing EXIF details appear automatically. Add or change camera, lens, film and
-   exposure details in the **Metadata** pane. PNG, JPEG and WebP exports embed them
-   as EXIF; TIFF and BMP do not.
-6. Export as PNG, JPEG, TIFF, WebP or BMP. JPEG quality defaults to the source
-   JPEG quality (the lowest source in a panorama) and can be changed in the
-   export dialog.
+1. Open the folder of a film roll, add images, or drag files onto the window.
+   The roll takes the folder name; click the name in the title bar to rename it.
+   Frames are numbered in import order.
+2. In the sidebar, drag a frame onto another frame to make a panorama, or onto a
+   panorama to add it. Drag it onto **Single Photos** to take it out. A panorama
+   holds up to 16 frames.
+3. Press **Stitch Panorama**, or **Stitch All** to stitch every panorama of the
+   roll. If a pair has no usable detail, choose **Rough Arrange…**, drag, rotate
+   or scale the frames, and apply.
+4. Adjust the photo in the inspector. Pinch or scroll with two fingers to zoom.
+   For full contrast, pick the black point on the darkest part of the photo and
+   the white point on the lightest part. Use **Crop** in the toolbar to crop.
+5. Existing EXIF details appear in the **Info** tab. Add camera, lens, film and
+   exposure details there. PNG and JPEG exports embed them as EXIF.
+6. Press **Export** to write the roll into a folder named after it. Files are
+   named `FSC_001.jpg`, `FSC_002_Lake_at_Dusk.jpg` and so on: panoramas first,
+   then single photos. JPEG quality is 95 unless you change it.
 
 Every action is in the menu bar on macOS, with the usual shortcuts (⌘O, ⌘E,
 ⌘R and so on); Linux uses the same shortcuts with Ctrl. On macOS the app

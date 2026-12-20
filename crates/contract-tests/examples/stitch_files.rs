@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use stitch_application::{ProjectService, StitchService, SystemClock};
-use stitch_domain::{ImageLocator, ImageRepository, Project, StitchOptions};
+use stitch_application::{RollService, StitchService, SystemClock};
+use stitch_domain::{ImageLocator, ImageRepository, Roll, StitchOptions};
 use stitch_imaging::{BilinearCompositor, FileImageRepository};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
@@ -11,7 +11,7 @@ fn main() {
     let inputs: Vec<ImageLocator> = args.map(ImageLocator::new).collect();
 
     let repository = Arc::new(FileImageRepository::default());
-    let project_service = ProjectService::new(repository.clone());
+    let roll_service = RollService::new(repository.clone());
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
         Arc::new(RatioMatcher::default()),
@@ -20,10 +20,10 @@ fn main() {
         Arc::new(SystemClock),
     );
 
-    let mut project = Project::new();
-    project_service.add_images(&mut project, &inputs).unwrap();
+    let mut roll = Roll::new();
+    roll_service.add_images(&mut roll, &inputs).unwrap();
     let result = stitch_service
-        .stitch(project.images(), &StitchOptions::default(), &|_| {})
+        .stitch(roll.images(), &StitchOptions::default(), &|_| {})
         .unwrap();
     println!(
         "{}x{} placements={} pairs={:?}",

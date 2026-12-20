@@ -24,7 +24,7 @@ pub fn plan_canvas(
     options: &StitchOptions,
 ) -> CoreResult<CanvasPlan> {
     if images.is_empty() {
-        return Err(CoreError::EmptyProject);
+        return Err(CoreError::EmptyRoll);
     }
     if images.len() != transforms.len() {
         return Err(CoreError::Homography(

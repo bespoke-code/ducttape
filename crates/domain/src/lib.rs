@@ -2,7 +2,7 @@
 //!
 //! This crate has no dependency on a GUI, a GPU API, a filesystem layout or any
 //! computer-vision library. It describes images, features, homographies,
-//! projects, stitching plans and the ports (traits) that adapters implement.
+//! film rolls, panoramas, stitching plans and the ports (traits) that adapters implement.
 //!
 //! The dependency direction is always:
 //!
@@ -18,9 +18,10 @@ pub mod features;
 pub mod geometry;
 pub mod image;
 pub mod metadata;
+pub mod naming;
 pub mod ports;
-pub mod project;
 pub mod quality;
+pub mod roll;
 pub mod stitch;
 
 pub use edit::{
@@ -32,13 +33,16 @@ pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
 pub use geometry::{Homography, Point};
 pub use image::{GrayImage, RgbaImage};
 pub use metadata::PhotoMetadata;
+pub use naming::{default_name, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, Compositor, FeatureExtractor, FeatureMatcher, HomographyEstimator, ImageRepository,
     LoadEstimate, LoadedImage, NoProgress, ProgressSink, Renderer, SaveOptions, SharedCompositor,
     SharedEstimator, SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
 };
-pub use project::{ImageId, ImageLocator, Project, SourceImage, MAX_IMAGES};
 pub use quality::{laplacian_variance, FocusMap};
+pub use roll::{
+    ImageId, ImageLocator, Panorama, PanoramaId, Roll, RollItem, SourceImage, MAX_PANORAMA_FRAMES,
+};
 pub use stitch::{
     ColorCurve, HomographyEstimate, ImagePlacement, PairDiagnostics, StitchDiagnostics,
     StitchOptions, StitchProgress, StitchResult, StitchStage, WarpLayer, WarpOptions,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::features::{FeatureMatch, FeatureSet};
 use crate::image::{GrayImage, RgbaImage};
 use crate::metadata::PhotoMetadata;
-use crate::project::ImageLocator;
+use crate::roll::ImageLocator;
 use crate::stitch::{HomographyEstimate, StitchOptions, StitchProgress, WarpLayer, WarpOptions};
 use crate::CoreResult;
 
@@ -21,8 +21,8 @@ pub struct LoadedImage {
     pub jpeg_quality: Option<u8>,
 }
 
-/// Quality used when a source does not provide a better setting.
-pub const DEFAULT_JPEG_QUALITY: u8 = 90;
+/// JPEG quality of an export unless the user picks another.
+pub const DEFAULT_JPEG_QUALITY: u8 = 95;
 
 /// Encoder settings for an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

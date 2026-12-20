@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::geometry::Homography;
 use crate::image::RgbaImage;
-use crate::project::ImageId;
+use crate::roll::ImageId;
 
 /// Tunable parameters for the whole registration/compositing pipeline.
 #[derive(Clone, Debug, PartialEq)]

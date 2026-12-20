@@ -13,51 +13,99 @@ pub(crate) fn apply(ctx: &egui::Context) {
     ctx.style_mut_of(Theme::Dark, |style| configure(style, &Palette::DARK));
 }
 
-struct Palette {
+/// Colors of the mockup, per appearance.
+pub(crate) struct Palette {
     dark: bool,
-    window: Color32,
-    panel: Color32,
-    field: Color32,
-    control: Color32,
-    control_hover: Color32,
-    control_active: Color32,
-    separator: Color32,
-    text: Color32,
-    secondary: Color32,
-    accent: Color32,
-    stripe: Color32,
+    pub(crate) window: Color32,
+    pub(crate) toolbar: Color32,
+    pub(crate) sidebar: Color32,
+    pub(crate) inspector: Color32,
+    pub(crate) canvas: Color32,
+    pub(crate) hud: Color32,
+    pub(crate) group: Color32,
+    pub(crate) field: Color32,
+    pub(crate) control: Color32,
+    pub(crate) control_hover: Color32,
+    pub(crate) control_active: Color32,
+    pub(crate) segment: Color32,
+    pub(crate) separator: Color32,
+    pub(crate) text: Color32,
+    pub(crate) secondary: Color32,
+    pub(crate) tertiary: Color32,
+    pub(crate) selection: Color32,
+}
+
+/// The system accent color, for prominent buttons and selected glyphs.
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
+
+const fn white(alpha: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+}
+
+const fn black(alpha: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(0, 0, 0, alpha)
+}
+
+/// The accent color with `alpha`, premultiplied.
+const fn accent(alpha: u16) -> Color32 {
+    Color32::from_rgba_premultiplied(
+        (10 * alpha / 255) as u8,
+        (132 * alpha / 255) as u8,
+        (255 * alpha / 255) as u8,
+        alpha as u8,
+    )
 }
 
 impl Palette {
     const LIGHT: Self = Self {
         dark: false,
         window: Color32::from_rgb(236, 236, 236),
-        panel: Color32::from_rgb(246, 246, 246),
+        toolbar: Color32::from_rgb(244, 244, 245),
+        sidebar: Color32::from_rgb(232, 232, 234),
+        inspector: Color32::from_rgb(246, 246, 246),
+        canvas: Color32::from_rgb(217, 217, 219),
+        hud: Color32::from_rgba_premultiplied(195, 195, 197, 199),
+        group: black(13),
         field: Color32::WHITE,
-        control: Color32::WHITE,
-        control_hover: Color32::from_rgb(245, 245, 245),
-        control_active: Color32::from_rgb(222, 222, 222),
-        separator: Color32::from_rgb(212, 212, 212),
+        control: black(15),
+        control_hover: black(26),
+        control_active: black(38),
+        segment: Color32::WHITE,
+        separator: black(26),
         text: Color32::from_rgb(29, 29, 31),
         secondary: Color32::from_rgb(110, 110, 115),
-        accent: Color32::from_rgb(0, 122, 255),
-        stripe: Color32::from_rgb(244, 245, 245),
+        tertiary: Color32::from_rgb(174, 174, 178),
+        selection: accent(46),
     };
 
     const DARK: Self = Self {
         dark: true,
         window: Color32::from_rgb(30, 30, 30),
-        panel: Color32::from_rgb(40, 40, 40),
-        field: Color32::from_rgb(30, 30, 30),
-        control: Color32::from_rgb(70, 70, 72),
-        control_hover: Color32::from_rgb(84, 84, 86),
-        control_active: Color32::from_rgb(100, 100, 102),
-        separator: Color32::from_rgb(58, 58, 58),
+        toolbar: Color32::from_rgb(42, 42, 44),
+        sidebar: Color32::from_rgb(44, 44, 46),
+        inspector: Color32::from_rgb(38, 38, 40),
+        canvas: Color32::from_rgb(20, 20, 20),
+        hud: Color32::from_rgba_premultiplied(22, 22, 23, 184),
+        group: white(18),
+        field: white(15),
+        control: white(26),
+        control_hover: white(41),
+        control_active: white(56),
+        segment: Color32::from_rgb(99, 99, 102),
+        separator: white(23),
         text: Color32::from_rgb(242, 242, 247),
         secondary: Color32::from_rgb(152, 152, 157),
-        accent: Color32::from_rgb(10, 132, 255),
-        stripe: Color32::from_rgb(46, 46, 46),
+        tertiary: Color32::from_rgb(99, 99, 102),
+        selection: accent(82),
     };
+}
+
+pub(crate) fn palette(visuals: &egui::Visuals) -> &'static Palette {
+    if visuals.dark_mode {
+        &Palette::DARK
+    } else {
+        &Palette::LIGHT
+    }
 }
 
 fn configure(style: &mut egui::Style, palette: &Palette) {
@@ -84,12 +132,15 @@ fn configure(style: &mut egui::Style, palette: &Palette) {
 
     let spacing = &mut style.spacing;
     spacing.item_spacing = egui::vec2(8.0, 6.0);
-    spacing.button_padding = egui::vec2(10.0, 3.0);
-    spacing.interact_size.y = 22.0;
+    spacing.button_padding = egui::vec2(10.0, 4.0);
+    spacing.interact_size = egui::vec2(24.0, 24.0);
     spacing.window_margin = egui::Margin::same(14);
-    spacing.menu_margin = egui::Margin::same(6);
+    spacing.menu_margin = egui::Margin::same(5);
     spacing.slider_width = 150.0;
+    spacing.slider_rail_height = 4.0;
     spacing.combo_width = 140.0;
+    spacing.icon_width = 14.0;
+    spacing.icon_width_inner = 8.0;
 
     let visuals = &mut style.visuals;
     *visuals = if palette.dark {
@@ -97,25 +148,40 @@ fn configure(style: &mut egui::Style, palette: &Palette) {
     } else {
         egui::Visuals::light()
     };
-    visuals.window_fill = palette.window;
-    visuals.panel_fill = palette.panel;
+    visuals.window_fill = palette.inspector;
+    visuals.panel_fill = palette.window;
     visuals.extreme_bg_color = palette.field;
     visuals.text_edit_bg_color = Some(palette.field);
-    visuals.faint_bg_color = palette.stripe;
+    visuals.faint_bg_color = palette.group;
+    visuals.code_bg_color = palette.field;
     visuals.override_text_color = None;
-    visuals.hyperlink_color = palette.accent;
-    visuals.selection.bg_fill = palette.accent;
-    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.hyperlink_color = ACCENT;
+    visuals.selection.bg_fill = palette.selection;
+    visuals.selection.stroke = Stroke::new(1.0, palette.text);
+    visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.window_stroke = Stroke::new(1.0, palette.separator);
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 20],
+        blur: 60,
+        spread: 0,
+        color: Color32::from_black_alpha(if palette.dark { 140 } else { 46 }),
+    };
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_black_alpha(64),
+    };
     visuals.slider_trailing_fill = true;
-    visuals.striped = true;
+    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
+    visuals.striped = false;
+    visuals.indent_has_left_vline = false;
+    visuals.collapsing_header_frame = false;
 
-    let control_stroke = Stroke::new(1.0, palette.separator);
     let widgets = &mut visuals.widgets;
-    widgets.noninteractive.bg_fill = palette.panel;
-    widgets.noninteractive.weak_bg_fill = palette.panel;
+    widgets.noninteractive.bg_fill = palette.window;
+    widgets.noninteractive.weak_bg_fill = palette.window;
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, palette.separator);
     widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.text);
     widgets.noninteractive.corner_radius = CornerRadius::same(6);
@@ -127,12 +193,13 @@ fn configure(style: &mut egui::Style, palette: &Palette) {
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = control_stroke;
+        state.bg_stroke = Stroke::NONE;
         state.fg_stroke = Stroke::new(1.0, palette.text);
         state.corner_radius = CornerRadius::same(6);
         state.expansion = 0.0;
     }
-    widgets.inactive.fg_stroke = Stroke::new(1.0, palette.text);
+    // The slider rail uses the inactive fill; the thumb is white as on macOS.
+    widgets.inactive.bg_fill = palette.control;
     visuals.weak_text_color = Some(palette.secondary);
 }
 

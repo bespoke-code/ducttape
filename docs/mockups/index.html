@@ -1,0 +1,1178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scan to Image — HIG redesign mockups</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+  --accent:#0a84ff;
+}
+.dark{
+  --window:#1e1e1e; --sidebar:rgba(44,44,46,.92); --inspector:#262628; --canvas:#141414;
+  --toolbar:#2a2a2c; --separator:rgba(255,255,255,.09); --label:#f2f2f7; --secondary:#98989d;
+  --tertiary:#636366; --control:rgba(255,255,255,.10); --control-hover:rgba(255,255,255,.16);
+  --field:rgba(255,255,255,.06); --selection:rgba(10,132,255,.32); --group:rgba(255,255,255,.07);
+  --hud:rgba(30,30,32,.72); --shadow:0 20px 60px rgba(0,0,0,.55);
+}
+.light{
+  --window:#ececec; --sidebar:rgba(232,232,234,.94); --inspector:#f6f6f6; --canvas:#d9d9db;
+  --toolbar:#f4f4f5; --separator:rgba(0,0,0,.10); --label:#1d1d1f; --secondary:#6e6e73;
+  --tertiary:#aeaeb2; --control:rgba(0,0,0,.06); --control-hover:rgba(0,0,0,.10);
+  --field:#fff; --selection:rgba(10,132,255,.18); --group:rgba(0,0,0,.05);
+  --hud:rgba(250,250,252,.78); --shadow:0 20px 60px rgba(0,0,0,.18);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:13px/1.35 var(--font);background:#0b0b0c;color:#e5e5ea;-webkit-font-smoothing:antialiased}
+body.page-light{background:#c9cbd0;color:#1d1d1f}
+
+/* ---------- page chrome (not part of the app) ---------- */
+.page{max-width:1400px;margin:0 auto;padding:28px 28px 60px}
+.page h1{font-size:22px;font-weight:600;margin:0 0 4px}
+.page .lede{color:#8e8e93;margin:0 0 18px;max-width:900px}
+.switch{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
+.switch button{font:inherit;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;
+  padding:7px 14px;border-radius:8px;cursor:pointer}
+.switch button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.switch .spacer{flex:1}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-top:22px}
+.note{border:1px solid rgba(128,128,128,.25);border-radius:12px;padding:14px 16px}
+.note h3{margin:0 0 6px;font-size:14px}
+.note ul{margin:0;padding-left:18px;color:#a1a1a6}
+body.page-light .note ul{color:#48484a}
+.note li{margin:3px 0}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:rgba(10,132,255,.18);color:#5eb0ff;margin-right:4px}
+body.page-light .tag{color:#0060d0}
+
+/* ---------- window ---------- */
+.win{height:820px;border-radius:12px;overflow:hidden;background:var(--window);color:var(--label);
+  box-shadow:var(--shadow);border:1px solid var(--separator);display:flex;flex-direction:column;position:relative}
+.mock{display:none}.mock.on{display:block}
+
+/* toolbar (unified title bar) */
+.toolbar{height:52px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px 0 14px;
+  background:var(--toolbar);border-bottom:1px solid var(--separator);position:relative;z-index:3}
+.traffic{display:flex;gap:8px;margin-right:14px}
+.traffic i{width:12px;height:12px;border-radius:50%;display:block}
+.traffic i:nth-child(1){background:#ff5f57}.traffic i:nth-child(2){background:#febc2e}.traffic i:nth-child(3){background:#28c840}
+.title{display:flex;flex-direction:column;line-height:1.15;margin:0 10px 0 4px;min-width:0}
+.title b{font-weight:600;font-size:13px}
+.title span{font-size:11px;color:var(--secondary);white-space:nowrap}
+.flex{flex:1}
+.group{display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--group)}
+.tb{width:32px;height:28px;border:0;border-radius:7px;background:transparent;color:var(--label);display:grid;place-items:center;cursor:default;position:relative}
+.tb:hover{background:var(--control-hover)}
+.tb.on{background:var(--selection);color:var(--accent)}
+.tb.wide{width:auto;padding:0 10px;gap:6px;display:flex;align-items:center;font:inherit;font-size:13px}
+.tb[disabled]{color:var(--tertiary)}
+.tb .caret{width:8px;height:8px;margin-left:-2px}
+.prominent{height:28px;border:0;border-radius:7px;padding:0 14px;background:var(--accent);color:#fff;font:inherit;font-weight:500;display:flex;align-items:center;gap:6px}
+.btn{height:24px;border:0;border-radius:6px;padding:0 10px;background:var(--control);color:var(--label);font:inherit;display:inline-flex;align-items:center;gap:5px}
+.btn:hover{background:var(--control-hover)}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.full{width:100%;justify-content:center;height:28px}
+.vsep{width:1px;height:20px;background:var(--separator);margin:0 6px}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s{width:13px;height:13px}
+[data-tip]:hover::after{content:attr(data-tip);position:absolute;top:34px;left:50%;transform:translateX(-50%);
+  background:#3a3a3c;color:#fff;font-size:11px;padding:3px 7px;border-radius:5px;white-space:nowrap;z-index:20;pointer-events:none}
+
+/* body */
+.body{flex:1;display:flex;min-height:0}
+.sidebar{width:256px;flex:none;background:var(--sidebar);border-right:1px solid var(--separator);display:flex;flex-direction:column;overflow:auto}
+.sb-head{font-size:11px;font-weight:600;color:var(--secondary);padding:14px 14px 6px;display:flex;align-items:center;justify-content:space-between}
+.sb-row{display:flex;align-items:center;gap:10px;margin:1px 8px;padding:5px 6px;border-radius:7px}
+.sb-row.sel{background:var(--selection)}
+.sb-row .meta{display:flex;flex-direction:column;min-width:0}
+.sb-row .meta b{font-weight:500;font-size:13px}
+.sb-row .meta span{font-size:11px;color:var(--secondary)}
+.sb-row .badge{margin-left:auto;font-size:10px;color:var(--secondary);border:1px solid var(--separator);border-radius:4px;padding:0 4px}
+.sb-row .handle{margin-left:auto;color:var(--tertiary)}
+.thumb{flex:none;width:34px;height:48px;border-radius:3px;background-image:url(../example-input.jpg);
+  background-size:310.9% auto;background-position-y:50%;box-shadow:0 0 0 1px var(--separator)}
+.thumb.f1{background-position-x:.86%}.thumb.f2{background-position-x:50%}.thumb.f3{background-position-x:99.1%}
+.thumb.neg{filter:invert(1) sepia(.45) saturate(1.6) hue-rotate(-12deg) brightness(.95)}
+.thumb.pano{width:48px;height:34px;background-image:url(../example-output.jpg);background-size:cover;background-position:center}
+.drop{margin:10px 12px;border:1.5px dashed var(--separator);border-radius:10px;padding:14px;text-align:center;color:var(--secondary);font-size:12px}
+
+.canvas{flex:1;min-width:0;background:var(--canvas);position:relative;display:grid;place-items:center;overflow:hidden}
+.photo{max-width:86%;max-height:82%;box-shadow:0 8px 30px rgba(0,0,0,.4);display:block}
+.photo.neg{filter:invert(1) sepia(.45) saturate(1.6) hue-rotate(-12deg) brightness(.95)}
+.hud{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;
+  padding:4px;border-radius:12px;background:var(--hud);backdrop-filter:blur(20px) saturate(1.6);-webkit-backdrop-filter:blur(20px) saturate(1.6);
+  border:1px solid var(--separator);box-shadow:0 6px 20px rgba(0,0,0,.25)}
+.hud .pct{font-size:12px;color:var(--secondary);min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+.hud.top{bottom:auto;top:14px}
+.chip{position:absolute;top:14px;left:14px;font-size:11px;padding:3px 8px;border-radius:6px;background:var(--hud);backdrop-filter:blur(12px);color:var(--secondary);border:1px solid var(--separator)}
+
+.inspector{width:300px;flex:none;background:var(--inspector);border-left:1px solid var(--separator);display:flex;flex-direction:column;min-height:0}
+.insp-tabs{padding:10px 12px;border-bottom:1px solid var(--separator);display:flex;justify-content:center}
+.insp-scroll{flex:1;overflow:auto;padding-bottom:20px}
+.seg{display:inline-flex;background:var(--control);border-radius:7px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--label);font:inherit;font-size:12px;padding:3px 12px;border-radius:5px;min-width:52px;display:grid;place-items:center}
+.seg button.on{background:var(--field);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.dark .seg button.on{background:#636366}
+.seg.full{display:flex;width:100%}.seg.full button{flex:1;min-width:0}
+.seg.icons button{min-width:36px;padding:3px 8px}
+
+.histo{margin:12px 14px 4px;height:84px;border-radius:6px;background:var(--field);position:relative;overflow:hidden}
+.histo svg{position:absolute;inset:0;width:100%;height:100%}
+.dark .hch{mix-blend-mode:screen}.light .hch{mix-blend-mode:multiply;fill-opacity:.55}
+.histo .clip{position:absolute;top:6px;font-size:10px;color:var(--secondary)}
+.histo-info{display:flex;justify-content:space-between;margin:0 14px 6px;font-size:11px;color:var(--secondary);font-variant-numeric:tabular-nums}
+
+details.sec{border-top:1px solid var(--separator)}
+details.sec>summary{list-style:none;display:flex;align-items:center;gap:6px;padding:10px 14px;font-weight:600;font-size:13px;cursor:default}
+details.sec>summary::-webkit-details-marker{display:none}
+details.sec>summary .chev{transition:transform .15s;color:var(--secondary)}
+details.sec[open]>summary .chev{transform:rotate(90deg)}
+details.sec>summary .act{margin-left:auto;display:flex;gap:2px;font-weight:400}
+details.sec>summary .act .tb{width:24px;height:22px}
+.sec-body{padding:0 14px 12px}
+.row{display:flex;align-items:center;gap:8px;min-height:28px}
+.row label{width:84px;flex:none;color:var(--secondary);font-size:12px;text-align:right}
+.row .grow{flex:1;min-width:0}
+.row.stack{flex-direction:column;align-items:stretch}
+.toggle{width:30px;height:18px;border-radius:9px;background:var(--control);position:relative;flex:none}
+.toggle.on{background:#30d158}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .15s}
+.toggle.on::after{left:14px}
+.swatch{width:22px;height:22px;border-radius:5px;background:#c47a46;box-shadow:inset 0 0 0 1px rgba(0,0,0,.25)}
+.value{width:52px;height:22px;border-radius:5px;background:var(--field);border:1px solid var(--separator);color:var(--label);font:inherit;font-size:12px;text-align:right;padding:0 6px;font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--accent) var(--p,50%),var(--control) var(--p,50%));outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:8px;height:16px;border-radius:4px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.3),0 1px 3px rgba(0,0,0,.35)}
+.slider-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-top:6px}
+.slider-head span{color:var(--secondary)}
+.hint{font-size:11px;color:var(--secondary);margin:4px 0 0}
+.pillrow{display:flex;gap:6px;flex-wrap:wrap}
+.curve{width:100%;aspect-ratio:1/1;border-radius:6px;background:var(--field);margin-top:8px;display:block}
+.select{height:24px;border-radius:6px;background:var(--control);border:0;color:var(--label);font:inherit;padding:0 8px;display:inline-flex;align-items:center;gap:6px;width:100%;justify-content:space-between}
+.field{height:24px;border-radius:5px;background:var(--field);border:1px solid var(--separator);color:var(--label);font:inherit;font-size:12px;padding:0 7px;width:100%}
+.field::placeholder{color:var(--tertiary)}
+.progress{height:4px;border-radius:2px;background:var(--control);overflow:hidden;width:120px}
+.progress i{display:block;height:100%;width:62%;background:var(--accent)}
+.kbd{font-size:11px;color:var(--secondary)}
+.popover{position:absolute;z-index:12;width:300px;background:var(--inspector);border:1px solid var(--separator);border-radius:12px;box-shadow:var(--shadow);padding:12px}
+.popover::before{content:"";position:absolute;top:-7px;right:28px;width:12px;height:12px;background:var(--inspector);border-left:1px solid var(--separator);border-top:1px solid var(--separator);transform:rotate(45deg)}
+.popover h4{margin:0 0 8px;font-size:13px}
+.callout{position:absolute;z-index:11;top:46px;transform:translateX(-50%);background:#ffd60a;color:#1d1d1f;font-size:11px;font-weight:600;padding:2px 7px;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,.35);pointer-events:none;white-space:nowrap}
+
+/* crop overlay (modal editing state) */
+.crop-frame{position:absolute;inset:14% 16% 16% 15%;border:1px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.5)}
+.crop-frame::before,.crop-frame::after{content:"";position:absolute;inset:33.3% 0;border-top:1px solid rgba(255,255,255,.35);border-bottom:1px solid rgba(255,255,255,.35)}
+.crop-frame i{position:absolute;width:14px;height:14px;border:3px solid #fff}
+.crop-frame i:nth-child(1){left:-3px;top:-3px;border-right:0;border-bottom:0}
+.crop-frame i:nth-child(2){right:-3px;top:-3px;border-left:0;border-bottom:0}
+.crop-frame i:nth-child(3){left:-3px;bottom:-3px;border-right:0;border-top:0}
+.crop-frame i:nth-child(4){right:-3px;bottom:-3px;border-left:0;border-top:0}
+.photo-wrap{position:relative;display:inline-block;max-width:86%;max-height:82%}
+.photo-wrap .photo{max-width:100%;max-height:100%}
+.toolbar.editing{background:linear-gradient(0deg,rgba(255,214,10,.06),rgba(255,214,10,.06)),var(--toolbar)}
+
+/* grouped sidebar (outline) */
+.sb-head .acc{display:flex;gap:2px;align-items:center}
+.sb-head .acc .tb{width:24px;height:20px}
+.sb-head .acc .link{border:0;background:transparent;color:var(--accent);font:inherit;font-size:11px;font-weight:600;padding:2px 4px;border-radius:4px}
+.sb-head .acc .link:hover{background:var(--control)}
+.sb-row{cursor:default;user-select:none}
+.sb-row.grp .disc{width:16px;height:16px;border:0;background:transparent;color:var(--secondary);display:grid;place-items:center;padding:0;margin-right:-4px;flex:none}
+.sb-row.grp .disc svg{transition:transform .15s}
+.sb-row.grp.open .disc svg{transform:rotate(90deg)}
+.sb-row.child{margin-left:30px}
+.sb-row.child .thumb{width:26px;height:37px}
+.sb-row .ord{font-size:10px;color:var(--secondary);width:12px;text-align:right;flex:none;font-variant-numeric:tabular-nums}
+.sb-row .meta{flex:1}
+.sb-row .meta b,.sb-row .meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sb-row .meta span{display:flex;align-items:center;gap:4px}
+.sb-row .stat{margin-left:auto;flex:none;display:grid;place-items:center}
+.sb-row.drop-target{box-shadow:inset 0 0 0 2px var(--accent)}
+.sb-row.drop-before{box-shadow:inset 0 2px 0 var(--accent)}
+.stack{position:relative;width:48px;height:34px;flex:none}
+.stack .thumb{position:absolute;width:20px;height:29px;top:2px}
+.stack .thumb:nth-child(1){left:2px;transform:rotate(-6deg)}
+.stack .thumb:nth-child(2){left:14px;z-index:1}
+.stack .thumb:nth-child(3){left:26px;transform:rotate(6deg)}
+.ok{color:#30d158}.warn{color:#ffd60a}.light .warn{color:#b38600}
+.mini{width:44px;height:3px;border-radius:2px;background:var(--control);overflow:hidden;display:inline-block}
+.mini i{display:block;height:100%;background:var(--accent)}
+.spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--control);border-top-color:var(--accent);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.menu{position:fixed;z-index:50;min-width:250px;padding:5px;border-radius:9px;background:var(--hud);backdrop-filter:blur(24px) saturate(1.6);-webkit-backdrop-filter:blur(24px) saturate(1.6);border:1px solid var(--separator);box-shadow:var(--shadow);font-size:13px;color:var(--label)}
+.menu .mi{display:flex;justify-content:space-between;gap:20px;padding:3px 10px;border-radius:5px}
+.menu .mi:not(.dis):hover{background:var(--accent);color:#fff}
+.menu .mi:not(.dis):hover .k{color:#fff}
+.menu .mi.dis{color:var(--tertiary)}
+.menu .k{color:var(--secondary)}
+.menu hr{border:0;border-top:1px solid var(--separator);margin:4px 8px}
+.menu .mh{font-size:11px;font-weight:600;color:var(--secondary);padding:4px 10px 2px}
+.stage{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+.stage .strip{display:flex;gap:6px}
+.stage .strip .thumb{width:150px;height:218px;border-radius:2px}
+.stage .strip.dim{opacity:.45}
+.thumb.tile{background-image:url(../example-output.jpg);width:48px;height:34px}
+.sb-row.child .thumb.tile{width:37px;height:26px}
+.stack .thumb.tile{width:26px;height:18px;top:8px}
+.stage .thumb.cell{width:220px;height:147px}
+.stage .bigtile{width:600px;height:400px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+.stage .big{width:380px;height:552px;border-radius:2px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+.card{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 18px;border-radius:12px;background:var(--hud);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid var(--separator);text-align:center;max-width:360px}
+.card b{font-size:14px}.card p{margin:0;color:var(--secondary);font-size:12px}
+.card .btns{display:flex;gap:8px;margin-top:4px}
+.card .btn{height:28px;padding:0 14px}
+
+/* B: collection of panorama stacks */
+.coll{height:122px;flex:none;display:flex;align-items:flex-end;gap:14px;padding:8px 0 10px 14px;background:var(--sidebar);border-bottom:1px solid var(--separator);overflow-x:auto;overflow-y:hidden}
+.ci{flex:none;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11px;color:var(--secondary);position:relative;user-select:none;cursor:default;transition:opacity .2s}
+.ci .lbl{max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ci .lbl b{color:var(--label);font-weight:500}
+.tilebox{position:relative;height:72px;display:flex;align-items:center;justify-content:center;border-radius:6px}
+.ci.sel>.tilebox{outline:2px solid var(--accent);outline-offset:3px}
+.bstack{position:relative;width:96px;height:72px}
+.bstack>div{position:absolute;inset:0;display:grid;place-items:center}
+.bstack .bthumb{box-shadow:0 0 0 1px var(--separator),0 2px 6px rgba(0,0,0,.35)}
+.bstack>div:nth-child(1){transform:rotate(-7deg) translateX(-6px)}
+.bstack>div:nth-child(2){transform:rotate(5deg) translateX(6px)}
+.bthumb{border-radius:3px;box-shadow:0 0 0 1px var(--separator);flex:none}
+.bthumb.sel{outline:2px solid var(--accent);outline-offset:2px}
+.pill:empty{display:none}
+.pill{position:absolute;right:-8px;top:-8px;min-width:22px;height:22px;border-radius:11px;background:var(--inspector);display:grid;place-items:center;box-shadow:0 0 0 1px var(--separator),0 1px 3px rgba(0,0,0,.3);z-index:2}
+.count{position:absolute;left:4px;bottom:4px;font-size:10px;font-weight:600;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;padding:0 4px;z-index:2}
+.cluster{flex:none;display:flex;flex-direction:column;gap:5px;padding:5px 10px 6px;border-radius:12px;background:var(--group);box-shadow:inset 0 0 0 1px var(--separator)}
+.cluster.fresh{animation:grow .2s ease-out}
+@keyframes grow{from{opacity:0;transform:scaleX(.9)}to{opacity:1;transform:none}}
+.cluster .ch{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--secondary)}
+.cluster .ch b{color:var(--label);font-weight:600}
+.cluster .ch button{border:0;background:transparent;color:var(--secondary);padding:0;display:grid;place-items:center}
+.cluster .cf{display:flex;gap:6px;align-items:center;height:72px}
+.cluster .eq{color:var(--tertiary);font-size:16px;margin:0 2px}
+.coll .tail{position:sticky;right:0;margin-left:auto;align-self:stretch;display:flex;align-items:center;gap:8px;padding:0 14px 0 24px;background:linear-gradient(90deg,transparent,var(--sidebar) 22px)}
+.addtile{width:46px;height:64px;border-radius:5px;border:1.5px dashed var(--separator);display:grid;place-items:center;color:var(--secondary);flex:none}
+.notif{position:absolute;top:62px;right:14px;width:330px;padding:10px 12px;border-radius:14px;background:var(--hud);backdrop-filter:blur(30px) saturate(1.6);-webkit-backdrop-filter:blur(30px) saturate(1.6);border:1px solid var(--separator);box-shadow:var(--shadow);display:flex;gap:10px;z-index:30;animation:grow .25s ease-out}
+.notif .app{width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#ff9f0a,#ff375f);display:grid;place-items:center;color:#fff;flex:none}
+.notif b{font-size:13px}.notif p{margin:2px 0 0;font-size:12px;color:var(--secondary)}
+.notif .ctx{position:absolute;top:-18px;right:4px;font-size:10px;color:#8e8e93}
+
+/* drop feedback: the label says what the drop will do */
+.dropping{outline:2px solid var(--accent)!important;outline-offset:2px;position:relative}
+.dropping::after{content:attr(data-hint);position:absolute;right:4px;top:4px;background:var(--accent);color:#fff;font-size:10px;font-weight:600;padding:1px 7px;border-radius:8px;white-space:nowrap;z-index:6;pointer-events:none}
+/* roll name in the title bar, renamed in place */
+.title b.roll{border-radius:4px;padding:0 3px;margin-left:-3px;cursor:text}
+.title b.roll:hover{background:var(--control)}
+.title input.rename{font:inherit;font-weight:600;width:150px;height:18px;border-radius:4px;border:0;outline:2px solid var(--accent);background:var(--field);color:var(--label);padding:0 3px;margin-left:-3px}
+/* export sheet: attached to the window, like a save panel */
+.scrim{position:absolute;inset:52px 0 0 0;background:rgba(0,0,0,.18);z-index:30}
+.sheet{position:absolute;top:52px;left:50%;transform:translateX(-50%);width:470px;z-index:31;background:var(--inspector);border:1px solid var(--separator);border-top:0;border-radius:0 0 12px 12px;box-shadow:var(--shadow);padding:16px 18px 14px;animation:sheet .18s ease-out}
+@keyframes sheet{from{transform:translate(-50%,-14px);opacity:0}}
+.sheet h3{margin:0 0 12px;font-size:13px}
+.sheet .row label{width:74px;text-align:right}
+.sheet .files{margin:10px 0 4px;border:1px solid var(--separator);border-radius:7px;background:var(--field);max-height:190px;overflow:auto;font-size:12px}
+.sheet .files div{display:flex;gap:8px;align-items:center;padding:3px 10px}
+.sheet .files div.dim{color:var(--tertiary)}
+.sheet .files .src{margin-left:auto;color:var(--secondary);font-size:11px}
+.sheet .files div.dim .src{color:var(--tertiary)}
+.sheet .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.sheet .foot .btn{height:26px;padding:0 16px}
+.sheet .path{font-size:11px;color:var(--secondary)}
+/* C: steps, content list, detail */
+.clist{width:248px;flex:none;border-right:1px solid var(--separator);background:var(--inspector);display:flex;flex-direction:column;min-height:0}
+.clist .lh{padding:12px 12px 8px 14px;display:flex;justify-content:space-between;align-items:center;font-weight:600;border-bottom:1px solid var(--separator)}
+.clist .lh span{font-size:11px;font-weight:400;color:var(--secondary)}
+.clist .lb{flex:1;overflow:auto;padding:4px 0}
+.crow{display:flex;gap:10px;align-items:center;padding:5px 8px;margin:1px 6px;border-radius:7px;user-select:none;cursor:default}
+.crow.sel{background:var(--selection)}
+.crow.dim{opacity:.5}
+.crow .meta{display:flex;flex-direction:column;min-width:0;flex:1}
+.crow .meta b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crow .meta span{font-size:11px;color:var(--secondary);display:flex;align-items:center;gap:4px}
+.crow .chk{width:14px;height:14px;border-radius:4px;background:var(--accent);display:grid;place-items:center;color:#fff;flex:none}
+.crow .chk.off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--tertiary)}
+.cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:14px;padding:20px;width:100%;align-self:stretch;overflow:auto;align-content:start}
+.cgrid .gi{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:var(--secondary)}
+.cgrid .gi{padding:6px;border-radius:8px}
+.cgrid .gi.sel{background:var(--selection)}
+.selwrap{display:inline-flex;outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+/* option B: filmstrip */
+.filmstrip{height:86px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;background:var(--sidebar);border-bottom:1px solid var(--separator);overflow-x:auto}
+.film{position:relative;height:62px;border-radius:4px;flex:none}
+.film .thumb{width:44px;height:62px;border-radius:4px}
+.film .thumb.pano{width:93px;height:62px}
+.film.sel{outline:2px solid var(--accent);outline-offset:2px}
+.film .n{position:absolute;left:3px;bottom:3px;font-size:10px;font-weight:600;color:#fff;background:rgba(0,0,0,.55);border-radius:3px;padding:0 4px}
+.film .mono{position:absolute;right:3px;top:3px;font-size:9px;color:#fff;background:rgba(0,0,0,.55);border-radius:3px;padding:0 3px}
+.film-add{width:44px;height:62px;border-radius:4px;border:1.5px dashed var(--separator);display:grid;place-items:center;color:var(--secondary);flex:none}
+.film-arrow{color:var(--tertiary);flex:none}
+.insp-iconbar{display:flex;justify-content:center;gap:4px;padding:8px;border-bottom:1px solid var(--separator)}
+
+/* option C: steps */
+.step{display:flex;align-items:center;gap:10px;margin:1px 8px;padding:6px 8px;border-radius:7px}
+.step.sel{background:var(--selection)}
+.step .dot{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600;flex:none;border:1.5px solid var(--tertiary);color:var(--secondary)}
+.step.done .dot{background:#30d158;border-color:#30d158;color:#fff}
+.step.sel .dot{border-color:var(--accent);color:var(--accent)}
+.step .st{display:flex;flex-direction:column}
+.step .st span{font-size:11px;color:var(--secondary)}
+.frames-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:0 14px}
+.frames-grid .thumb{width:100%;height:auto;aspect-ratio:44/64}
+.guide{margin:14px;padding:12px;border-radius:10px;background:var(--group)}
+.guide h3{margin:0 0 4px;font-size:15px}
+.guide p{margin:0;color:var(--secondary);font-size:12px}
+.nextbar{display:flex;gap:8px;margin-top:10px}
+.nextbar .btn{flex:1;justify-content:center;height:28px}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="sidebar" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11M3 5h1.2M3 7h1.2"/></symbol>
+    <symbol id="inspector" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11M11.8 5H13M11.8 7H13"/></symbol>
+    <symbol id="plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="minus" viewBox="0 0 16 16"><path d="M3 8h10"/></symbol>
+    <symbol id="photo-add" viewBox="0 0 16 16"><rect x="1.5" y="3" width="10" height="9" rx="1.5"/><path d="M1.5 10l3-3 3 3 1.5-1.5 2.5 2.5M13.5 1.5v4M11.5 3.5h4"/></symbol>
+    <symbol id="caret" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+    <symbol id="chev" viewBox="0 0 16 16"><path d="M6 3.5l4.5 4.5L6 12.5"/></symbol>
+    <symbol id="stitch" viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" rx="1.5"/><path d="M5.8 3.5v9M10.2 3.5v9"/></symbol>
+    <symbol id="arrange" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="8" height="8" rx="1.2"/><rect x="6.5" y="6.5" width="8" height="8" rx="1.2"/></symbol>
+    <symbol id="hand" viewBox="0 0 16 16"><path d="M5 8V3.5a1 1 0 012 0V7M7 7V2.5a1 1 0 012 0V7M9 7V3.5a1 1 0 012 0V8M11 8V5.5a1 1 0 012 0V10a4.5 4.5 0 01-4.5 4.5H8a4 4 0 01-3.2-1.6L2.6 10a1 1 0 011.6-1.2L5 9.8"/></symbol>
+    <symbol id="eyedropper" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3-1.5 1.5-3-3zM9 4l3 3-6.5 6.5H2.5v-3z"/></symbol>
+    <symbol id="eyedropper-black" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3-1.5 1.5-3-3zM9 4l3 3-6.5 6.5H2.5v-3z"/><circle cx="12.5" cy="12.5" r="2.3" fill="currentColor"/></symbol>
+    <symbol id="eyedropper-white" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3-1.5 1.5-3-3zM9 4l3 3-6.5 6.5H2.5v-3z"/><circle cx="12.5" cy="12.5" r="2.3"/></symbol>
+    <symbol id="crop" viewBox="0 0 16 16"><path d="M4 1.5V12h10.5M1.5 4H12v10.5"/></symbol>
+    <symbol id="rotl" viewBox="0 0 16 16"><path d="M3 6.5A5.5 5.5 0 118 13.5M3 2.5v4h4"/></symbol>
+    <symbol id="rotr" viewBox="0 0 16 16"><path d="M13 6.5A5.5 5.5 0 108 13.5M13 2.5v4H9"/></symbol>
+    <symbol id="compare" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 1v14"/><path d="M8 2.5h4.5a2 2 0 012 2v7a2 2 0 01-2 2H8z" fill="currentColor" opacity=".35"/></symbol>
+    <symbol id="share" viewBox="0 0 16 16"><path d="M8 1.5v8.5M5 4.5l3-3 3 3M4.5 7H3.5a1 1 0 00-1 1v5.5a1 1 0 001 1h9a1 1 0 001-1V8a1 1 0 00-1-1h-1"/></symbol>
+    <symbol id="zin" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.8"/><path d="M10.5 10.5l3.5 3.5M5 7h4M7 5v4"/></symbol>
+    <symbol id="zout" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.8"/><path d="M10.5 10.5l3.5 3.5M5 7h4"/></symbol>
+    <symbol id="fit" viewBox="0 0 16 16"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></symbol>
+    <symbol id="ellipsis" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><circle cx="5" cy="8" r=".6" fill="currentColor"/><circle cx="8" cy="8" r=".6" fill="currentColor"/><circle cx="11" cy="8" r=".6" fill="currentColor"/></symbol>
+    <symbol id="info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.2"/></symbol>
+    <symbol id="sliders" viewBox="0 0 16 16"><path d="M2 4h7M12 4h2M2 8h2M7 8h7M2 12h8M13 12h1"/><circle cx="10.5" cy="4" r="1.5"/><circle cx="5.5" cy="8" r="1.5"/><circle cx="11.5" cy="12" r="1.5"/></symbol>
+    <symbol id="curve" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M3.5 12.5C7 12 6 4 12.5 3.5"/></symbol>
+    <symbol id="gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
+    <symbol id="check" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></symbol>
+    <symbol id="wand" viewBox="0 0 16 16"><path d="M2 14l8-8M9 3l1-1.5M12.5 6.5L14 5.5M12 3.5l1-1M10.5 1.5v0M13.5 2.5"/><path d="M11 2.5l.4 1.6 1.6.4-1.6.4-.4 1.6-.4-1.6-1.6-.4 1.6-.4z" fill="currentColor"/></symbol>
+    <symbol id="contrast" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 1.8v12.4A6.2 6.2 0 018 1.8z" fill="currentColor"/></symbol>
+    <symbol id="sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></symbol>
+    <symbol id="film" viewBox="0 0 16 16"><rect x="2.5" y="1.5" width="11" height="13" rx="1.5"/><path d="M5 1.5v13M11 1.5v13M2.5 5H5M2.5 8H5M2.5 11H5M11 5h2.5M11 8h2.5M11 11h2.5"/></symbol>
+    <symbol id="folder" viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 011-1h3.5l1.5 1.5h6a1 1 0 011 1v6.5a1 1 0 01-1 1h-11a1 1 0 01-1-1z"/></symbol>
+    <symbol id="grip" viewBox="0 0 16 16"><path d="M4 5.5h8M4 8h8M4 10.5h8"/></symbol>
+    <symbol id="tag" viewBox="0 0 16 16"><path d="M1.5 8.3V2.5a1 1 0 011-1h5.8l6.2 6.2-6.8 6.8z"/><circle cx="5" cy="5" r="1"/></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+  <h1>Scan to Image — redesign mockups</h1>
+  <p class="lede">Three directions based on the Apple Human Interface Guidelines. All three keep every command in the menu bar
+  with shortcuts. Click the controls marked with a yellow label to see how they behave. Use the appearance switch to check
+  both light and dark mode, and the Debug switch to preview the stitching details that only appear with the debug option on (the real app follows the system setting; HIG asks for no in-app appearance setting).</p>
+
+  <div class="switch">
+    <button data-mock="a" class="on">A · Three-pane workspace</button>
+    <button data-mock="b">B · Filmstrip and focused canvas</button>
+    <button data-mock="c">C · Guided workflow</button>
+    <span class="spacer"></span>
+    <button id="debug">Debug: Off</button>
+    <button id="appearance">Appearance: Dark</button>
+  </div>
+
+  <!-- ===================================================== A ===================================================== -->
+  <section class="mock on" id="mock-a">
+    <div class="win dark" data-win>
+      <div class="toolbar" id="a-toolbar">
+        <div class="traffic"><i></i><i></i><i></i></div>
+        <button class="tb" data-tip="Hide Sidebar  ⌃⌘S"><svg class="i"><use href="#sidebar"/></svg></button>
+        <div class="title"><b class="roll" data-tip="Click to rename the roll">Roll 12</b><span id="a-sub"></span></div><div class="progress" id="a-prog" style="display:none"><i></i></div>
+
+        <div class="flex"></div>
+        <!-- group 1: project -->
+        <div class="group a-normal">
+          <button class="tb wide" data-tip="Add Images…  ⌘O / Open Folder…  ⇧⌘O"><svg class="i"><use href="#photo-add"/></svg><svg class="i caret"><use href="#caret"/></svg></button>
+        </div>
+        <!-- group 2: stitch -->
+        <div class="group a-normal">
+          <button class="tb wide" id="a-stitch-menu" data-tip="Stitch"><svg class="i"><use href="#stitch"/></svg><svg class="i caret"><use href="#caret"/></svg></button>
+        </div>
+        <!-- group 3: tools on the canvas -->
+        <div class="group a-normal" id="a-tools">
+          <button class="tb on" data-tip="Move and Zoom  H"><svg class="i"><use href="#hand"/></svg></button>
+          <button class="tb" data-tip="Pick Film Base  B"><svg class="i"><use href="#eyedropper"/></svg></button>
+          <button class="tb" data-tip="Pick Black Point"><svg class="i"><use href="#eyedropper-black"/></svg></button>
+          <button class="tb" data-tip="Pick White Point"><svg class="i"><use href="#eyedropper-white"/></svg></button>
+          <button class="tb" id="a-crop" data-tip="Crop  C"><svg class="i"><use href="#crop"/></svg></button>
+        </div>
+        <!-- crop editing state replaces the groups above -->
+        <div class="group a-editing" style="display:none">
+          <button class="tb" data-tip="Rotate Left  ⌘["><svg class="i"><use href="#rotl"/></svg></button>
+          <button class="tb" data-tip="Rotate Right  ⌘]"><svg class="i"><use href="#rotr"/></svg></button>
+        </div>
+        <div class="seg a-editing" style="display:none">
+          <button class="on">Free</button><button>3:2</button><button>4:5</button><button>1:1</button>
+        </div>
+        <div class="flex"></div>
+
+        <div class="group a-normal">
+          <button class="tb" data-tip="Show Original (hold)  O"><svg class="i"><use href="#compare"/></svg></button>
+          <button class="tb on" data-tip="Hide Inspector  ⌥⌘I"><svg class="i"><use href="#inspector"/></svg></button>
+        </div>
+        <button class="prominent a-normal" id="a-export"><svg class="i"><use href="#share"/></svg>Export</button>
+        <button class="btn a-editing" style="display:none;height:28px" id="a-crop-cancel">Cancel</button>
+        <button class="prominent a-editing" style="display:none" id="a-crop-done">Done</button>
+        <span class="callout" data-for="a-stitch-menu">Try: Stitch ▾</span>
+        <span class="callout" data-for="a-crop">Try: Crop</span>
+        <span class="callout" data-for="a-export">Try: Export</span>
+      </div>
+
+      <div class="body">
+        <aside class="sidebar" id="a-sidebar"></aside>
+
+        <main class="canvas">
+          <span class="chip" id="a-chip">100% · 4 812 × 3 208</span>
+          <div class="stage" id="a-stage"></div>
+          <div class="photo-wrap" id="a-photo"><img class="photo" src="../example-output.jpg" alt=""><div class="crop-frame" id="a-cropframe" style="display:none"><i></i><i></i><i></i><i></i></div></div>
+          <div class="hud">
+            <button class="tb" data-tip="Zoom Out  ⌘−"><svg class="i"><use href="#zout"/></svg></button>
+            <span class="pct">100%</span>
+            <button class="tb" data-tip="Zoom In  ⌘+"><svg class="i"><use href="#zin"/></svg></button>
+            <button class="tb" data-tip="Zoom to Fit  ⌘9"><svg class="i"><use href="#fit"/></svg></button>
+          </div>
+        </main>
+
+        <aside class="inspector">
+          <div class="insp-tabs"><div class="seg" data-seg="a-insp"><button class="on" data-pane="adjust">Adjust</button><button data-pane="info">Info</button><button data-pane="stitch">Stitch</button></div></div>
+          <div class="insp-scroll">
+            <div data-pane-body="adjust">
+              <div class="histo"><svg data-histo></svg></div>
+              <div class="histo-info"><span>Black 0.04</span><span>White 0.97</span></div>
+
+              <details class="sec" open>
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Negative<span class="act"><button class="tb" data-tip="Reset"><svg class="i s"><use href="#rotl"/></svg></button></span></summary>
+                <div class="sec-body">
+                  <div class="row"><label>Invert</label><div class="toggle on"></div></div>
+                  <div class="row"><label>Film</label><div class="grow"><div class="seg full"><button class="on">Color</button><button>B&amp;W</button></div></div></div>
+                  <div class="row"><label>Film base</label><div class="swatch"></div><button class="tb" data-tip="Pick Film Base"><svg class="i"><use href="#eyedropper"/></svg></button><button class="btn"><svg class="i s"><use href="#wand"/></svg>Auto</button></div>
+                </div>
+              </details>
+
+              <details class="sec" open>
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Light<span class="act"><button class="tb" data-tip="Reset"><svg class="i s"><use href="#rotl"/></svg></button></span></summary>
+                <div class="sec-body">
+                  <div class="row"><label>Tone range</label><button class="tb" data-tip="Pick Black Point"><svg class="i"><use href="#eyedropper-black"/></svg></button><button class="tb" data-tip="Pick White Point"><svg class="i"><use href="#eyedropper-white"/></svg></button><button class="btn"><svg class="i s"><use href="#wand"/></svg>Auto</button></div>
+                  <div class="slider-head"><span>Exposure</span><input class="value" value="+0.35"></div>
+                  <input type="range" value="58" style="--p:58%">
+                  <div class="slider-head"><span>Contrast</span><input class="value" value="0.120"></div>
+                  <input type="range" value="56" style="--p:56%">
+                </div>
+              </details>
+
+              <details class="sec">
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Levels &amp; Curves</summary>
+                <div class="sec-body">
+                  <div class="seg full icons"><button class="on">RGB</button><button>R</button><button>G</button><button>B</button></div>
+                  <svg class="curve" viewBox="0 0 100 100"><path d="M25 0V100M50 0V100M75 0V100M0 25H100M0 50H100M0 75H100" stroke="var(--separator)" stroke-width=".5"/><path d="M0 100 C30 92 40 45 100 0" fill="none" stroke="var(--label)" stroke-width="1.2"/><circle cx="38" cy="62" r="2" fill="var(--label)"/></svg>
+                  <div class="slider-head"><span>Gamma</span><input class="value" value="1.000"></div>
+                  <input type="range" value="40" style="--p:40%">
+                </div>
+              </details>
+
+              <details class="sec">
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Geometry</summary>
+                <div class="sec-body">
+                  <div class="row"><label>Rotate</label><button class="tb"><svg class="i"><use href="#rotl"/></svg></button><button class="tb"><svg class="i"><use href="#rotr"/></svg></button><input class="value" value="0.0°"></div>
+                  <div class="row"><label>Crop</label><button class="btn">Edit Crop…</button></div>
+                </div>
+              </details>
+
+              <div style="padding:12px 14px;border-top:1px solid var(--separator);display:flex;gap:8px">
+                <button class="btn" style="flex:1;justify-content:center">Copy to…</button>
+                <button class="btn" style="flex:1;justify-content:center">Reset All</button>
+              </div>
+            </div>
+
+            <div data-pane-body="info" style="display:none">
+              <details class="sec" open style="border-top:0">
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Camera &amp; Film</summary>
+                <div class="sec-body">
+                  <div class="row"><label>Camera</label><input class="field" placeholder="Nikon FM2"></div>
+                  <div class="row"><label>Lens</label><input class="field" placeholder="Nikkor 50mm f/1.8"></div>
+                  <div class="row"><label>Film</label><input class="field" value="Kodak Portra 400"></div>
+                  <div class="row"><label>ISO</label><input class="field" value="400"></div>
+                </div>
+              </details>
+              <details class="sec" open>
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Exposure</summary>
+                <div class="sec-body">
+                  <div class="row"><label>Aperture</label><input class="field" placeholder="f/2.8"></div>
+                  <div class="row"><label>Shutter</label><input class="field" placeholder="1/125"></div>
+                  <div class="row"><label>Focal length</label><input class="field" placeholder="50 mm"></div>
+                </div>
+              </details>
+              <details class="sec">
+                <summary><svg class="i s chev"><use href="#chev"/></svg>Date, Place &amp; Notes</summary>
+              </details>
+              <p class="hint" style="padding:0 14px">PNG, JPEG and WebP exports embed these details as EXIF.</p>
+            </div>
+
+            <div data-pane-body="stitch" style="display:none" id="a-stitch-pane"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><h3>Panoramas in the sidebar</h3><ul>
+        <li><span class="tag">Sidebars</span>Two levels only: panorama → its frames. Disclosure triangles collapse each panorama.</li>
+        <li>Each panorama shows its stitch status next to it: not stitched, waiting, progress, stitched, or no overlap found.</li>
+        <li>How the frames were shot (row or grid) is never shown or asked for. The stitcher works it out. Market Street was shot as a 2×2 grid.</li>
+        <li>Photos that need no stitching sit under Single Photos.</li>
+        <li>Try it: drag a single photo onto another single photo to make a new panorama. Drag onto a panorama or one of its photos to add it there, or onto Single Photos to take it out. A panorama left with one photo turns back into a single photo.</li>
+        <li>The same works from the keyboard and menus: ⌘-click, then right-click → New Panorama from Selection (⌥⌘G).</li>
+      </ul></div>
+      <div class="note"><h3>Batch stitching</h3><ul>
+        <li><span class="tag">Pull-down buttons</span>The Stitch toolbar item holds Stitch Panorama (⌘R), Stitch All Panoramas (⌥⌘R) and Rough Arrange.</li>
+        <li>Stitch All is also in the Panoramas section header. Stitching runs in the background; you keep editing.</li>
+        <li><span class="tag">Progress indicators</span>Overall progress next to the window title, per-panorama progress in its row.</li>
+        <li><span class="tag">Feedback</span>A failed panorama stays in the queue with a clear next step: Rough Arrange.</li>
+        <li>Stitch internals (pair matches, inliers, error, timings) and tuning go to the log. They show in the Stitch tab only when Settings ▸ Advanced ▸ Show Stitching Details is on. Use the Debug switch above to preview it.</li>
+      </ul></div>
+      <div class="note"><h3>Toolbar and inspector</h3><ul>
+        <li><span class="tag">Toolbars</span>Three groups: Add · Stitch · canvas tools. One prominent action: Export.</li>
+        <li><span class="tag">Modality</span>Crop is a temporary editing state with Cancel and Done.</li>
+        <li><span class="tag">Disclosure controls</span>Inspector tabs Adjust · Info · Stitch; the Stitch tab follows the selected panorama.</li>
+        <li>Copy to Panorama… copies develop settings to all frames of one panorama, or to everything.</li>
+      </ul></div>
+    </div>
+  </section>
+
+  <!-- ===================================================== B ===================================================== -->
+  <section class="mock" id="mock-b">
+    <div class="win dark" data-win>
+      <div class="toolbar">
+        <div class="traffic"><i></i><i></i><i></i></div>
+        <div class="title"><b class="roll" data-tip="Click to rename the roll">Roll 12</b><span id="b-sub"></span></div>
+        <div class="progress" id="b-prog" style="margin-left:4px;display:none"><i style="width:0"></i></div>
+        <div class="flex"></div>
+        <div class="group">
+          <button class="tb on" data-tip="Move and Zoom"><svg class="i"><use href="#hand"/></svg></button>
+          <button class="tb" data-tip="Pick Film Base"><svg class="i"><use href="#eyedropper"/></svg></button>
+          <button class="tb" data-tip="Pick Black Point"><svg class="i"><use href="#eyedropper-black"/></svg></button>
+          <button class="tb" data-tip="Pick White Point"><svg class="i"><use href="#eyedropper-white"/></svg></button>
+          <button class="tb" data-tip="Crop"><svg class="i"><use href="#crop"/></svg></button>
+          <button class="tb" data-tip="Rotate Left"><svg class="i"><use href="#rotl"/></svg></button>
+        </div>
+        <div class="flex"></div>
+        <div class="group">
+          <button class="tb" data-tip="Show Original"><svg class="i"><use href="#compare"/></svg></button>
+          <button class="tb on" data-tip="Hide Inspector"><svg class="i"><use href="#inspector"/></svg></button>
+        </div>
+        <button class="prominent" id="b-export"><svg class="i"><use href="#share"/></svg>Export</button>
+      </div>
+
+      <!-- collection under the toolbar: one stack per panorama, never at the window bottom -->
+      <div class="coll" id="b-coll"></div>
+
+      <div class="body">
+        <main class="canvas">
+          <span class="chip" id="b-chip"></span>
+          <div class="stage" id="b-stage" style="display:flex"></div>
+          <div class="hud">
+            <button class="tb"><svg class="i"><use href="#zout"/></svg></button><span class="pct">Fit</span>
+            <button class="tb"><svg class="i"><use href="#zin"/></svg></button><button class="tb"><svg class="i"><use href="#fit"/></svg></button>
+          </div>
+        </main>
+        <aside class="inspector" style="width:290px">
+          <div class="insp-iconbar"><div class="seg icons" data-seg="b-insp">
+            <button class="on" data-pane="b-adjust" data-tip="Adjust"><svg class="i"><use href="#sliders"/></svg></button>
+            <button data-pane="b-curves" data-tip="Levels &amp; Curves"><svg class="i"><use href="#curve"/></svg></button>
+            <button data-pane="b-info" data-tip="Info"><svg class="i"><use href="#tag"/></svg></button>
+          </div></div>
+          <div class="insp-scroll">
+            <div class="histo"><svg data-histo></svg></div>
+            <div data-pane-body="b-adjust">
+              <div class="sec-body" style="padding-top:8px">
+                <div class="row"><svg class="i"><use href="#film"/></svg><span class="grow">Invert negative</span><div class="toggle on"></div></div>
+                <div class="row"><svg class="i"><use href="#contrast"/></svg><span class="grow">Monochrome</span><div class="toggle"></div></div>
+                <div class="row"><div class="swatch"></div><span class="grow">Film base</span><button class="btn"><svg class="i s"><use href="#wand"/></svg>Auto</button></div>
+                <div class="slider-head"><span><svg class="i s" style="vertical-align:-2px"><use href="#sun"/></svg> Exposure</span><input class="value" value="+0.35"></div>
+                <input type="range" value="58" style="--p:58%">
+                <div class="slider-head"><span><svg class="i s" style="vertical-align:-2px"><use href="#contrast"/></svg> Contrast</span><input class="value" value="0.120"></div>
+                <input type="range" value="56" style="--p:56%">
+                <div style="display:flex;gap:8px;margin-top:14px"><button class="btn" style="flex:1;justify-content:center">Copy to All</button><button class="btn" style="flex:1;justify-content:center">Reset</button></div>
+              </div>
+            </div>
+            <div data-pane-body="b-curves" style="display:none"><div class="sec-body" style="padding-top:8px">
+              <div class="seg full"><button class="on">RGB</button><button>R</button><button>G</button><button>B</button></div>
+              <svg class="curve" viewBox="0 0 100 100"><path d="M25 0V100M50 0V100M75 0V100M0 25H100M0 50H100M0 75H100" stroke="var(--separator)" stroke-width=".5"/><path d="M0 100 C30 92 40 45 100 0" fill="none" stroke="var(--label)" stroke-width="1.2"/></svg>
+              <div class="slider-head"><span>Black</span><input class="value" value="0.040"></div><input type="range" value="4" style="--p:4%">
+              <div class="slider-head"><span>White</span><input class="value" value="0.970"></div><input type="range" value="97" style="--p:97%">
+              <div class="slider-head"><span>Gamma</span><input class="value" value="1.000"></div><input type="range" value="40" style="--p:40%">
+            </div></div>
+            <div data-pane-body="b-info" style="display:none"><div class="sec-body" style="padding-top:8px">
+              <div class="row"><label>Camera</label><input class="field" placeholder="Nikon FM2"></div>
+              <div class="row"><label>Film</label><input class="field" value="Kodak Portra 400"></div>
+              <div class="row"><label>ISO</label><input class="field" value="400"></div>
+            </div></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><h3>Panoramas as stacks</h3><ul>
+        <li><span class="tag">Collections</span>The strip is a standard one-row collection. Each panorama is one stack item, so the row stays short with many panoramas.</li>
+        <li>Click a stack to open it in place and see its frames; only one stack is open at a time. Opening and closing animate, as Collections asks for inserts and removals.</li>
+        <li>Single photos are plain items next to the stacks.</li>
+        <li>Try it: drag a single photo onto another single photo to make a new stack. Drag onto a stack to add a photo, from an open stack onto another stack to move it, or onto an empty part of the strip to take it out. A stack left with one photo turns back into a single photo.</li>
+        <li>Without dragging: ⌘-click, then right-click → Group as Panorama.</li>
+      </ul></div>
+      <div class="note"><h3>Batch stitching</h3><ul>
+        <li>Stitch All sits at the end of the strip, next to what it acts on, with the count of panoramas left.</li>
+        <li><span class="tag">Progress indicators</span>Each stack shows a circular, determinate indicator; the window title shows the total.</li>
+        <li><span class="tag">Notifications</span>If the app is in the background when the batch ends, a notification and a Dock badge report it. In the front, only the stacks change.</li>
+        <li><span class="tag">Context menus</span>No shortcuts in context menus; items that do not apply are hidden.</li>
+      </ul></div>
+      <div class="note"><h3>Trade-offs</h3><ul>
+        <li>Most room for the photo: no sidebar.</li>
+        <li>Names and status are shorter than in a sidebar row; the canvas card explains a selected stack.</li>
+        <li>Icon inspector tabs (Adjust · Levels &amp; Curves · Info) need tooltips.</li>
+      </ul></div>
+    </div>
+  </section>
+
+  <!-- ===================================================== C ===================================================== -->
+  <section class="mock" id="mock-c">
+    <div class="win dark" data-win>
+      <div class="toolbar">
+        <div class="traffic"><i></i><i></i><i></i></div>
+        <button class="tb"><svg class="i"><use href="#sidebar"/></svg></button>
+        <div class="title"><b class="roll" data-tip="Click to rename the roll">Roll 12</b><span id="c-sub"></span></div>
+        <div class="progress" id="c-prog" style="margin-left:4px;display:none"><i style="width:0"></i></div>
+        <div class="flex"></div>
+        <div class="group" id="c-tools"></div>
+        <div class="flex"></div>
+        <div class="group">
+          <button class="tb" data-tip="Show Original"><svg class="i"><use href="#compare"/></svg></button>
+          <button class="tb on" data-tip="Hide Inspector"><svg class="i"><use href="#inspector"/></svg></button>
+        </div>
+        <button class="prominent" id="c-export"><svg class="i"><use href="#share"/></svg>Export</button>
+      </div>
+      <div class="body">
+        <aside class="sidebar" style="width:200px" id="c-steps"></aside>
+        <section class="clist"><div class="lh" id="c-lh"></div><div class="lb" id="c-lb"></div></section>
+        <main class="canvas"><span class="chip" id="c-chip"></span><div class="stage" id="c-stage" style="display:flex"></div></main>
+        <aside class="inspector" style="width:280px"><div class="insp-scroll" id="c-panel"></div></aside>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><h3>Steps for the whole roll</h3><ul>
+        <li>Each step works on every photo of the roll at once: Import, Group, Stitch, Develop, Crop, Export.</li>
+        <li><span class="tag">Sidebars</span>The sidebar holds only the steps, each with a status line, so it never grows past one level.</li>
+        <li>Steps are navigation, not a locked wizard: any step can be opened at any time.</li>
+      </ul></div>
+      <div class="note"><h3>Content list between sidebar and photo</h3><ul>
+        <li><span class="tag">Split views</span>The HIG asks for a content list between sidebar and detail when the hierarchy is deeper than two levels. The middle column lists what the step works on: files, panoramas or finished photos.</li>
+        <li><span class="tag">Column views</span>In Group, pick a panorama in the list to see its frames as a grid on the right, like a Finder column.</li>
+        <li>Try it: in Group → Single Photos, drag one photo onto another to make a new panorama. Drag photos onto a panorama in the list to add them, or onto Single Photos to take them out. Then Stitch → Stitch All.</li>
+      </ul></div>
+      <div class="note"><h3>Batch actions</h3><ul>
+        <li><span class="tag">Buttons</span>Each step has one prominent batch action in its card: Stitch All, Apply to All Photos, Export.</li>
+        <li><span class="tag">Feedback</span>Panoramas that fail stay in the Stitch list with a warning and Rough Arrange.</li>
+        <li>Best for working through a full roll; slower for a quick fix to one photo.</li>
+      </ul></div>
+    </div>
+  </section>
+</div>
+
+<script>
+// mockup switcher
+document.querySelectorAll('[data-mock]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('[data-mock]').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('.mock').forEach(m=>m.classList.toggle('on',m.id==='mock-'+b.dataset.mock));
+});
+// appearance preview
+const ap=document.getElementById('appearance');let dark=true;
+ap.onclick=()=>{dark=!dark;ap.textContent='Appearance: '+(dark?'Dark':'Light');
+  document.body.classList.toggle('page-light',!dark);
+  document.querySelectorAll('[data-win]').forEach(w=>{w.classList.toggle('dark',dark);w.classList.toggle('light',!dark)});};
+// debug option (Settings ▸ Advanced ▸ Show Stitching Details)
+window.debugOn=false;const dbgBtn=document.getElementById('debug');
+dbgBtn.onclick=()=>{window.debugOn=!window.debugOn;dbgBtn.textContent='Debug: '+(window.debugOn?'On':'Off');dbgBtn.classList.toggle('on',window.debugOn);window.renderStitchPane&&window.renderStitchPane()};
+// segmented inspectors
+document.querySelectorAll('[data-seg]').forEach(seg=>{
+  const root=seg.closest('.inspector');
+  seg.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
+    seg.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===btn));
+    root.querySelectorAll('[data-pane-body]').forEach(p=>p.style.display=p.dataset.paneBody===btn.dataset.pane?'':'none');
+  });
+});
+// canvas tool group: single selection
+document.querySelectorAll('.toolbar .group').forEach(g=>{
+  const tools=[...g.querySelectorAll('.tb')];
+  if(!tools.some(t=>t.querySelector('use[href="#hand"]')))return;
+  tools.forEach(t=>t.addEventListener('click',()=>{tools.forEach(x=>x.classList.toggle('on',x===t))}));
+});
+// A: crop editing state
+const aTb=document.getElementById('a-toolbar');
+function cropMode(on){
+  aTb.classList.toggle('editing',on);
+  aTb.querySelectorAll('.a-normal').forEach(e=>e.style.display=on?'none':'');
+  aTb.querySelectorAll('.a-editing').forEach(e=>e.style.display=on?'':'none');
+  const sub=document.getElementById('a-sub');if(on){sub.dataset.prev=sub.textContent;sub.textContent='Cropping panorama'}else if(sub.dataset.prev)sub.textContent=sub.dataset.prev;
+  aTb.querySelectorAll('.callout').forEach(c=>c.style.display=on?'none':'');
+  document.getElementById('a-cropframe').style.display=on?'':'none';
+  if(!on){const t=[...document.querySelectorAll('#a-tools .tb')];t.forEach((x,i)=>x.classList.toggle('on',i===0));}
+}
+document.getElementById('a-crop').addEventListener('click',()=>cropMode(true));
+document.getElementById('a-crop-cancel').onclick=()=>cropMode(false);
+document.getElementById('a-crop-done').onclick=()=>cropMode(false);
+// histograms
+function histo(svg){
+  const W=300,H=84;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.setAttribute('preserveAspectRatio','none');
+  const ch=[['#ff453a',[[.18,.10,.9],[.62,.13,.7],[.9,.05,.3]]],['#32d74b',[[.2,.11,.8],[.55,.12,.65],[.85,.06,.25]]],['#0a84ff',[[.24,.12,1],[.48,.1,.5],[.8,.07,.2]]]];
+  svg.innerHTML=ch.map(([c,peaks])=>{
+    let d=`M0 ${H}`;for(let x=0;x<=W;x+=3){const t=x/W;let v=0;peaks.forEach(([m,s,a])=>v+=a*Math.exp(-((t-m)**2)/(2*s*s)));
+      v+=.04*Math.sin(x*1.7)*Math.sin(x*.31);d+=` L${x} ${(H-Math.max(0,v)*H*.85).toFixed(1)}`;}
+    return `<path d="${d} L${W} ${H}Z" fill="${c}" fill-opacity=".45" class="hch"/>`;}).join('');
+}
+document.querySelectorAll('[data-histo]').forEach(histo);
+document.getElementById('a-export').onclick=()=>window.aExport();
+
+// ---------- roll: one film roll is one document, shared by A, B and C ----------
+const roll={name:'Roll 12',where:'Pictures',format:'jpg',quality:95};
+const pad3=k=>String(k).padStart(3,'0');
+// a panorama without a name takes FSC_ and its rank in the list; frames count from 1 in import order
+function makePano(list,o){const p=Object.assign({},o);delete p.name;p.title=o.name||null;
+  Object.defineProperty(p,'name',{get(){return this.title||'FSC_'+pad3(list().indexOf(this)+1)},set(v){this.title=(v||'').trim()||null},enumerable:true});return p}
+function frameMaker(prefix){let id=0,no=0;return(file,c,t,mono)=>({id:prefix+(id++),no:++no,name:'Frame '+no,file:'DSC_'+file,c,t,mono:!!mono})}
+const rollTitles=()=>document.querySelectorAll('.title b.roll');
+function showRoll(){rollTitles().forEach(b=>b.textContent=roll.name)}
+document.addEventListener('click',e=>{const b=e.target.closest('.title b.roll');if(!b)return;
+  const inp=document.createElement('input');inp.className='rename';inp.value=roll.name;b.replaceWith(inp);inp.focus();inp.select();
+  const done=keep=>{if(keep&&inp.value.trim())roll.name=inp.value.trim();inp.replaceWith(b);showRoll()};
+  inp.onkeydown=ev=>{if(ev.key==='Enter')done(true);if(ev.key==='Escape')done(false)};inp.onblur=()=>done(true)});
+// items: [{name,named,ready,kind}] in list order; unnamed items are numbered by their rank in that list
+function exportSheet(win,items){closeSheet();
+  const scrim=document.createElement('div');scrim.className='scrim';const sh=document.createElement('div');sh.className='sheet';
+  const fileOf=(it,i)=>`FSC_${pad3(i+1)}${it.named?'_'+it.name.trim().replace(/[\s\/\\:]+/g,'_'):''}.${roll.format}`;
+  const draw=()=>{const ok=items.filter(x=>x.ready).length;
+    sh.innerHTML=`<h3>Export “${roll.name}”</h3>
+    <div class="row"><label>Folder</label><input class="field" value="${roll.name}" disabled style="opacity:.8"></div>
+    <div class="row"><label>Where</label><div class="grow"><select class="select" data-where>${['Desktop','Documents','Pictures','Choose a Folder…'].map(w=>`<option ${w===roll.where?'selected':''}>${w}</option>`).join('')}</select></div></div>
+    <div class="row"><label>Format</label><div class="grow"><div class="seg full">${['jpg','tif','png'].map(f=>`<button data-fmt="${f}" class="${f===roll.format?'on':''}">${{jpg:'JPEG',tif:'TIFF',png:'PNG'}[f]}</button>`).join('')}</div></div></div>
+    ${roll.format==='jpg'?`<div class="row"><label>Quality</label><input type="range" min="50" max="100" value="${roll.quality}" style="--p:${(roll.quality-50)*2}%" data-q><input class="value" value="${roll.quality}" data-qv></div>`:''}
+    <div class="row"><label>Metadata</label><div class="toggle on"></div></div>
+    <div class="files"><div><svg class="i s"><use href="#folder"/></svg><b>${roll.name}</b></div>${items.map((it,i)=>`<div class="${it.ready?'':'dim'}" style="padding-left:30px">${fileOf(it,i)}<span class="src">${it.ready?it.kind:(it.why||'Not stitched · skipped')}</span></div>`).join('')}</div>
+    <div class="foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-go ${ok?'':'disabled'}>Export</button></div>`};
+  draw();win.append(scrim,sh);
+  sh.oninput=e=>{if(e.target.dataset.q!==undefined){roll.quality=+e.target.value;e.target.style.setProperty('--p',(roll.quality-50)*2+'%');sh.querySelector('[data-qv]').value=roll.quality}};
+  sh.onchange=e=>{if(e.target.dataset.where!==undefined){const v=e.target.value;roll.where=v==='Choose a Folder…'?'Scans':v;draw()}};
+  sh.onclick=e=>{const f=e.target.closest('[data-fmt]');if(f){roll.format=f.dataset.fmt;draw()}
+    if(e.target.closest('[data-cancel]'))closeSheet();
+    if(e.target.closest('[data-go]')){const sub=win.querySelector('.title span');const n=items.filter(x=>x.ready).length;closeSheet();
+      if(sub){const was=sub.textContent;sub.textContent=`Exported ${n} to ${roll.where}/${roll.name}`;setTimeout(()=>sub.textContent=was,3000)}}};
+  scrim.onclick=closeSheet}
+function closeSheet(){document.querySelectorAll('.sheet,.scrim').forEach(x=>x.remove())}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet()});
+const exportList=(panos,singles,ready)=>[...panos.map(p=>({name:p.name,named:!!p.title,ready:ready(p),kind:'Panorama'})),...singles.map(f=>({name:f.name,named:false,ready:true,kind:f.name}))];
+
+// ---------- A: panorama groups ----------
+(function(){
+const win=document.querySelector('#mock-a .win');
+let seq=50;const mk=frameMaker('f');const fr=(n,c,mono,t)=>mk(n,c,t,mono);const G=o=>makePano(()=>groups,o);
+const tile=(cols,rows,x,y)=>[cols,rows,x,y];
+function th(f,cls='',neg=true){if(!f.t)return`<div class="thumb ${f.c} ${neg?'neg':''} ${cls}"></div>`;
+  const[c,r,x,y]=f.t;return`<div class="thumb tile ${neg?'neg':''} ${cls}" style="background-size:${c*100}% ${r*100}%;background-position:${c>1?x/(c-1)*100:0}% ${r>1?y/(r-1)*100:0}%"></div>`}
+let groups=[
+  G({id:'g1',name:'Lake at Dusk',open:false,status:'done',frames:[fr('0412','f1'),fr('0413','f2'),fr('0414','f3')]}),
+  G({id:'g2',name:'Harbor',open:false,status:'ready',failsWith:true,frames:[fr('0421','f2'),fr('0422','f3')]}),
+  G({id:'g3',name:null,open:true,status:'ready',frames:[fr('0431','',0,tile(2,2,0,0)),fr('0432','',0,tile(2,2,1,0)),fr('0433','',0,tile(2,2,0,1)),fr('0434','',0,tile(2,2,1,1))]}),
+];
+let singles=[fr('0440','f2',true),fr('0441','f3')];
+let sel={type:'group',ids:new Set(['g1'])};let running=false;
+const $=id=>document.getElementById(id);
+const sb=$('a-sidebar');
+const I=(id,cls='')=>`<svg class="i s ${cls}"><use href="#${id}"/></svg>`;
+const findFrame=id=>{for(const g of groups){const i=g.frames.findIndex(f=>f.id===id);if(i>=0)return{g,i,f:g.frames[i]}}const i=singles.findIndex(f=>f.id===id);return i>=0?{g:null,i,f:singles[i]}:null};
+const selGroup=()=>sel.type==='group'?groups.find(g=>sel.ids.has(g.id)):null;
+function statusLine(g){const n=g.frames.length+' frames';
+  switch(g.status){case'done':return`${n} · Stitched`;case'ready':return`${n} · Not stitched`;case'queued':return'Waiting…';
+  case'running':return`Stitching <span class="mini"><i style="width:${g.p|0}%"></i></span>`;case'failed':return'No overlap found';}}
+function statusIcon(g){return{done:I('check','ok'),queued:'',running:'<span class="spin"></span>',failed:I('info','warn'),ready:''}[g.status]}
+function gThumb(g){return g.status==='done'?'<div class="thumb pano"></div>':`<div class="stack">${g.frames.slice(0,3).map(f=>th(f)).join('')}</div>`}
+function frameRow(f,i,child){return `<div class="sb-row ${child?'child':''} ${sel.type==='frame'&&sel.ids.has(f.id)?'sel':''}" data-f="${f.id}" draggable="true">
+  ${child?`<span class="ord"></span>`:''}${th(f)}<div class="meta"><b>${f.name}</b><span>${f.file}</span></div>${f.mono?'<span class="badge">B&amp;W</span>':`<svg class="i s handle"><use href="#grip"/></svg>`}</div>`}
+function render(){
+  let h=`<div class="sb-head">PANORAMAS<span class="acc"><button class="tb" data-act="new" data-tip="New Panorama from Selection  ⌥⌘G">${I('arrange')}</button><button class="link" data-act="all">Stitch All</button></span></div>`;
+  for(const g of groups){
+    h+=`<div class="sb-row grp ${g.open?'open':''} ${sel.type==='group'&&sel.ids.has(g.id)?'sel':''}" data-g="${g.id}">
+      <button class="disc" data-toggle="${g.id}"><svg class="i s"><use href="#chev"/></svg></button>${gThumb(g)}
+      <div class="meta"><b>${g.name}</b><span>${statusLine(g)}</span></div><span class="stat">${statusIcon(g)}</span></div>`;
+    if(g.open)g.frames.forEach((f,i)=>h+=frameRow(f,i,true));
+  }
+  h+=`<div class="sb-head" data-singles>SINGLE PHOTOS <span>${singles.length}</span></div>`;
+  singles.forEach((f,i)=>h+=frameRow(f,i,false));
+  h+=`<div class="drop">Drag images here to add them.<br>⌘-click frames, then right-click to group them.</div>`;
+  sb.innerHTML=h;
+  const total=groups.reduce((a,g)=>a+g.frames.length,0)+singles.length;
+  if(!running)$('a-sub').textContent=`${groups.length} panoramas · ${total} photos`;
+  stage();stitchPane();
+}
+function stage(){
+  const st=$('a-stage'),ph=$('a-photo'),chip=$('a-chip');let h='';
+  const g=selGroup();
+  if(g&&g.status==='done'){st.style.display='none';ph.style.display='';chip.textContent='100% · 4 812 × 3 208';return}
+  ph.style.display='none';st.style.display='flex';
+  if(g){const cols=Math.min(g.frames.length,4);const strip=`<div class="strip dim" style="display:grid;grid-template-columns:repeat(${cols},auto)">${g.frames.map(f=>th(f,f.t?'cell':'')).join('')}</div>`;
+    chip.textContent=`${g.name} · ${g.frames.length} frames`;
+    if(g.status==='failed')h=strip+`<div class="card"><b>${I('info','warn')} No overlap found for one frame</b><p>It shares no detail the app can match. Place the frames by hand, then stitch again.</p><div class="btns"><button class="btn primary" data-act="arrange">Rough Arrange…</button></div></div>`;
+    else if(g.status==='ready')h=strip+`<div class="card"><b>Not stitched yet</b><p>${g.frames.length} frames. The app finds how they fit together.</p><div class="btns"><button class="btn" data-act="all">Stitch All</button><button class="btn primary" data-act="stitch">Stitch Panorama</button></div></div>`;
+    else h=strip+`<div class="card"><b>${g.status==='queued'?'Waiting to stitch…':'Stitching…'}</b><div class="progress" style="width:220px"><i style="width:${g.p|0}%"></i></div><p>You can keep editing other photos.</p></div>`;
+  }else{const fs=[...sel.ids].map(id=>findFrame(id)).filter(Boolean).map(x=>x.f);
+    if(fs.length===1){h=th(fs[0],fs[0].t?'bigtile':'big',false);chip.textContent=`${fs[0].name} · 6000 × 4000`}
+    else{h=`<div class="strip">${fs.map(f=>th(f,f.t?'cell':'')).join('')}</div><div class="card"><b>${fs.length} frames selected</b><p>Group them to stitch them into one photo.</p><div class="btns"><button class="btn primary" data-act="new">New Panorama from Selection</button></div></div>`;chip.textContent=`${fs.length} selected`}}
+  st.innerHTML=h;
+}
+window.aExport=()=>exportSheet(win,exportList(groups,singles,g=>g.status==='done'));
+function stitchPane(){
+  const g=selGroup(),p=$('a-stitch-pane'),dbg=window.debugOn;
+  const done=groups.filter(x=>x.status==='done').length;
+  const batch=`<details class="sec" open><summary>${I('chev','chev')}All Panoramas</summary><div class="sec-body">
+    <div class="row"><label>Stitched</label><span>${done} of ${groups.length}</span></div>
+    <button class="btn full" data-act="all">${I('stitch')}Stitch All Panoramas</button><p class="hint">Stitches every panorama that is not stitched yet, one after the other.</p></div></details>`;
+  const debug=!dbg?'':`<details class="sec" open><summary>${I('chev','chev')}Diagnostics<span class="act"><span class="badge" style="border-color:#ff9f0a;color:#ff9f0a">DEBUG</span></span></summary><div class="sec-body" style="font:11px/1.5 ui-monospace,SFMono-Regular,monospace;color:var(--secondary)">
+      ${g&&g.status!=='ready'?g.frames.slice(1).map((f,i)=>`${g.frames[i].name} → ${f.name}  ${g.failsWith&&i===0?'rejected: 6 inliers':`inliers ${310-i*37}  rms ${(0.42+i*0.07).toFixed(2)} px`}`).join('<br>')+`<br>canvas 4812×3208 · scale 100% · 1.84 s`:'Stitch a panorama to see pair matches.'}
+      </div></details>
+    <details class="sec"><summary>${I('chev','chev')}Stitch Tuning<span class="act"><span class="badge" style="border-color:#ff9f0a;color:#ff9f0a">DEBUG</span></span></summary><div class="sec-body">
+      <div class="slider-head"><span>Match ratio</span><input class="value" value="0.75"></div><input type="range" value="56" style="--p:56%">
+      <div class="slider-head"><span>Minimum inliers</span><input class="value" value="12"></div><input type="range" value="10" style="--p:10%">
+      <div class="slider-head"><span>Feather</span><input class="value" value="0.15"></div><input type="range" value="30" style="--p:30%">
+    </div></details>`;
+  if(!g){p.innerHTML=`<p class="hint" style="padding:14px">Select a panorama in the sidebar to stitch it.</p>`+batch+debug;return}
+  p.innerHTML=`<div style="padding:14px"><div class="row"><label style="width:auto">Name</label><input class="field" value="${g.title||''}" placeholder="${g.name}" data-rename="${g.id}"></div>
+    <button class="btn primary full" style="margin-top:8px" data-act="stitch">${I('stitch')}Stitch Panorama</button>
+    <button class="btn full" style="margin-top:8px" data-act="arrange">${I('arrange')}Rough Arrange…</button>
+    <p class="hint">${g.frames.length} frames. The app finds how they fit together.</p></div>`+batch+debug;
+}
+window.renderStitchPane=()=>stitchPane();
+// selection and disclosure
+sb.addEventListener('click',e=>{
+  const t=e.target.closest('[data-toggle]');if(t){const g=groups.find(g=>g.id===t.dataset.toggle);g.open=!g.open;render();return}
+  const a=e.target.closest('[data-act]');if(a)return act(a.dataset.act,a);
+  const gr=e.target.closest('[data-g]');if(gr){sel={type:'group',ids:new Set([gr.dataset.g])};render();return}
+  const fr_=e.target.closest('[data-f]');if(fr_){const id=fr_.dataset.f;
+    if((e.metaKey||e.ctrlKey||e.shiftKey)&&sel.type==='frame'){sel.ids.has(id)?sel.ids.delete(id):sel.ids.add(id);if(!sel.ids.size)sel.ids.add(id)}
+    else sel={type:'frame',ids:new Set([id])};render()}
+});
+win.addEventListener('click',e=>{const a=e.target.closest('#a-stage [data-act],#a-stitch-pane [data-act]');if(a)act(a.dataset.act,a)});
+win.addEventListener('input',e=>{const r=e.target.dataset.rename;if(r){const g=groups.find(g=>g.id===r);g.name=e.target.value;const row=sb.querySelector(`[data-g="${r}"] .meta b`);if(row)row.textContent=g.name}});
+// menus
+let menu=null;function closeMenu(){menu&&menu.remove();menu=null}
+function showMenu(x,y,ctx,items){closeMenu();if(ctx)items=items.filter(it=>!it.dis).map(it=>typeof it==='object'&&it.t?{...it,k:''}:it);menu=document.createElement('div');menu.className='menu';
+  menu.innerHTML=items.map(it=>it==='-'?'<hr>':it.h?`<div class="mh">${it.h}</div>`:`<div class="mi ${it.dis?'dis':''}" data-i="${items.indexOf(it)}"><span>${it.t}</span><span class="k">${it.k||''}</span></div>`).join('');
+  win.appendChild(menu);menu.style.left=Math.min(x,innerWidth-270)+'px';menu.style.top=y+'px';
+  menu.onclick=e=>{const m=e.target.closest('.mi');if(!m||m.classList.contains('dis'))return;const it=items[+m.dataset.i];closeMenu();it.f&&it.f()};}
+document.addEventListener('click',e=>{if(menu&&!menu.contains(e.target))closeMenu()},true);
+sb.addEventListener('contextmenu',e=>{
+  const gr=e.target.closest('[data-g]'),fr_=e.target.closest('[data-f]');if(!gr&&!fr_)return;e.preventDefault();
+  if(gr){const g=groups.find(x=>x.id===gr.dataset.g);sel={type:'group',ids:new Set([g.id])};render();
+    showMenu(e.clientX,e.clientY,true,[{t:'Stitch Panorama',k:'⌘R',f:()=>stitch([g])},{t:'Rough Arrange…',k:'⇧⌘R'},'-',{t:'Rename',f:()=>{$('a-stitch-pane');tab('stitch')}},{t:'Ungroup',k:'⇧⌥⌘G',f:()=>ungroup(g)},'-',{t:'Export Panorama…',k:'⌘E',dis:g.status!=='done'}]);return}
+  const id=fr_.dataset.f;if(!(sel.type==='frame'&&sel.ids.has(id))){sel={type:'frame',ids:new Set([id])};render()}
+  const n=sel.ids.size,home=findFrame(id).g;
+  showMenu(e.clientX,e.clientY,true,[{t:n>1?`New Panorama from ${n} Frames`:'New Panorama from Selection',k:'⌥⌘G',f:newGroup},'-',{h:'Move to'},
+    ...groups.filter(g=>g!==home).map(g=>({t:g.name,f:()=>move([...sel.ids],g)})),...(home?[{t:'Single Photos',f:()=>move([...sel.ids],null)}]:[]),
+    '-',{t:'Mark as Monochrome',f:()=>{sel.ids.forEach(i=>findFrame(i).f.mono=true);render()}},{t:'Remove from Project',k:'⌘⌫',f:()=>{remove([...sel.ids]);render()}}]);
+});
+$('a-stitch-menu').addEventListener('click',e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();const g=selGroup();
+  showMenu(r.left,r.bottom+6,false,[{t:g?`Stitch “${g.name}”`:'Stitch Panorama',k:'⌘R',dis:!g,f:()=>stitch([g])},{t:'Stitch All Panoramas',k:'⌥⌘R',f:()=>act('all')},'-',{t:'Rough Arrange…',k:'⇧⌘R',dis:!g},'-',{t:'New Panorama from Selection',k:'⌥⌘G',dis:!(sel.type==='frame'),f:newGroup}]);});
+document.addEventListener('keydown',e=>{if(!document.getElementById('mock-a').classList.contains('on'))return;
+  if(e.altKey&&e.metaKey&&e.code==='KeyG'){e.preventDefault();newGroup()}
+  if(e.altKey&&e.metaKey&&e.code==='KeyR'){e.preventDefault();act('all')}});
+function tab(name){document.querySelector(`[data-seg="a-insp"] [data-pane="${name}"]`).click()}
+// model operations
+function remove(ids){ids.forEach(id=>{const x=findFrame(id);if(!x)return;(x.g?x.g.frames:singles).splice(x.i,1);if(x.g)x.g.status='ready'});
+  groups=groups.filter(g=>g.frames.length)}
+function move(ids,target,before){const fs=ids.map(id=>findFrame(id)).filter(Boolean).map(x=>x.f);
+  const touched=new Set(ids.map(id=>findFrame(id).g).filter(Boolean));remove(ids);
+  const list=target?target.frames:singles;let at=before?list.findIndex(f=>f.id===before):-1;if(at<0)at=list.length;list.splice(at,0,...fs);
+  if(target){target.status='ready';target.open=true;if(!groups.includes(target))groups.push(target)}
+  touched.forEach(g=>g.status='ready');tidy();render()}
+// a panorama needs two photos: one left over becomes a single photo again
+function tidy(){groups.forEach(g=>{if(g.frames.length===1){singles.push(g.frames[0]);g.frames=[]}});groups=groups.filter(g=>g.frames.length)}
+function groupOnDrop(targetId,ids){const g=G({id:'g'+(seq++),name:null,open:true,status:'ready',frames:[]});
+  move([targetId,...ids.filter(i=>i!==targetId)],g);sel={type:'group',ids:new Set([g.id])};render()}
+function newGroup(){if(sel.type!=='frame'||!sel.ids.size)return;const g=G({id:'g'+(seq++),name:null,open:true,status:'ready',frames:[]});
+  move([...sel.ids],g);sel={type:'group',ids:new Set([g.id])};render()}
+function ungroup(g){singles.push(...g.frames);groups=groups.filter(x=>x!==g);sel={type:'frame',ids:new Set([g.frames[0].id])};render()}
+// batch stitching
+function stitch(list){list=list.filter(g=>g&&g.status!=='running');if(!list.length)return;list.forEach(g=>{g.status='queued';g.p=0});running=true;
+  $('a-prog').style.display='';let k=0;const all=list.length;
+  const step=()=>{const g=list[k];if(!g){running=false;$('a-prog').style.display='none';render();return}
+    g.status='running';$('a-sub').textContent=`Stitching ${k+1} of ${all}`;
+    const t=setInterval(()=>{g.p+=9;$('a-prog').firstChild.style.width=((k+g.p/100)/all*100)+'%';
+      if(g.p>=100){clearInterval(t);g.status=g.failsWith&&!g.arranged?'failed':'done';k++;step()}render()},120)};step();}
+function act(a){if(a==='all')stitch(groups.filter(g=>g.status!=='done'));
+  if(a==='stitch')stitch([selGroup()]);if(a==='new')newGroup();
+  if(a==='arrange'){const g=selGroup();if(g){g.arranged=true;g.status='ready';render()}}}
+// drag and drop
+let dragIds=null;
+sb.addEventListener('dragstart',e=>{const r=e.target.closest('[data-f]');if(!r)return;const id=r.dataset.f;
+  dragIds=sel.type==='frame'&&sel.ids.has(id)?[...sel.ids]:[id];e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id)});
+const clearDrop=()=>sb.querySelectorAll('.dropping').forEach(x=>x.classList.remove('dropping'));
+function dropHint(t){if(t.dataset.singles!==undefined)return dragIds.every(id=>!findFrame(id).g)?null:'Make Single Photo';
+  if(t.dataset.g){const g=groups.find(g=>g.id===t.dataset.g);return dragIds.every(id=>findFrame(id).g===g)?null:`Add to ${g.name}`}
+  if(dragIds.includes(t.dataset.f))return null;const x=findFrame(t.dataset.f);
+  return x.g?(dragIds.every(id=>findFrame(id).g===x.g)?'Move Here':`Add to ${x.g.name}`):'New Panorama'}
+sb.addEventListener('dragover',e=>{if(!dragIds)return;const t=e.target.closest('[data-g],[data-f],[data-singles]');clearDrop();if(!t)return;const hint=dropHint(t);if(!hint)return;
+  e.preventDefault();t.dataset.hint=hint;t.classList.add('dropping')});
+sb.addEventListener('dragleave',clearDrop);
+sb.addEventListener('drop',e=>{e.preventDefault();clearDrop();const t=e.target.closest('[data-g],[data-f],[data-singles]');if(!t||!dragIds)return;
+  if(t.dataset.g)move(dragIds,groups.find(g=>g.id===t.dataset.g));
+  else if(t.dataset.f){if(dragIds.includes(t.dataset.f))return;const x=findFrame(t.dataset.f);if(x.g)move(dragIds,x.g,t.dataset.f);else groupOnDrop(t.dataset.f,dragIds)}
+  else move(dragIds,null);dragIds=null});
+sb.addEventListener('dragend',()=>{dragIds=null;clearDrop()});
+render();
+})();
+
+// ---------- shared look for B and C thumbnails ----------
+const NEG='filter:invert(1) sepia(.45) saturate(1.6) hue-rotate(-12deg) brightness(.95)';
+function vthumb(f,h,neg=true,extra='',attr=''){if(/\bsel\b/.test(extra))return`<span class="selwrap" ${attr}>${vthumb(f,h,neg,extra.replace(/\bsel\b/,''),'')}</span>`;
+  if(f.t){const[c,r,x,y]=f.t,w=Math.round(h*1.5);
+    return`<div class="bthumb ${extra}" ${attr} style="width:${w}px;height:${h}px;background:url(../example-output.jpg);background-size:${c*100}% ${r*100}%;background-position:${x/(c-1)*100}% ${y/(r-1)*100}%;${neg?NEG:''}"></div>`}
+  return`<div class="thumb ${f.c} ${neg?'neg':''} bthumb ${extra}" ${attr} style="width:${Math.round(h*.69)}px;height:${h}px"></div>`}
+function panoThumb(h,extra='',attr=''){return`<div class="bthumb ${extra}" ${attr} style="width:${Math.round(h*1.5)}px;height:${h}px;background:url(../example-output.jpg) center/cover"></div>`}
+const SVG=(id,cls='')=>`<svg class="i s ${cls}"><use href="#${id}"/></svg>`;
+function ring(p){return`<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--control)" stroke-width="2.5"/><circle cx="8" cy="8" r="6" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="${(p*.377).toFixed(1)} 40" transform="rotate(-90 8 8)"/></svg>`}
+function runQueue(list,onTick,onDone){let k=0;const all=list.length;list.forEach(x=>{x.status='queued';x.p=0});
+  const next=()=>{const x=list[k];if(!x){onDone();return}x.status='running';
+    const t=setInterval(()=>{x.p=Math.min(100,x.p+10);if(x.p>=100){clearInterval(t);x.status=x.fails&&!x.arranged?'failed':'done';k++;onTick(k,all);next();return}onTick(k+x.p/100,all)},110)};
+  next();}
+function simpleMenu(win,x,y,items){document.querySelectorAll('.menu').forEach(m=>m.remove());
+  const m=document.createElement('div');m.className='menu';
+  m.innerHTML=items.map((it,i)=>it==='-'?'<hr>':`<div class="mi" data-i="${i}"><span>${it.t}</span></div>`).join('');
+  win.appendChild(m);m.style.left=x+'px';m.style.top=y+'px';
+  m.onclick=e=>{const r=e.target.closest('.mi');if(!r)return;m.remove();items[+r.dataset.i].f()};
+  setTimeout(()=>document.addEventListener('click',function c(ev){if(!m.contains(ev.target)){m.remove();document.removeEventListener('click',c,true)}},true));}
+
+// ---------- B: panorama stacks in a collection ----------
+(function(){
+const win=document.querySelector('#mock-b .win'),$=id=>document.getElementById(id);
+let n=200;const F=frameMaker('b');const S=o=>makePano(()=>stacks,o);const T=(c,r,x,y)=>[c,r,x,y];
+let stacks=[
+  S({id:'s1',name:'Lake at Dusk',status:'done',frames:[F('0412','f1'),F('0413','f2'),F('0414','f3')]}),
+  S({id:'s2',name:'Harbor',status:'ready',fails:true,frames:[F('0421','f2'),F('0422','f3')]}),
+  S({id:'s3',name:null,status:'ready',frames:[F('0431','',T(2,2,0,0)),F('0432','',T(2,2,1,0)),F('0433','',T(2,2,0,1)),F('0434','',T(2,2,1,1))]}),
+];
+let singles=[F('0440','f2'),F('0441','f3'),F('0442','f1')];
+let open='s1',shown=null,sel={kind:'stack',ids:['s1']},running=false;
+const stackOf=id=>stacks.find(s=>s.id===id);
+const frameHome=id=>{for(const s of stacks){const f=s.frames.find(f=>f.id===id);if(f)return{s,f}}const f=singles.find(f=>f.id===id);return f?{s:null,f}:null};
+const short={done:'Stitched',ready:'Not stitched',queued:'Waiting',failed:'Needs arranging'};
+const pill=s=>s.status==='done'?SVG('check','ok'):s.status==='failed'?SVG('info','warn'):s.status==='running'?ring(s.p):s.status==='queued'?ring(0):'';
+function render(){
+  const c=$('b-coll');let h='';
+  for(const s of stacks){
+    if(open===s.id){h+=`<div class="cluster ${shown!==open?'fresh':''}" data-bs="${s.id}"><div class="ch"><button data-close>${SVG('caret')}</button><b data-pick="${s.id}" data-brename="${s.id}" title="Double-click to rename">${s.name}</b>· ${s.status==='running'?s.p+'%':short[s.status]} <span style="margin-left:auto">${pill(s)}</span></div><div class="cf">`
+        +s.frames.map(f=>vthumb(f,64,true,sel.kind==='frame'&&sel.ids.includes(f.id)?'sel':'',`data-bf="${f.id}" draggable="true"`)).join('')
+        +(s.status==='done'?`<span class="eq">=</span>${panoThumb(64,sel.kind==='stack'&&sel.ids.includes(s.id)?'sel':'',`data-pick="${s.id}"`)}`:'')+`</div></div>`;continue}
+    const top=s.status==='done'?panoThumb(60):vthumb(s.frames[2]||s.frames[0],60);
+    h+=`<div class="ci ${sel.kind==='stack'&&sel.ids.includes(s.id)?'sel':''}" data-bs="${s.id}"><div class="tilebox"><div class="bstack"><div>${vthumb(s.frames[0],60)}</div><div>${vthumb(s.frames[1]||s.frames[0],60)}</div><div style="display:grid;place-items:center">${top}</div></div><span class="count">${s.frames.length}</span><span class="pill">${pill(s)}</span></div>
+      <div class="lbl"><b>${s.name}</b><br>${s.status==='running'?'Stitching '+s.p+'%':short[s.status]}</div></div>`;
+  }
+  for(const f of singles)h+=`<div class="ci ${sel.kind==='single'&&sel.ids.includes(f.id)?'sel':''}" data-bsingle="${f.id}" draggable="true"><div class="tilebox">${vthumb(f,64)}</div><div class="lbl">${f.name}<br>${f.file}</div></div>`;
+  h+=`<div class="ci"><div class="tilebox"><div class="addtile">${SVG('plus')}</div></div><div class="lbl">Add</div></div>`;
+  const left=stacks.filter(s=>s.status!=='done').length;
+  h+=`<div class="tail"><button class="btn primary" data-ball ${!left||running?'disabled style="opacity:.5"':''}>${SVG('stitch')}Stitch All${left?' ('+left+')':''}</button></div>`;
+  c.innerHTML=h;shown=open;
+  if(!running)$('b-sub').textContent=`${stacks.length} panoramas · ${singles.length} single photo${singles.length===1?'':'s'}`;
+  stage();
+}
+function stage(){const st=$('b-stage'),chip=$('b-chip');let h='';
+  if(sel.kind==='stack'){const s=stackOf(sel.ids[0]);if(!s){st.innerHTML='';return}chip.textContent=`${s.name} · ${s.frames.length} frames`;
+    if(s.status==='done')h=`<img class="photo" src="../example-output.jpg" alt="" style="max-width:88%;max-height:86%">`;
+    else{const row=`<div class="strip dim" style="flex-wrap:wrap;justify-content:center;max-width:90%">${s.frames.map(f=>vthumb(f,150)).join('')}</div>`;
+      if(s.status==='failed')h=row+`<div class="card"><b>${SVG('info','warn')} ${s.name} could not be stitched</b><p>One frame shares no detail with the others. Place the frames by hand, then stitch again.</p><div class="btns"><button class="btn primary" data-bact="arrange">Rough Arrange…</button></div></div>`;
+      else if(s.status==='ready')h=row+`<div class="card"><b>Not stitched yet</b><p>${s.frames.length} frames. The app finds how they fit together.</p><div class="btns"><button class="btn" data-bact="all">Stitch All</button><button class="btn primary" data-bact="one">Stitch Panorama</button></div></div>`;
+      else h=row+`<div class="card"><b>${s.status==='queued'?'Waiting…':'Stitching…'}</b><div class="progress" style="width:220px"><i style="width:${s.p}%"></i></div><p>You can keep editing other photos.</p></div>`;}
+  }else{const fs=sel.ids.map(id=>frameHome(id)).filter(Boolean).map(x=>x.f);
+    if(fs.length===1){h=vthumb(fs[0],fs[0].t?380:520,false);chip.textContent=`${fs[0].name} · 6000 × 4000`}
+    else{h=`<div class="strip">${fs.map(f=>vthumb(f,180)).join('')}</div><div class="card"><b>${fs.length} photos selected</b><p>${sel.kind==='single'?'Group them into one panorama to stitch them.':'Take them out of the panorama to keep them as single photos.'}</p><div class="btns"><button class="btn primary" data-bact="${sel.kind==='single'?'group':'ungroupsel'}">${sel.kind==='single'?'Group as Panorama':'Remove from Panorama'}</button></div></div>`;chip.textContent=`${fs.length} selected`}}
+  st.innerHTML=h;}
+function pick(kind,id,meta){if(meta&&sel.kind===kind){const i=sel.ids.indexOf(id);i>=0?sel.ids.splice(i,1):sel.ids.push(id);if(!sel.ids.length)sel.ids=[id]}else sel={kind,ids:[id]};render()}
+function group(){if(sel.kind!=='single'||sel.ids.length<2)return;const fs=sel.ids.map(id=>singles.find(f=>f.id===id));singles=singles.filter(f=>!sel.ids.includes(f.id));
+  const s=S({id:'s'+(n++),name:null,status:'ready',frames:fs});stacks.push(s);open=s.id;sel={kind:'stack',ids:[s.id]};render();
+  $('b-coll').scrollTo({left:9999,behavior:'smooth'})}
+function toSingles(ids){ids.forEach(id=>{const x=frameHome(id);if(x&&x.s){x.s.frames=x.s.frames.filter(f=>f.id!==id);x.s.status='ready';singles.push(x.f)}});
+  stacks=stacks.filter(s=>{if(s.frames.length<2){singles.push(...s.frames);return false}return true});if(!stackOf(open))open=null;sel={kind:'single',ids:[ids[0]]};render()}
+function stitch(list){list=list.filter(s=>s.status!=='done');if(!list.length||running)return;running=true;$('b-prog').style.display='';
+  runQueue(list,(k,all)=>{$('b-prog').firstChild.style.width=(k/all*100)+'%';$('b-sub').textContent=`Stitching ${Math.min(all,Math.floor(k)+1)} of ${all}`;render()},
+    ()=>{running=false;$('b-prog').style.display='none';render();notify(list)})}
+function notify(list){const ok=list.filter(s=>s.status==='done').length,bad=list.length-ok;const el=document.createElement('div');el.className='notif';
+  el.innerHTML=`<span class="ctx">Shown when the app is in the background</span><div class="app">${SVG('stitch')}</div><div><b>Scan to Image</b><p>${ok} panorama${ok===1?'':'s'} stitched${bad?`. ${bad} need${bad===1?'s':''} arranging by hand.`:'.'}</p></div>`;
+  win.appendChild(el);setTimeout(()=>el.remove(),5000)}
+const coll=$('b-coll');
+coll.addEventListener('click',e=>{const t=e.target;
+  if(t.closest('[data-close]')){open=null;render();return}
+  if(t.closest('[data-ball]'))return stitch(stacks);
+  const p=t.closest('[data-pick]');if(p)return pick('stack',p.dataset.pick);
+  const bf=t.closest('[data-bf]');if(bf)return pick('frame',bf.dataset.bf,e.metaKey||e.ctrlKey||e.shiftKey);
+  const sg=t.closest('[data-bsingle]');if(sg)return pick('single',sg.dataset.bsingle,e.metaKey||e.ctrlKey||e.shiftKey);
+  const st=t.closest('.ci[data-bs]');if(st){open=st.dataset.bs;pick('stack',st.dataset.bs)}});
+$('b-export').onclick=()=>exportSheet(win,exportList(stacks,singles,s=>s.status==='done'));
+function renameStack(s){const b=coll.querySelector(`[data-brename="${s.id}"]`)||coll.querySelector(`.ci[data-bs="${s.id}"] .lbl b`);if(!b)return;
+  const inp=document.createElement('input');inp.className='field';inp.style.cssText='width:130px;height:20px';inp.value=s.title||'';inp.placeholder=s.name;b.replaceWith(inp);inp.focus();
+  const done=()=>{s.name=inp.value;render()};inp.onkeydown=ev=>{if(ev.key==='Enter')inp.blur();if(ev.key==='Escape'){inp.value=s.title||'';inp.blur()}};inp.onblur=done}
+coll.addEventListener('dblclick',e=>{const b=e.target.closest('[data-brename],.ci[data-bs] .lbl b');if(!b)return;const id=b.dataset.brename||b.closest('[data-bs]').dataset.bs;renameStack(stackOf(id))});
+coll.addEventListener('contextmenu',e=>{const t=e.target,x=e.clientX,y=e.clientY;
+  const st=t.closest('.ci[data-bs],[data-pick]');const bf=t.closest('[data-bf]'),sg=t.closest('[data-bsingle]');
+  if(bf||sg){e.preventDefault();const kind=bf?'frame':'single',id=(bf||sg).dataset[bf?'bf':'bsingle'];if(!(sel.kind===kind&&sel.ids.includes(id)))pick(kind,id);
+    const items=[];if(kind==='single'&&sel.ids.length>1)items.push({t:'Group as Panorama',f:group});
+    if(kind==='frame')items.push({t:'Remove from Panorama',f:()=>toSingles([...sel.ids])});
+    items.push('-',{t:'Mark as Monochrome',f:()=>{}},{t:'Remove from Project',f:()=>{}});simpleMenu(win,x,y,items);return}
+  if(st){e.preventDefault();const s=stackOf(st.dataset.bs||st.dataset.pick);pick('stack',s.id);
+    simpleMenu(win,x,y,[{t:s.status==='done'?'Stitch Again':'Stitch Panorama',f:()=>{s.status='ready';stitch([s])}},{t:'Rough Arrange…',f:()=>{}},'-',{t:'Rename',f:()=>{open=s.id;render();renameStack(s)}},{t:'Ungroup',f:()=>toSingles(s.frames.map(f=>f.id))}])}});
+let drag=null;
+function take(ids){const out=ids.map(id=>frameHome(id)).filter(Boolean).map(x=>x.f);
+  stacks.forEach(s=>{if(s.frames.some(f=>ids.includes(f.id))){s.frames=s.frames.filter(f=>!ids.includes(f.id));s.status='ready'}});singles=singles.filter(f=>!ids.includes(f.id));return out}
+function tidy(){stacks.forEach(s=>{if(s.frames.length===1){singles.push(s.frames[0]);s.frames=[]}});stacks=stacks.filter(s=>s.frames.length);if(!stackOf(open))open=null}
+function target(e){return e.target.closest('[data-bsingle],[data-bs]')}
+function hintFor(t){if(t.dataset.bsingle!==undefined)return drag.includes(t.dataset.bsingle)?null:'New Panorama';
+  const s=stackOf(t.dataset.bs);return drag.every(id=>s.frames.some(f=>f.id===id))?null:`Add to ${s.name}`}
+const clear=()=>coll.querySelectorAll('.dropping').forEach(x=>x.classList.remove('dropping'));
+coll.addEventListener('dragstart',e=>{const d=e.target.closest('[data-bsingle],[data-bf]');if(!d)return;const kind=d.dataset.bsingle!==undefined?'single':'frame',id=d.dataset.bsingle||d.dataset.bf;
+  drag=sel.kind===kind&&sel.ids.includes(id)?[...sel.ids]:[id];e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id)});
+coll.addEventListener('dragover',e=>{if(!drag)return;clear();const t=target(e);
+  if(!t){if(drag.some(id=>frameHome(id).s)){e.preventDefault()}return}
+  const h=hintFor(t);if(!h)return;e.preventDefault();const box=t.dataset.bs&&t.classList.contains('cluster')?t:t.querySelector('.tilebox')||t;box.dataset.hint=h;box.classList.add('dropping')});
+coll.addEventListener('dragleave',clear);
+coll.addEventListener('drop',e=>{if(!drag)return;e.preventDefault();clear();const t=target(e),ids=drag;drag=null;
+  if(!t){toSingles(ids.filter(id=>frameHome(id).s));return}
+  if(t.dataset.bsingle!==undefined){const tid=t.dataset.bsingle;const fs=take([tid,...ids.filter(i=>i!==tid)]);
+    const s=S({id:'s'+(n++),name:null,status:'ready',frames:fs});stacks.push(s);tidy();open=s.id;sel={kind:'stack',ids:[s.id]};render();return}
+  const s=stackOf(t.dataset.bs);const fs=take(ids);s.frames.push(...fs);s.status='ready';tidy();open=s.id;sel={kind:'stack',ids:[s.id]};render()});
+coll.addEventListener('dragend',()=>{drag=null;clear()});
+$('b-stage').addEventListener('click',e=>{const a=e.target.closest('[data-bact]');if(!a)return;const s=sel.kind==='stack'?stackOf(sel.ids[0]):null;
+  ({all:()=>stitch(stacks),one:()=>stitch([s]),arrange:()=>{s.arranged=true;s.status='ready';render()},group,ungroupsel:()=>toSingles([...sel.ids])})[a.dataset.bact]()});
+render();
+})();
+
+// ---------- C: steps for the whole roll, content list, detail ----------
+(function(){
+const $=id=>document.getElementById(id);
+let n=400;const F=frameMaker('c');const P=o=>makePano(()=>pans,o);const T=(c,r,x,y)=>[c,r,x,y];
+let pans=[
+  P({id:'p1',name:'Lake at Dusk',status:'done',frames:[F('0412','f1'),F('0413','f2'),F('0414','f3')]}),
+  P({id:'p2',name:'Harbor',status:'ready',fails:true,frames:[F('0421','f2'),F('0422','f3')]}),
+  P({id:'p3',name:null,status:'ready',frames:[F('0431','',T(2,2,0,0)),F('0432','',T(2,2,1,0)),F('0433','',T(2,2,0,1)),F('0434','',T(2,2,1,1))]}),
+];
+let singles=[F('0440','f2'),F('0441','f3'),F('0442','f1')];
+const STEPS=['Import','Group','Stitch','Develop','Crop','Export'];
+let step=2,listSel={},gridSel=[],running=false,exportOff=new Set();
+const allFrames=()=>[...pans.flatMap(p=>p.frames),...singles];
+const ready=()=>photos().filter(x=>!exportOff.has(x.id)&&(!x.pano||x.pano.status==='done')).length;
+const photos=()=>[...pans.map(p=>({id:p.id,name:p.name,pano:p})),...singles.map(f=>({id:f.id,name:f.name,f}))];
+function stepStatus(i){const done=pans.filter(p=>p.status==='done').length,failed=pans.some(p=>p.status==='failed');
+  return[[`${allFrames().length} photos`,true],[`${pans.length} panoramas · ${singles.length} single`,true],
+   [running?'Stitching…':failed?'1 needs arranging':`${done} of ${pans.length} stitched`,done===pans.length],
+   ['Film base not set',false],['Not started',false],[`${ready()} photos ready to export`,false]][i]}
+function renderSteps(){$('c-steps').innerHTML=`<div class="sb-head">WORKFLOW</div>`+STEPS.map((t,i)=>{const[st,ok]=stepStatus(i);
+  return`<div class="step ${ok?'done':''} ${i===step?'sel':''}" data-cstep="${i}"><span class="dot">${ok?SVG('check'):i+1}</span><div class="st"><b>${t}</b><span>${st}</span></div></div>`}).join('')}
+const panStatus=p=>({done:[SVG('check','ok'),'Stitched'],ready:['','Not stitched'],queued:[ring(0),'Waiting'],running:[ring(p.p),'Stitching'],failed:[SVG('info','warn'),'Needs arranging']})[p.status];
+const panThumb=p=>p.status==='done'?panoThumb(30):vthumb(p.frames[0],30);
+function row(id,thumb,name,sub,extra=''){return`<div class="crow ${listSel[step]===id?'sel':''} ${extra}" data-crow="${id}">${thumb}<div class="meta"><b>${name}</b><span>${sub}</span></div></div>`}
+function renderList(){let head='',body='';
+  if(step===0){head=`Files<span>${allFrames().length}</span>`;body=allFrames().map(f=>row(f.id,vthumb(f,30),f.name,f.file)).join('')}
+  if(step===1){head=`Panoramas<span>${pans.length}</span>`;body=pans.map(p=>row(p.id,vthumb(p.frames[0],30),p.name,`${p.frames.length} frames`)).join('')
+    +`<div class="sb-head" style="padding-left:14px">NOT GROUPED</div>`+row('singles',`<div class="bthumb" style="width:30px;height:30px;display:grid;place-items:center;box-shadow:none">${SVG('photo-add')}</div>`,'Single Photos',`${singles.length} photos`)}
+  if(step===2){head=`Panoramas<button class="btn" data-cact="all" style="height:22px" ${running?'disabled':''}>Stitch All</button>`;
+    body=pans.map(p=>{const[ic,tx]=panStatus(p);return row(p.id,panThumb(p),p.name,`${ic} ${p.status==='running'?p.p+'%':tx}`)}).join('')}
+  if(step===3||step===4){head=`Photos<span>${photos().length}</span>`;body=photos().map(x=>x.pano?row(x.id,panThumb(x.pano),x.name,x.pano.status==='done'?'Panorama':'Not stitched yet',x.pano.status==='done'?'':'dim'):row(x.id,vthumb(x.f,30),x.name,'Single photo')).join('')}
+  if(step===5){head=`Photos<span>${photos().length-exportOff.size} selected</span>`;body=photos().map(x=>`<div class="crow ${listSel[step]===x.id?'sel':''}" data-crow="${x.id}"><span class="chk ${exportOff.has(x.id)?'off':''}" data-chk="${x.id}">${exportOff.has(x.id)?'':SVG('check')}</span>${x.pano?panThumb(x.pano):vthumb(x.f,30)}<div class="meta"><b>${x.name}</b><span>${x.pano?'Panorama':'Single photo'}</span></div></div>`).join('')}
+  $('c-lh').innerHTML=head;$('c-lb').innerHTML=body}
+function selected(){const id=listSel[step];return{pan:pans.find(p=>p.id===id),f:allFrames().find(f=>f.id===id),singles:id==='singles'}}
+function renderDetail(){const st=$('c-stage'),chip=$('c-chip'),{pan,f,singles:sg}=selected();let h='';chip.textContent='';
+  if(step===1&&(pan||sg)){const fs=sg?singles:pan.frames;chip.textContent=sg?'Single Photos':pan.name;
+    h=`<div class="cgrid">${fs.map(x=>`<div class="gi ${gridSel.includes(x.id)?'sel':''}" data-gi="${x.id}" draggable="true">${vthumb(x,x.t?80:120)}<span>${x.name}</span></div>`).join('')}</div>`}
+  else if(pan){chip.textContent=pan.name;
+    if(pan.status==='done')h=`<div class="photo-wrap"><img class="photo" src="../example-output.jpg" alt="" style="max-width:100%">${step===4?'<div class="crop-frame"><i></i><i></i><i></i><i></i></div>':''}</div>`;
+    else{h=`<div class="strip dim" style="flex-wrap:wrap;justify-content:center;max-width:92%">${pan.frames.map(x=>vthumb(x,x.t?110:150)).join('')}</div>`;
+      if(pan.status==='failed')h+=`<div class="card"><b>${SVG('info','warn')} ${pan.name} could not be stitched</b><p>One frame shares no detail with the others. Place the frames by hand, then stitch again.</p><div class="btns"><button class="btn primary" data-cact="arrange">Rough Arrange…</button></div></div>`;
+      else if(pan.status==='queued'||pan.status==='running')h+=`<div class="card"><b>Stitching…</b><div class="progress" style="width:220px"><i style="width:${pan.p}%"></i></div></div>`;
+      else if(step!==2)h+=`<div class="card"><b>Not stitched yet</b><p>Stitch it first in the Stitch step.</p><div class="btns"><button class="btn" data-cgo="2">Go to Stitch</button></div></div>`;}}
+  else if(f){chip.textContent=f.name;h=vthumb(f,f.t?360:520,step===0)}
+  else h=`<p class="hint">Select an item in the list.</p>`;
+  st.innerHTML=h}
+function renderPanel(){const p=$('c-panel'),{pan}=selected();const t=STEPS[step];let guide='',primary='',body='';
+  const next=step<5?`<button class="btn" data-cgo="${step+1}">Next: ${STEPS[step+1]}</button>`:'';
+  if(step===0){guide='Add the scans of a roll. Drag files onto the window or use the buttons below.';body=`<button class="btn full">${SVG('photo-add')}Add Images…</button><button class="btn full" style="margin-top:8px">${SVG('folder')}Open Folder…</button>`}
+  if(step===1){guide='Put the frames of each panorama together. Photos that need no stitching stay single.';
+    body=listSel[1]==='singles'?`<button class="btn full" data-cact="group" ${gridSel.length<2?'disabled style="opacity:.5"':''}>Group ${gridSel.length>1?gridSel.length+' Photos':''} as Panorama</button><p class="hint">Drag a photo onto another to make a panorama, or onto a panorama in the list to add it. ⌘-click works too.</p>`
+      :`<button class="btn full" data-cact="ungroup" ${!gridSel.length?'disabled style="opacity:.5"':''}>Move to Single Photos</button><p class="hint">Select frames on the right to take them out of this panorama.</p>`}
+  if(step===2){guide='Stitch every panorama. It runs in the background; you can keep working.';primary=`<button class="btn primary" data-cact="all" ${running?"disabled":""}>Stitch All</button>`;
+    body=pan?`<div class="row"><label style="width:auto">Name</label><input class="field" value="${pan.title||''}" placeholder="${pan.name}" data-cname="${pan.id}"></div><button class="btn full" style="margin-top:8px" data-cact="one">${SVG('stitch')}Stitch “${pan.name}”</button><button class="btn full" style="margin-top:8px" data-cact="arrange">${SVG('arrange')}Rough Arrange…</button>`:''}
+  if(step===3){guide='Invert the negatives and set the tones. Settings can go to every photo at once.';
+    body=`<div class="row"><label>Invert</label><div class="toggle on"></div></div><div class="row"><label>Film</label><div class="grow"><div class="seg full"><button class="on">Color</button><button>B&amp;W</button></div></div></div><div class="row"><label>Film base</label><div class="swatch"></div><button class="btn">${SVG('wand')}Auto</button></div><div class="slider-head"><span>Exposure</span><input class="value" value="+0.35"></div><input type="range" value="58" style="--p:58%"><div class="slider-head"><span>Contrast</span><input class="value" value="0.120"></div><input type="range" value="56" style="--p:56%"><details class="sec" style="margin:12px -14px 0"><summary>${SVG('chev','chev')}Levels &amp; Curves</summary></details><button class="btn full" style="margin-top:10px">Apply to All Photos</button>`}
+  if(step===4){guide='Drag the corners on the photo to remove borders and film edges.';body=`<div class="seg full"><button class="on">Free</button><button>3:2</button><button>4:5</button><button>1:1</button></div><div class="row" style="margin-top:8px"><label>Rotate</label><button class="tb">${SVG('rotl')}</button><button class="tb">${SVG('rotr')}</button></div>`}
+  if(step===5){guide='Save new files. The original scans are never changed.';primary=`<button class="btn primary" data-cact="export">Export ${ready()} Photo${ready()===1?'':'s'}…</button>`;
+    body=`<div class="row"><label>Format</label><div class="grow"><div class="seg full"><button class="on">JPEG</button><button>TIFF</button><button>PNG</button></div></div></div><div class="slider-head"><span>Quality</span><input class="value" value="95"></div><input type="range" value="95" style="--p:95%"><div class="row"><label>Metadata</label><div class="toggle on"></div></div>`}
+  if(!primary&&next)primary=next.replace('class="btn"','class="btn primary"');else if(next)primary=next+primary;
+  p.innerHTML=(step>=3?`<div class="histo"><svg data-histo></svg></div>`:'')+`<div class="guide"><h3>${t}</h3><p>${guide}</p><div class="nextbar">${primary}</div></div><div class="sec-body">${body}</div>`;
+  const hs=p.querySelector('[data-histo]');if(hs)histo(hs)}
+function renderTools(){const g=$('c-tools'),tools=step===3?['hand','eyedropper','eyedropper-black','eyedropper-white']:step===4?['rotl','rotr']:[];
+  g.style.display=tools.length?'':'none';g.innerHTML=tools.map((t,i)=>`<button class="tb ${i===0&&step===3?'on':''}"><svg class="i"><use href="#${t}"/></svg></button>`).join('')}
+function render(){if(!listSel[step]){const first={0:allFrames()[0]?.id,1:pans[0]?.id,2:pans[0]?.id,3:pans[0]?.id,4:pans[0]?.id,5:pans[0]?.id}[step];listSel[step]=first}
+  renderSteps();renderList();renderDetail();renderPanel();renderTools();
+  if(!running)$('c-sub').textContent=`Step ${step+1} of 6 · ${STEPS[step]}`}
+function stitch(list){list=list.filter(p=>p&&p.status!=='done');if(!list.length||running)return;running=true;$('c-prog').style.display='';
+  runQueue(list,(k,all)=>{$('c-prog').firstChild.style.width=(k/all*100)+'%';$('c-sub').textContent=`Stitching ${Math.min(all,Math.floor(k)+1)} of ${all}`;render()},()=>{running=false;$('c-prog').style.display='none';render()})}
+const win=document.querySelector('#mock-c .win');
+function cExport(){const all=exportList(pans,singles,p=>p.status==='done');const ids=photos().map(x=>x.id);
+  exportSheet(win,all.map((it,i)=>exportOff.has(ids[i])?{...it,ready:false,why:'Not selected'}:it))}
+$('c-export').onclick=cExport;
+win.addEventListener('input',e=>{const id=e.target.dataset.cname;if(!id)return;const p=pans.find(p=>p.id===id);p.name=e.target.value;renderList()});
+// drag and drop in the Group step: the drop target decides
+let drag=null;
+const home=id=>{for(const p of pans)if(p.frames.some(f=>f.id===id))return p;return null};
+function take(ids){const all=allFrames(),out=ids.map(id=>all.find(f=>f.id===id));
+  pans.forEach(p=>{if(p.frames.some(f=>ids.includes(f.id))){p.frames=p.frames.filter(f=>!ids.includes(f.id));p.status='ready'}});singles=singles.filter(f=>!ids.includes(f.id));return out}
+function tidy(){pans.forEach(p=>{if(p.frames.length===1){singles.push(p.frames[0]);p.frames=[]}});pans=pans.filter(p=>p.frames.length);if(!pans.some(p=>p.id===listSel[1]))listSel[1]='singles'}
+function cTarget(e){return step===1?e.target.closest('[data-gi],[data-crow]'):null}
+function cHint(t){if(t.dataset.crow){if(t.dataset.crow==='singles')return drag.every(id=>!home(id))?null:'Make Single Photo';
+    const p=pans.find(p=>p.id===t.dataset.crow);return drag.every(id=>home(id)===p)?null:`Add to ${p.name}`}
+  const id=t.dataset.gi;if(drag.includes(id))return null;const p=home(id);return p?(drag.every(d=>home(d)===p)?null:`Add to ${p.name}`):'New Panorama'}
+const cClear=()=>win.querySelectorAll('.dropping').forEach(x=>x.classList.remove('dropping'));
+win.addEventListener('dragstart',e=>{const g=e.target.closest('[data-gi]');if(!g||step!==1)return;const id=g.dataset.gi;drag=gridSel.includes(id)?[...gridSel]:[id];e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id)});
+win.addEventListener('dragover',e=>{if(!drag)return;cClear();const t=cTarget(e);if(!t)return;const h=cHint(t);if(!h)return;e.preventDefault();t.dataset.hint=h;t.classList.add('dropping')});
+win.addEventListener('dragleave',cClear);
+win.addEventListener('drop',e=>{if(!drag)return;e.preventDefault();cClear();const t=cTarget(e),ids=drag;drag=null;if(!t)return;
+  if(t.dataset.crow==='singles'){singles.push(...take(ids));tidy();gridSel=[];return render()}
+  if(t.dataset.crow){const p=pans.find(p=>p.id===t.dataset.crow);p.frames.push(...take(ids));p.status='ready';tidy();listSel[1]=p.id;gridSel=[];return render()}
+  const tid=t.dataset.gi,p=home(tid);
+  if(p){p.frames.push(...take(ids));p.status='ready';tidy();listSel[1]=p.id}
+  else{const np=P({id:'p'+(n++),name:null,status:'ready',frames:take([tid,...ids.filter(i=>i!==tid)])});pans.push(np);tidy();listSel[1]=np.id}
+  gridSel=[];render()});
+win.addEventListener('dragend',()=>{drag=null;cClear()});
+win.addEventListener('click',e=>{const t=e.target;
+  const s=t.closest('[data-cstep]');if(s){step=+s.dataset.cstep;gridSel=[];return render()}
+  const go=t.closest('[data-cgo]');if(go){step=+go.dataset.cgo;gridSel=[];return render()}
+  const ck=t.closest('[data-chk]');if(ck){const id=ck.dataset.chk;exportOff.has(id)?exportOff.delete(id):exportOff.add(id);return render()}
+  const r=t.closest('[data-crow]');if(r){listSel[step]=r.dataset.crow;gridSel=[];return render()}
+  const gi=t.closest('[data-gi]');if(gi){const id=gi.dataset.gi;if(e.metaKey||e.ctrlKey||e.shiftKey){gridSel.includes(id)?gridSel=gridSel.filter(x=>x!==id):gridSel.push(id)}else gridSel=[id];return render()}
+  const a=t.closest('[data-cact]');if(!a||a.disabled)return;const{pan}=selected();
+  if(a.dataset.cact==='export')cExport();
+  if(a.dataset.cact==='all')stitch(pans);
+  if(a.dataset.cact==='one')stitch([pan]);
+  if(a.dataset.cact==='arrange'&&pan){pan.arranged=true;pan.status='ready';render()}
+  if(a.dataset.cact==='group'){const fs=singles.filter(f=>gridSel.includes(f.id));singles=singles.filter(f=>!gridSel.includes(f.id));
+    const p=P({id:'p'+(n++),name:null,status:'ready',frames:fs});pans.push(p);listSel[1]=p.id;gridSel=[];render()}
+  if(a.dataset.cact==='ungroup'&&pan){const fs=pan.frames.filter(f=>gridSel.includes(f.id));pan.frames=pan.frames.filter(f=>!gridSel.includes(f.id));pan.status='ready';singles.push(...fs);
+    if(pan.frames.length<2){singles.push(...pan.frames);pans=pans.filter(p=>p!==pan);listSel[1]='singles'}gridSel=[];render()}});
+render();
+})();
+
+function placeCallouts(){document.querySelectorAll('.callout[data-for]').forEach(c=>{if(!c.offsetParent)return;const t=document.getElementById(c.dataset.for);
+  const bar=c.offsetParent.getBoundingClientRect(),r=t.getBoundingClientRect();c.style.left=(r.left+r.width/2-bar.left)+'px';});}
+placeCallouts();addEventListener('resize',placeCallouts);
+</script>
+</body>
+</html>
