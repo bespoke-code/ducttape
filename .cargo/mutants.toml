@@ -1,0 +1,20 @@
+# Mutation testing with cargo-mutants: `just mutants`.
+#
+# Test crates and code that needs a window or a GPU are not mutated: their
+# behavior shows only on screen, and the unit tests cannot observe it.
+exclude_globs = [
+    "crates/testkit/**",
+    "crates/contract-tests/**",
+    "crates/app/src/main.rs",
+    "crates/renderer-wgpu/**",
+    "crates/ui-egui/src/icons.rs",
+    "crates/ui-egui/src/native.rs",
+    "crates/ui-egui/src/style.rs",
+]
+# Logging, Debug output and timing budgets change no result.
+exclude_re = [
+    "impl Debug",
+    "impl Display",
+    "log::",
+]
+profile = "mutants"

@@ -25,6 +25,10 @@ test:
 perf:
     cargo test --release -p stitch-domain -p stitch-ui-core --lib -- --ignored --test-threads=1 --nocapture
 
+# Find code changes that no test notices; `-f <file>` checks one file.
+mutants *args:
+    cargo mutants --jobs 4 "$@"
+
 # Build the release binary for the host.
 build:
     cargo build --release --locked -p scan-to-img

@@ -68,6 +68,12 @@ opt-level = 2
 [profile.test]
 opt-level = 2
 
+# Mutation testing builds every mutant: no debug info keeps the links short.
+[profile.mutants]
+inherits = "test"
+debug = "none"
+incremental = false
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
