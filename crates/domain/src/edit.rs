@@ -1359,6 +1359,13 @@ mod tests {
         );
         let corner = sample_color(&image, 0, 0, 0);
         assert_eq!(corner, None);
+        let beyond = sample_color(&image, 9, 9, 1).expect("clamped to the last pixel");
+        assert_eq!(beyond, [90.0 / (4.0 * 255.0); 3]);
+        let tinted = RgbaImage::from_fn(4, 1, |x, _| [10 * x as u8, 51, 255, 255]);
+        assert_eq!(
+            sample_color(&tinted, 0, 0, 1),
+            Some([5.0 / 255.0, 0.2, 1.0])
+        );
     }
 
     #[test]
@@ -1506,17 +1513,28 @@ mod tests {
     }
 
     #[test]
-    fn suggested_film_base_follows_the_bright_border() {
+    fn suggested_film_base_is_the_bright_end_of_the_border() {
+        // A 100 x 80 scan has a border band two pixels wide. Every band pixel
+        // has its own color; the inside and one hidden corner pixel are white
+        // and must not count.
         let image = RgbaImage::from_fn(100, 80, |x, y| {
-            if x < 8 || y < 8 || x >= 92 || y >= 72 {
-                [190, 120, 60, 255]
-            } else {
-                [30, 20, 10, 255]
+            let in_band = x < 2 || y < 2 || x + 2 >= 100 || y + 2 >= 80;
+            match (x, y) {
+                (0, 0) => [255, 255, 255, 0],
+                _ if in_band => [
+                    ((x * 7 + y * 13) % 251) as u8,
+                    ((x * 3 + y * 5) % 251) as u8,
+                    ((x * 11 + y * 2) % 251) as u8,
+                    255,
+                ],
+                _ => [255, 255, 255, 255],
             }
         });
-        let base = suggest_film_base(&image);
-        assert!(base[0] > base[1] && base[1] > base[2]);
-        assert!(base[0] >= 180);
+        assert_eq!(suggest_film_base(&image), [220, 217, 217]);
+        assert_eq!(
+            suggest_film_base(&RgbaImage::filled(4, 4, [9, 9, 9, 0])),
+            [0, 0, 0]
+        );
     }
 
     #[test]
@@ -1539,42 +1557,86 @@ mod tests {
         }
     }
 
-    #[test]
-    fn curve_inverts_values() {
+    fn curve(points: &[(f32, f32)]) -> ToneCurve {
         let mut curve = ToneCurve::default();
-        curve.set_points(vec![
-            CurvePoint { x: 0.0, y: 1.0 },
-            CurvePoint { x: 1.0, y: 0.0 },
-        ]);
-        assert!((curve.evaluate(0.0) - 1.0).abs() < 1e-5);
-        assert!((curve.evaluate(1.0) - 0.0).abs() < 1e-5);
-        assert!((curve.evaluate(0.5) - 0.5).abs() < 1e-5);
+        curve.set_points(points.iter().map(|&(x, y)| CurvePoint { x, y }).collect());
+        curve
+    }
+
+    fn assert_all_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
     }
 
     #[test]
-    fn curve_midpoint_lifts_the_midtones() {
-        let mut curve = ToneCurve::default();
-        curve.set_points(vec![
-            CurvePoint { x: 0.0, y: 0.0 },
-            CurvePoint { x: 0.5, y: 0.75 },
-            CurvePoint { x: 1.0, y: 1.0 },
-        ]);
-        assert!((curve.evaluate(0.5) - 0.75).abs() < 1e-5);
-        assert!(curve.evaluate(0.25) > 0.25 && curve.evaluate(0.25) < 0.75);
+    fn tangents_average_the_secants_and_stay_monotone() {
+        assert_all_close(
+            &curve(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]).tangents(),
+            &[0.5, 1.0, 1.5],
+        );
+        assert_all_close(
+            &curve(&[(0.0, 0.0), (0.5, 0.6), (1.0, 0.4)]).tangents(),
+            &[1.2, 0.0, -0.4],
+        );
+        let plateau = curve(&[(0.0, 0.0), (0.5, 0.5), (0.75, 0.5), (1.0, 1.0)]);
+        assert_all_close(&plateau.tangents(), &[1.0, 0.0, 0.0, 2.0]);
+        let steep = curve(&[(0.0, 0.0), (0.1, 0.9), (1.0, 1.0)]);
+        assert_all_close(&steep.tangents(), &[9.0, 0.333_234_2, 0.008_127_66]);
     }
 
     #[test]
-    fn curve_points_are_sorted_and_clamped() {
-        let mut curve = ToneCurve::default();
-        curve.set_points(vec![
-            CurvePoint { x: 2.0, y: -1.0 },
-            CurvePoint { x: -1.0, y: 2.0 },
-            CurvePoint { x: 0.5, y: 0.5 },
-        ]);
-        let points = curve.points();
-        assert!(points.windows(2).all(|pair| pair[0].x <= pair[1].x));
-        assert!(points.iter().all(|point| (0.0..=1.0).contains(&point.x)));
-        assert!(points.iter().all(|point| (0.0..=1.0).contains(&point.y)));
+    fn curves_interpolate_with_cubic_hermite_segments() {
+        let rising = curve(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]);
+        let values: Vec<f32> = [-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0]
+            .map(|x| rising.evaluate(x))
+            .to_vec();
+        assert_all_close(&values, &[0.0, 0.0, 0.093_75, 0.25, 0.593_75, 1.0, 1.0]);
+        let inverted = curve(&[(0.0, 1.0), (1.0, 0.0)]);
+        assert_all_close(
+            &[0.0, 0.5, 1.0].map(|x| inverted.evaluate(x)),
+            &[1.0, 0.5, 0.0],
+        );
+        let inset = curve(&[(0.2, 0.3), (0.8, 0.6)]);
+        assert_all_close(
+            &[0.1, 0.2, 0.5, 0.8, 0.9].map(|x| inset.evaluate(x)),
+            &[0.3, 0.3, 0.45, 0.6, 0.6],
+        );
+    }
+
+    #[test]
+    fn curve_points_are_clamped_sorted_and_merged() {
+        let points = |curve: &ToneCurve| {
+            curve
+                .points()
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>()
+        };
+        let messy = curve(&[(2.0, -1.0), (-1.0, 2.0), (0.5, 0.5), (0.50005, 0.9)]);
+        assert_eq!(points(&messy), [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)]);
+        assert_eq!(
+            points(&curve(&[(0.3, 0.3), (0.30001, 0.9)])),
+            [(0.0, 0.0), (1.0, 1.0)]
+        );
+        let mut edited = messy.clone();
+        edited.reset();
+        assert!(edited.is_identity() && !messy.is_identity());
+    }
+
+    #[test]
+    fn only_the_straight_diagonal_is_an_identity_curve() {
+        assert!(curve(&[(0.00005, 0.0), (1.0, 0.99995)]).is_identity());
+        for bent in [
+            [(0.001, 0.0), (1.0, 1.0)],
+            [(0.0, 0.001), (1.0, 1.0)],
+            [(0.0, 0.0), (0.999, 1.0)],
+            [(0.0, 0.0), (1.0, 0.999)],
+        ] {
+            assert!(!curve(&bent).is_identity(), "{bent:?}");
+        }
+        assert!(!curve(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]).is_identity());
     }
 
     #[test]
