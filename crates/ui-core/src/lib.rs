@@ -2006,25 +2006,7 @@ mod tests {
     }
 
     fn workbench_with(image: RgbaImage) -> Workbench {
-        let repo = Arc::new(MemoryRepo::default());
-        let name = "frame.png".to_owned();
-        repo.images.lock().unwrap().insert(
-            name.clone(),
-            LoadedImage {
-                locator: ImageLocator::new(name.clone()),
-                name,
-                image,
-                thumbnail: RgbaImage::filled(4, 4, [0, 0, 0, 255]),
-                metadata: PhotoMetadata::default(),
-                jpeg_quality: None,
-            },
-        );
-        let mut workbench = Workbench::new();
-        let service = RollService::new(repo);
-        workbench
-            .add_images(&service, &[ImageLocator::new("frame.png")])
-            .unwrap();
-        workbench
+        workbench_with_frame("frame.png", image).0
     }
 
     #[test]
@@ -3639,7 +3621,7 @@ mod tests {
 
         workbench.set_preview_size(1024);
         let thumbnail = workbench.unedited_preview().unwrap();
-        assert_eq!(thumbnail.image.width(), 4);
+        assert_eq!(thumbnail.image.width(), 8, "the fixture thumbnail");
         assert_eq!(thumbnail.size, (5000, 50));
         let crop = workbench.crop_preview().unwrap();
         assert_eq!((crop.source_width, crop.source_height), (5000, 50));

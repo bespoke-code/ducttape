@@ -42,7 +42,7 @@ pub(crate) fn refine_transforms(
     links: &[PairLink],
 ) -> Vec<Homography> {
     let count = initial.len();
-    if count < 2 || links.is_empty() || sizes.len() != count {
+    if sizes.len() != count {
         return initial.to_vec();
     }
     let samples: Vec<Samples> = links
@@ -70,12 +70,12 @@ pub(crate) fn refine_transforms(
         let diagonal = normal.diagonal().map(|value| value.max(1e-12));
         let mut accepted = false;
         for _ in 0..8 {
-            // Levenberg-Marquardt damping keeps the system positive definite.
+            // Levenberg-Marquardt damping keeps the system positive definite,
+            // so only non-finite residuals stop the factorization.
             let mut system = normal.clone();
             system.set_diagonal(&(normal.diagonal() + &diagonal * damping));
             let Some(step) = system.cholesky().map(|system| system.solve(&descent)) else {
-                damping *= 10.0;
-                continue;
+                break;
             };
             let mut candidate = parameters.clone();
             for (value, delta) in candidate.iter_mut().zip(step.iter()) {
@@ -249,72 +249,160 @@ fn to_homography(parameters: &[f64]) -> Homography {
 mod tests {
     use super::*;
 
-    fn sizes(count: usize) -> Vec<(f64, f64)> {
-        vec![(400.0, 300.0); count]
+    const FRAME: (f64, f64) = (400.0, 300.0);
+
+    fn link(query: usize, target: usize, homography: Homography) -> PairLink {
+        PairLink {
+            query,
+            target,
+            homography,
+            weight: 1.0,
+        }
+    }
+
+    fn origin_of(transform: &Homography) -> Point {
+        transform.transform(Point::new(0.0, 0.0)).unwrap()
+    }
+
+    /// Three frames in a row, 100 pixels apart, with every overlap measured.
+    fn row_of_three() -> [PairLink; 3] {
+        [
+            link(1, 0, Homography::translation(100.0, 0.0)),
+            link(2, 1, Homography::translation(100.0, 0.0)),
+            link(2, 0, Homography::translation(200.0, 0.0)),
+        ]
     }
 
     #[test]
-    fn refinement_removes_chain_drift() {
-        // Three images on a line. The direct pair between the outer images is
-        // exact, but the initial chain overshoots the middle transform.
-        let first = Homography::identity();
-        let second = Homography::translation(100.0, 0.0);
-        let truth = Homography::translation(200.0, 0.0);
-        let drifted = Homography::translation(230.0, 0.0);
-        let links = [
-            PairLink {
-                query: 1,
-                target: 0,
-                homography: second,
-                weight: 1.0,
-            },
-            PairLink {
-                query: 2,
-                target: 1,
-                homography: Homography::translation(100.0, 0.0),
-                weight: 1.0,
-            },
-            PairLink {
-                query: 2,
-                target: 0,
-                homography: truth,
-                weight: 1.0,
-            },
+    fn refinement_moves_a_drifted_frame_onto_its_overlaps() {
+        let drifted =
+            Homography::from_rows([[1.02, 0.01, 230.0], [-0.01, 0.99, 12.0], [1e-5, 0.0, 1.0]]);
+        let initial = [
+            Homography::identity(),
+            Homography::translation(100.0, 0.0),
+            drifted,
         ];
-        let refined = refine_transforms(&[first, second, drifted], &sizes(3), &links);
-        let offset = refined[2].transform(Point::new(0.0, 0.0)).unwrap();
-        assert!((offset.x - 200.0).abs() < 1.0, "x was {}", offset.x);
-        assert!(offset.y.abs() < 1.0, "y was {}", offset.y);
+        let refined = refine_transforms(&initial, &[FRAME; 3], &row_of_three());
+        assert_eq!(refined[0], initial[0], "the reference frame stays");
+        for (frame, expected) in [(1, 100.0), (2, 200.0)] {
+            let origin = origin_of(&refined[frame]);
+            assert!(
+                (origin.x - expected).abs() < 1e-3,
+                "frame {frame}: {origin:?}"
+            );
+            assert!(origin.y.abs() < 1e-3, "frame {frame}: {origin:?}");
+            let corner = refined[frame].transform(Point::new(399.0, 299.0)).unwrap();
+            assert!(
+                (corner.x - expected - 399.0).abs() < 1e-3,
+                "frame {frame}: {corner:?}"
+            );
+        }
     }
 
     #[test]
-    fn refinement_keeps_a_consistent_chain() {
-        let first = Homography::identity();
-        let second = Homography::translation(100.0, 0.0);
-        let third = Homography::translation(200.0, 0.0);
-        let links = [
-            PairLink {
-                query: 1,
-                target: 0,
-                homography: second,
-                weight: 1.0,
-            },
-            PairLink {
-                query: 2,
-                target: 1,
-                homography: Homography::translation(100.0, 0.0),
-                weight: 1.0,
-            },
-        ];
-        let refined = refine_transforms(&[first, second, third], &sizes(3), &links);
-        let offset = refined[2].transform(Point::new(0.0, 0.0)).unwrap();
-        assert!((offset.x - 200.0).abs() < 1.0, "x was {}", offset.x);
+    fn transforms_that_cannot_be_refined_come_back_unchanged() {
+        let initial = [Homography::identity(), Homography::translation(130.0, 0.0)];
+        let overlap = [link(1, 0, Homography::translation(100.0, 0.0))];
+        let apart = [link(1, 0, Homography::translation(5000.0, 0.0))];
+        assert_eq!(
+            refine_transforms(&initial[..1], &[FRAME], &overlap),
+            initial[..1]
+        );
+        assert_eq!(refine_transforms(&initial, &[FRAME; 2], &[]), initial);
+        assert_eq!(refine_transforms(&initial, &[FRAME], &overlap), initial);
+        assert_eq!(refine_transforms(&initial, &[FRAME; 2], &apart), initial);
+        assert_ne!(refine_transforms(&initial, &[FRAME; 2], &overlap), initial);
     }
 
     #[test]
-    fn single_image_is_unchanged() {
-        let initial = [Homography::translation(5.0, 7.0)];
-        let refined = refine_transforms(&initial, &sizes(1), &[]);
-        assert_eq!(refined, initial);
+    fn link_samples_stay_inside_both_frames() {
+        // The shift puts grid points just inside the far target edges.
+        let shift = Homography::translation(97.5, 18.5);
+        let samples = sample_link(
+            &PairLink {
+                weight: 4.0,
+                ..link(1, 0, shift)
+            },
+            &[FRAME, (500.0, 400.0)],
+        )
+        .unwrap();
+        assert_eq!((samples.query, samples.target, samples.weight), (1, 0, 2.0));
+        // A 500 px side gives a grid step of 500 / 48 px. Of its 48 x 39 points,
+        // 29 x 27 land inside the target; every third of those is kept.
+        assert_eq!(samples.points.len(), (29 * 27usize).div_ceil(3));
+        for (point, expected) in samples.points.iter().zip(&samples.expected) {
+            assert!(point.x < 500.0 && point.y < 400.0, "{point:?}");
+            assert_eq!(shift.transform(*point), Some(*expected));
+            assert!(
+                expected.x >= 1.0 && expected.x < FRAME.0 - 1.0,
+                "{expected:?}"
+            );
+            assert!(
+                expected.y >= 1.0 && expected.y < FRAME.1 - 1.0,
+                "{expected:?}"
+            );
+        }
+        // Corner overlaps hold fewer than the twelve points a fit needs.
+        let corner = |x: f64, y: f64| Homography::translation(x, y);
+        assert!(sample_link(&link(0, 0, shift), &[FRAME]).is_none());
+        assert!(sample_link(&link(2, 0, shift), &[FRAME; 2]).is_none());
+        assert!(sample_link(&link(0, 2, shift), &[FRAME; 2]).is_none());
+        assert!(sample_link(&link(1, 0, corner(390.0, 290.0)), &[FRAME; 2]).is_none());
+        let three_by_four = sample_link(&link(1, 0, corner(380.0, 270.0)), &[FRAME; 2]).unwrap();
+        assert_eq!(three_by_four.points.len(), 12);
+        assert!(sample_link(&link(1, 0, corner(-385.0, -280.0)), &[FRAME; 2]).is_none());
+    }
+
+    #[test]
+    fn residuals_measure_weighted_pixel_offsets() {
+        let reference = Homography::identity();
+        let samples = [sample_link(
+            &PairLink {
+                weight: 9.0,
+                ..link(1, 0, Homography::translation(100.0, 0.0))
+            },
+            &[FRAME; 2],
+        )
+        .unwrap()];
+        let offset = |x: f64, y: f64| from_homography(&Homography::translation(x, y)).to_vec();
+
+        let exact = residuals(&offset(100.0, 0.0), &reference, &samples, 2);
+        assert_eq!(exact.len(), samples[0].points.len() * 2);
+        assert!(exact.iter().all(|value| value.abs() < 1e-9));
+
+        let off = residuals(&offset(101.0, -2.0), &reference, &samples, 2);
+        assert!(off
+            .chunks(2)
+            .all(|pair| (pair[0] - 3.0).abs() < 1e-9 && (pair[1] + 6.0).abs() < 1e-9));
+        assert!((squared_sum(&off) - 45.0 * samples[0].points.len() as f64).abs() < 1e-6);
+
+        // A target that cannot be inverted contributes zeros of the right length.
+        let singular = residuals(
+            &[0.0; 8],
+            &reference,
+            &[sample_link(
+                &link(0, 1, Homography::translation(-100.0, 0.0)),
+                &[FRAME; 2],
+            )
+            .unwrap()],
+            2,
+        );
+        assert_eq!(singular, vec![0.0; exact.len()]);
+    }
+
+    #[test]
+    fn parameters_are_the_homography_normalized_to_unit_scale() {
+        let rows = [[2.0, 0.4, 60.0], [-0.2, 1.8, 30.0], [0.002, 0.004, 2.0]];
+        let parameters = from_homography(&Homography::from_rows(rows));
+        assert_eq!(parameters, [1.0, 0.2, 30.0, -0.1, 0.9, 15.0, 0.001, 0.002]);
+        assert_eq!(
+            to_homography(&parameters),
+            Homography::from_rows(rows.map(|row| row.map(|value| value / 2.0)))
+        );
+        let degenerate = [[3.0, 0.0, 5.0], [0.0, 3.0, 7.0], [0.0, 0.0, 0.0]];
+        assert_eq!(
+            from_homography(&Homography::from_rows(degenerate)),
+            [3.0, 0.0, 5.0, 0.0, 3.0, 7.0, 0.0, 0.0]
+        );
     }
 }
