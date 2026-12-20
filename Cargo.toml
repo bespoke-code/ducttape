@@ -45,6 +45,7 @@ image = { version = "0.25", default-features = false, features = [
 egui = "0.37.0"
 egui-wgpu = "0.37.0"
 eframe = { version = "0.37.0", default-features = false, features = [
+    "system_fonts",
     "wgpu",
     "default_fonts",
     "x11",
