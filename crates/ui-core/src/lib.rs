@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use stitch_application::{MemoryConfig, RollService, StitchService};
 use stitch_domain::{
-    fit_preview, sample_color, suggest_film_base, CoreError, CoreResult, CropRect, EditSettings,
-    Histogram, Homography, ImageId, ImageLocator, LoadedFrame, PhotoMetadata, RgbaImage, Roll,
-    SaveOptions, SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage, TonePoint,
+    fit_preview, sample_color, CoreError, CoreResult, CropRect, EditSettings, Histogram,
+    Homography, ImageId, ImageLocator, LoadedFrame, PhotoMetadata, RgbaImage, Roll, SaveOptions,
+    SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage, TonePoint,
 };
 
 pub use stitch_domain::{PanoramaId, RollItem};
@@ -1102,19 +1102,6 @@ impl Workbench {
 
     pub fn reset_current_edits(&mut self) {
         self.update_current_edits(EditSettings::default());
-    }
-
-    /// Suggests a film base from the selected preview and stores it.
-    pub fn auto_film_base(&mut self) -> CoreResult<[u8; 3]> {
-        let image = self
-            .unedited_image()
-            .ok_or(CoreError::NoStitchResult)?
-            .image;
-        let film_base = suggest_film_base(&image);
-        let mut settings = self.current_edits();
-        settings.film_base = Some(film_base);
-        self.update_current_edits(settings);
-        Ok(film_base)
     }
 
     /// Stores the source color under a point of the preview as the film base.
