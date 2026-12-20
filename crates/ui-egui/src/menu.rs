@@ -8,7 +8,7 @@ use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::Command;
+use crate::command::Command;
 
 pub(crate) struct MenuBar {
     _menu: Menu,

@@ -1,0 +1,699 @@
+//! The inspector: Adjust, Info and Stitch tabs.
+
+use eframe::egui;
+use stitch_domain::{EditSettings, StitchOptions, TonePoint};
+use stitch_ui_core::StitchState;
+
+use crate::app::ScanToImgApp;
+use crate::command::Command;
+use crate::curve_editor::curve_editor;
+use crate::histogram::draw_histogram;
+use crate::icons::{self, Icon};
+use crate::widgets::{centered, disclosure, form_row, prominent, rule, segmented, slider_row};
+
+/// What a click in the preview picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Picker {
+    FilmBase,
+    Tone(TonePoint),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LevelChannel {
+    Red,
+    Green,
+    Blue,
+    Gray,
+}
+
+/// Smallest useful adjustment for each tone control.
+const EXPOSURE_RANGE: f32 = 6.0;
+
+const EXPOSURE_STEP: f64 = 0.01;
+
+const CONTRAST_STEP: f64 = 0.005;
+
+const LEVEL_STEP: f64 = 0.001;
+
+const GAMMA_STEP: f64 = 0.001;
+
+/// Tabs of the inspector, as a segmented control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InspectorTab {
+    Adjust,
+    Info,
+    Stitch,
+}
+
+fn metadata_field(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String) -> bool {
+    let mut changed = false;
+    form_row(ui, label, |ui| {
+        changed = ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            )
+            .changed();
+    });
+    changed
+}
+
+fn draw_swatch(ui: &mut egui::Ui, color: [u8; 3]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        2.0,
+        egui::Color32::from_rgb(color[0], color[1], color[2]),
+    );
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)),
+        egui::StrokeKind::Inside,
+    );
+    ui.label(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
+}
+
+impl ScanToImgApp {
+    pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        centered(ui, |ui| {
+            segmented(
+                ui,
+                &mut self.inspector_tab,
+                &[
+                    (InspectorTab::Adjust, "Adjust"),
+                    (InspectorTab::Info, "Info"),
+                    (InspectorTab::Stitch, "Stitch"),
+                ],
+            );
+        });
+        ui.add_space(10.0);
+        rule(ui, 0.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 0,
+                        bottom: 20,
+                    })
+                    .show(ui, |ui| match self.inspector_tab {
+                        InspectorTab::Adjust => self.adjust_tab(ui),
+                        InspectorTab::Info => self.metadata(ui),
+                        InspectorTab::Stitch => self.stitch_tab(ui),
+                    });
+            });
+    }
+
+    /// A picker in the inspector: on while it waits for a click in the photo.
+    fn tool_toggle(&mut self, ui: &mut egui::Ui, icon: Icon, picker: Picker, hint: &str) {
+        let active = self.picker == Some(picker);
+        if icons::toolbar_button(ui, icon, active, true, hint).clicked() {
+            if !active && self.crop_mode {
+                self.toggle_crop();
+            }
+            self.picker = (!active).then_some(picker);
+        }
+    }
+
+    /// Histogram and disclosure groups: Negative, Light, Levels & Curves,
+    /// Geometry.
+    fn adjust_tab(&mut self, ui: &mut egui::Ui) {
+        if !self.workbench.has_preview() {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.weak("Select a photo or stitch a panorama to adjust it.");
+            });
+            return;
+        }
+        if let Some(histogram) = self.workbench.histogram() {
+            draw_histogram(ui, &histogram);
+        }
+
+        let mut edits = self.workbench.current_edits();
+        let mut changed = false;
+
+        disclosure(ui, "Negative", true, |ui| {
+            form_row(ui, "Invert", |ui| {
+                changed |= ui.checkbox(&mut edits.invert, "").changed();
+            });
+            form_row(ui, "Film", |ui| {
+                let mut mono = edits.monochrome;
+                segmented(ui, &mut mono, &[(false, "Color"), (true, "B&W")]);
+                if mono != edits.monochrome {
+                    edits.monochrome = mono;
+                    changed = true;
+                }
+            });
+            form_row(ui, "Film base", |ui| {
+                match edits.film_base {
+                    Some(base) => draw_swatch(ui, base),
+                    None => {
+                        ui.weak("None");
+                    }
+                }
+                self.tool_toggle(
+                    ui,
+                    Icon::Eyedropper,
+                    Picker::FilmBase,
+                    "Pick the film base in the photo",
+                );
+                if ui.button("Auto").clicked() {
+                    if let Some(preview) = self.workbench.unedited_preview() {
+                        edits.film_base = Some(stitch_domain::suggest_film_base(&preview.image));
+                        changed = true;
+                    }
+                }
+                if edits.film_base.is_some() && ui.button("Clear").clicked() {
+                    edits.film_base = None;
+                    changed = true;
+                }
+            });
+        });
+
+        disclosure(ui, "Light", true, |ui| {
+            form_row(ui, "Tone range", |ui| {
+                self.tool_toggle(
+                    ui,
+                    Icon::EyedropperBlack,
+                    Picker::Tone(TonePoint::Black),
+                    "Pick the black point: click the darkest part of the photo",
+                );
+                self.tool_toggle(
+                    ui,
+                    Icon::EyedropperWhite,
+                    Picker::Tone(TonePoint::White),
+                    "Pick the white point: click the lightest part of the photo",
+                );
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Reset the black and white levels")
+                    .clicked()
+                {
+                    for levels in [
+                        &mut edits.levels.red,
+                        &mut edits.levels.green,
+                        &mut edits.levels.blue,
+                        &mut edits.levels.gray,
+                    ] {
+                        levels.black = 0.0;
+                        levels.white = 1.0;
+                    }
+                    changed = true;
+                }
+            });
+            changed |= slider_row(
+                ui,
+                "Exposure",
+                &mut edits.exposure,
+                -EXPOSURE_RANGE..=EXPOSURE_RANGE,
+                2,
+                EXPOSURE_STEP,
+            );
+            changed |= slider_row(
+                ui,
+                "Contrast",
+                &mut edits.contrast,
+                -1.0..=1.0,
+                3,
+                CONTRAST_STEP,
+            );
+        });
+
+        rule(ui, 14.0);
+        let levels = egui::CollapsingHeader::new(egui::RichText::new("Levels & Curves").strong())
+            .id_salt("levels-and-curves")
+            .open(self.levels_open.then_some(true))
+            .show(ui, |ui| {
+                changed |= self.tone_controls(ui, &mut edits);
+            });
+        if self.levels_open {
+            levels.header_response.scroll_to_me(Some(egui::Align::TOP));
+            self.levels_open = false;
+        }
+
+        disclosure(ui, "Geometry", false, |ui| {
+            form_row(ui, "Rotate", |ui| {
+                let mut view = edits.view_rotation();
+                let mut turned = false;
+                if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
+                {
+                    view -= 90.0;
+                    turned = true;
+                }
+                if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
+                    .clicked()
+                {
+                    view += 90.0;
+                    turned = true;
+                }
+                turned |= ui
+                    .add(
+                        egui::DragValue::new(&mut view)
+                            .range(0.0..=359.9)
+                            .speed(0.25)
+                            .suffix("°"),
+                    )
+                    .changed();
+                if turned {
+                    edits.set_view_rotation(view);
+                    changed = true;
+                }
+            });
+            form_row(ui, "Flip", |ui| {
+                let size = self.workbench.oriented_size().unwrap_or((1, 1));
+                if icons::toolbar_button(ui, Icon::FlipHorizontal, false, true, "Flip Horizontal")
+                    .clicked()
+                {
+                    edits.toggle_flip(stitch_domain::edit::Flip::Horizontal, size);
+                    changed = true;
+                }
+                if icons::toolbar_button(ui, Icon::FlipVertical, false, true, "Flip Vertical")
+                    .clicked()
+                {
+                    edits.toggle_flip(stitch_domain::edit::Flip::Vertical, size);
+                    changed = true;
+                }
+            });
+            form_row(ui, "Crop", |ui| {
+                if ui.button("Crop…").clicked() {
+                    self.toggle_crop();
+                }
+                if edits.crop.is_some() && ui.button("Reset").clicked() {
+                    edits.crop = None;
+                    changed = true;
+                }
+            });
+        });
+
+        if changed {
+            self.workbench.update_current_edits(edits.clone());
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let others = self.workbench.roll().len() > 1 || self.workbench.result().is_some();
+            if ui
+                .add_enabled(others, egui::Button::new("Copy to All"))
+                .on_hover_text("Copy tone and color settings to every photo and panorama")
+                .clicked()
+            {
+                self.workbench.apply_edits_to_all(edits.clone());
+            }
+            if ui.button("Reset All").clicked() {
+                self.workbench.reset_current_edits();
+            }
+        });
+    }
+
+    fn metadata(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        if !self.workbench.has_preview() {
+            ui.vertical_centered(|ui| {
+                ui.weak("Select a photo or stitch a panorama to add details.");
+            });
+            return;
+        }
+
+        let mut metadata = self.workbench.current_metadata();
+        let mut changed = false;
+        disclosure(ui, "Camera", true, |ui| {
+            changed |= metadata_field(ui, "Camera", "Nikon FM2", &mut metadata.camera);
+            changed |= metadata_field(ui, "Lens", "Nikkor 50mm f/1.8", &mut metadata.lens);
+            changed |= metadata_field(ui, "Focal length", "50 mm", &mut metadata.focal_length);
+        });
+        disclosure(ui, "Film", true, |ui| {
+            changed |= metadata_field(ui, "Film", "Kodak Portra 400", &mut metadata.film);
+            changed |= metadata_field(ui, "ISO", "400", &mut metadata.iso);
+        });
+        disclosure(ui, "Exposure", true, |ui| {
+            changed |= metadata_field(ui, "Aperture", "f/2.8", &mut metadata.aperture);
+            changed |= metadata_field(ui, "Shutter", "1/125", &mut metadata.shutter_speed);
+        });
+        disclosure(ui, "Date and Place", true, |ui| {
+            changed |= metadata_field(ui, "Date", "YYYY-MM-DD", &mut metadata.date);
+            changed |= metadata_field(ui, "Location", "", &mut metadata.location);
+        });
+        disclosure(ui, "Notes", true, |ui| {
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut metadata.notes)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Development, scanner, push process…"),
+                )
+                .changed();
+        });
+
+        let mut reset = false;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let others = self.workbench.roll().len() > 1 || self.workbench.result().is_some();
+            if ui
+                .add_enabled(others, egui::Button::new("Copy to All"))
+                .on_hover_text("Copy these details to every photo and panorama")
+                .clicked()
+            {
+                self.workbench.apply_metadata_to_all(metadata.clone());
+            }
+            reset = ui.button("Reset").clicked();
+        });
+
+        if reset {
+            self.workbench.reset_current_metadata();
+        } else if changed {
+            self.workbench.update_current_metadata(metadata);
+        }
+    }
+
+    /// Name and stitch actions of the active panorama, then the batch.
+    /// Diagnostics and tuning appear only with Show Stitching Details on.
+    fn stitch_tab(&mut self, ui: &mut egui::Ui) {
+        let view = self.workbench.roll_view();
+        let active = self
+            .workbench
+            .active_panorama()
+            .and_then(|id| view.panoramas.iter().find(|row| row.id == id));
+        let mut command = None;
+        disclosure(ui, "Panorama", true, |ui| match active {
+            Some(row) => {
+                form_row(ui, "Name", |ui| {
+                    let mut name = if row.named {
+                        row.name.clone()
+                    } else {
+                        String::new()
+                    };
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(row.name.as_str())
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.workbench.rename_panorama(row.id, &name);
+                    }
+                });
+                form_row(ui, "Frames", |ui| {
+                    ui.label(row.frames.len().to_string());
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(self.can_run(Command::Stitch), prominent("Stitch Panorama"))
+                        .clicked()
+                    {
+                        command = Some(Command::Stitch);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.can_run(Command::RoughArrange),
+                            egui::Button::new("Rough Arrange…").min_size(egui::vec2(0.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        command = Some(Command::RoughArrange);
+                    }
+                });
+            }
+            None => {
+                ui.weak("Select a panorama in the sidebar.");
+            }
+        });
+
+        let stitched = view
+            .panoramas
+            .iter()
+            .filter(|row| row.state == StitchState::Stitched)
+            .count();
+        disclosure(ui, "All Panoramas", true, |ui| {
+            form_row(ui, "Stitched", |ui| {
+                ui.label(format!("{stitched} of {}", view.panoramas.len()));
+            });
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(
+                    self.can_run(Command::StitchAll),
+                    egui::Button::new("Stitch All").min_size(egui::vec2(0.0, 28.0)),
+                )
+                .clicked()
+            {
+                command = Some(Command::StitchAll);
+            }
+        });
+
+        if self.show_stitching_details {
+            disclosure(ui, "Diagnostics", true, |ui| self.diagnostics(ui));
+            disclosure(ui, "Stitch Tuning", false, |ui| self.settings(ui));
+        }
+        if let Some(command) = command {
+            let ctx = ui.ctx().clone();
+            self.run_command(&ctx, command);
+        }
+    }
+
+    fn diagnostics(&self, ui: &mut egui::Ui) {
+        let monospace = |text: String| egui::RichText::new(text).monospace().small();
+        let Some(result) = self.workbench.result() else {
+            if let Some(StitchState::Failed(message)) = self
+                .workbench
+                .active_panorama()
+                .and_then(|id| self.workbench.panorama_state(id))
+            {
+                ui.label(monospace(message));
+            } else {
+                ui.weak("Stitch the panorama to see its diagnostics.");
+            }
+            return;
+        };
+        let diagnostics = &result.diagnostics;
+        ui.label(monospace(format!(
+            "canvas {}×{} · scale {:.0}% · {:.2} s",
+            diagnostics.output_width,
+            diagnostics.output_height,
+            diagnostics.output_scale * 100.0,
+            diagnostics.duration_ms as f64 / 1000.0
+        )));
+        ui.label(monospace(format!(
+            "features {}",
+            diagnostics
+                .features_per_image
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+        for pair in &diagnostics.pairs {
+            let from = self.workbench.frame_number(pair.from).unwrap_or(0);
+            let to = self.workbench.frame_number(pair.to).unwrap_or(0);
+            ui.label(monospace(format!(
+                "{from} → {to}  matches {}  inliers {}  rms {:.2} px{}",
+                pair.num_matches,
+                pair.num_inliers,
+                pair.rms_error,
+                if pair.used_for_alignment {
+                    ""
+                } else {
+                    "  rejected"
+                }
+            )));
+        }
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::Slider::new(&mut self.options.match_ratio, 0.5..=0.95).text("Match ratio"));
+        ui.add(egui::Slider::new(&mut self.options.min_inliers, 6..=200).text("Minimum inliers"));
+        ui.add(
+            egui::Slider::new(&mut self.options.ransac_threshold, 0.5..=20.0)
+                .text("RANSAC threshold (px)"),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.options.max_analysis_dimension, 320..=4096)
+                .text("Analysis size (px)"),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.options.max_features, 100..=8000)
+                .text("Features per image"),
+        );
+        ui.add(egui::Slider::new(&mut self.options.feather_fraction, 0.0..=0.5).text("Feather"));
+        ui.checkbox(
+            &mut self.options.normalize_colors,
+            "Normalize color and exposure across frames",
+        );
+        ui.add(
+            egui::Slider::new(&mut self.options.max_canvas_dimension, 512..=16_384)
+                .text("Max canvas side (px)"),
+        );
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    *self.workbench.options() != self.options,
+                    egui::Button::new("Apply"),
+                )
+                .clicked()
+            {
+                self.workbench.update_options(self.options.clone());
+            }
+            if ui.button("Reset").clicked() {
+                self.options = StitchOptions::default();
+            }
+        });
+    }
+
+    fn tone_controls(&mut self, ui: &mut egui::Ui, edits: &mut EditSettings) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.level_channel, LevelChannel::Red, "R");
+            ui.selectable_value(&mut self.level_channel, LevelChannel::Green, "G");
+            ui.selectable_value(&mut self.level_channel, LevelChannel::Blue, "B");
+            ui.selectable_value(&mut self.level_channel, LevelChannel::Gray, "Gray");
+        });
+
+        let levels = match self.level_channel {
+            LevelChannel::Red => &mut edits.levels.red,
+            LevelChannel::Green => &mut edits.levels.green,
+            LevelChannel::Blue => &mut edits.levels.blue,
+            LevelChannel::Gray => &mut edits.levels.gray,
+        };
+        changed |= ui
+            .add(
+                egui::Slider::new(&mut levels.black, 0.0..=0.9)
+                    .text("Black")
+                    .fixed_decimals(3)
+                    .step_by(LEVEL_STEP)
+                    .drag_value_speed(LEVEL_STEP),
+            )
+            .on_hover_text("Arrow keys move 0.001. Drag or type the value for fine control.")
+            .changed();
+        changed |= ui
+            .add(
+                egui::Slider::new(&mut levels.white, 0.1..=1.0)
+                    .text("White")
+                    .fixed_decimals(3)
+                    .step_by(LEVEL_STEP)
+                    .drag_value_speed(LEVEL_STEP),
+            )
+            .on_hover_text("Arrow keys move 0.001. Drag or type the value for fine control.")
+            .changed();
+        changed |= ui
+            .add(
+                egui::Slider::new(&mut levels.gamma, 0.1..=4.0)
+                    .text("Gamma")
+                    .fixed_decimals(3)
+                    .step_by(GAMMA_STEP)
+                    .drag_value_speed(GAMMA_STEP),
+            )
+            .on_hover_text("Arrow keys move 0.001. Drag or type the value for fine control.")
+            .changed();
+
+        let curve = match self.level_channel {
+            LevelChannel::Red => &mut edits.curves.red,
+            LevelChannel::Green => &mut edits.curves.green,
+            LevelChannel::Blue => &mut edits.curves.blue,
+            LevelChannel::Gray => &mut edits.curves.gray,
+        };
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Tone curve");
+            if ui.button("Reset Curve").clicked() {
+                curve.reset();
+                changed = true;
+            }
+        });
+        let color = match self.level_channel {
+            LevelChannel::Red => egui::Color32::from_rgb(230, 90, 90),
+            LevelChannel::Green => egui::Color32::from_rgb(90, 220, 120),
+            LevelChannel::Blue => egui::Color32::from_rgb(100, 150, 240),
+            LevelChannel::Gray => egui::Color32::from_gray(210),
+        };
+        changed |= curve_editor(ui, curve, &mut self.curve_drag, color);
+        ui.weak("Click adds a point. Drag moves it. Right-click removes an inner point.");
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stitch_domain::RgbaImage;
+
+    use super::*;
+
+    fn developed(settings: EditSettings) -> RgbaImage {
+        let image = RgbaImage::from_fn(256, 1, |x, _| [x as u8, x as u8, x as u8, 255]);
+        settings.develop(&image)
+    }
+
+    fn worst_channel_change(first: &RgbaImage, second: &RgbaImage) -> u8 {
+        first
+            .pixels()
+            .iter()
+            .zip(second.pixels())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn exposure_slider_steps_are_visually_small() {
+        let before = developed(EditSettings::default());
+        let after = developed(EditSettings {
+            exposure: EXPOSURE_STEP as f32,
+            ..EditSettings::default()
+        });
+        assert!(
+            worst_channel_change(&before, &after) <= 2,
+            "one exposure step moves a channel too far"
+        );
+    }
+
+    #[test]
+    fn contrast_slider_steps_are_visually_small_at_the_extremes() {
+        let before = developed(EditSettings {
+            contrast: 1.0,
+            ..EditSettings::default()
+        });
+        let after = developed(EditSettings {
+            contrast: 1.0 - CONTRAST_STEP as f32,
+            ..EditSettings::default()
+        });
+        assert!(
+            worst_channel_change(&before, &after) <= 8,
+            "one contrast step moves a channel too far"
+        );
+    }
+
+    #[test]
+    fn levels_and_gamma_slider_steps_are_sub_level() {
+        let before = developed(EditSettings {
+            levels: stitch_domain::Levels {
+                red: stitch_domain::ChannelLevels {
+                    black: 0.2,
+                    white: 0.8,
+                    gamma: 1.0,
+                },
+                ..stitch_domain::Levels::default()
+            },
+            ..EditSettings::default()
+        });
+        let after = developed(EditSettings {
+            levels: stitch_domain::Levels {
+                red: stitch_domain::ChannelLevels {
+                    black: 0.2 + LEVEL_STEP as f32,
+                    white: 0.8,
+                    gamma: 1.0 + GAMMA_STEP as f32,
+                },
+                ..stitch_domain::Levels::default()
+            },
+            ..EditSettings::default()
+        });
+        assert!(
+            worst_channel_change(&before, &after) <= 2,
+            "one levels or gamma step moves a channel too far"
+        );
+    }
+}
