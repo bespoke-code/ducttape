@@ -27,10 +27,11 @@ perf:
 
 # Runs in Docker containers that see only the source (read-only), cargo's
 # crate cache and their own folders, without network: a mutant can turn any
-# line into a delete. Without arguments, one container per crate runs at the
-# same time and results go to `target/mutants/<crate>`; crate names limit the
-# run to those crates. Other arguments, such as `-f <file>`, go to one
-# container, and its results go to `target/mutants`.
+# line into a delete. One container per crate runs at the same time and
+# results go to `target/mutants/<crate>`. Crate names, such as `domain` or
+# `stitch-vision`, limit the run to those crates; without them all crates
+# run. Other arguments, such as `-f <file>`, go to one container, and its
+# results go to `target/mutants`.
 # Find code changes that no test notices.
 test-mutants *args:
     #!/usr/bin/env bash
@@ -40,12 +41,28 @@ test-mutants *args:
         exit 1
     fi
     image=scan-to-img-mutants
-    # Runs started elsewhere, by another checkout or agent, finish first.
-    while [ -n "$(docker ps -q --filter label=$image)" ]; do
-        echo "test-mutants: waiting for the mutation run in progress" >&2
-        sleep 30
-    done
     checkout="$(printf %s "$PWD" | shasum | cut -c1-8)"
+    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-ui-core scan-to-img)
+    if [ $# -gt 0 ] && [[ "$1" == -* ]]; then
+        crates=(all)
+    elif [ $# -gt 0 ]; then
+        crates=()
+        for crate in "$@"; do
+            case "$crate" in
+                app) crates+=(scan-to-img) ;;
+                stitch-*|scan-to-img) crates+=("$crate") ;;
+                *) crates+=("stitch-$crate") ;;
+            esac
+        done
+    fi
+    # A crate already mutating in this checkout finishes first; other crates
+    # and other checkouts run alongside.
+    for crate in "${crates[@]}"; do
+        while [ -n "$(docker ps -q --filter "label=$image=$checkout-$crate")" ]; do
+            echo "test-mutants: waiting for the $crate run in progress" >&2
+            sleep 30
+        done
+    done
     docker build -q -t "$image" -f docker/mutants.Dockerfile docker >/dev/null
     volume() {
         if ! docker volume inspect "$1" >/dev/null 2>&1; then
@@ -56,14 +73,15 @@ test-mutants *args:
     volume scan-to-img-cargo
     # Every exit stops this run's containers and deletes its work volumes,
     # which hold a copy of the source and its build; the crate cache stays.
-    run="$image=$checkout"
     volumes=()
     cleanup() {
-        local running
-        running="$(docker ps -q --filter "label=$run")"
-        if [ -n "$running" ]; then
-            docker kill $running >/dev/null 2>&1 || true
-        fi
+        local crate running
+        for crate in "${crates[@]}"; do
+            running="$(docker ps -q --filter "label=$image=$checkout-$crate")"
+            if [ -n "$running" ]; then
+                docker kill $running >/dev/null 2>&1 || true
+            fi
+        done
         for work in ${volumes[@]+"${volumes[@]}"}; do
             for _ in 1 2 3 4 5 6 7 8 9 10; do
                 docker volume rm "$work" >/dev/null 2>&1 && break
@@ -78,23 +96,17 @@ test-mutants *args:
         "$image" cargo fetch --locked --quiet
     # mutate <name> <output folder> <cargo-mutants arguments...>
     mutate() {
-        local work="scan-to-img-work-$checkout-$1" out="$2"
+        local name="$1" work="scan-to-img-work-$checkout-$1" out="$2"
         shift 2
         volume "$work"
         mkdir -p "$out"
-        docker run --rm --label "$run" --read-only --network none --cap-drop ALL \
+        docker run --rm --label "$image=$checkout-$name" --read-only --network none --cap-drop ALL \
             --security-opt no-new-privileges --user "$user" \
             -e HOME=/work -e TMPDIR=/work -e CARGO_NET_OFFLINE=true -e CARGO_BUILD_JOBS=2 \
             -v "$PWD:/src:ro" -v "$PWD/$out:/out" \
             -v scan-to-img-cargo:/cargo -v "$work:/work" -w /src \
             "$image" cargo mutants --output /out "$@"
     }
-    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-ui-core scan-to-img)
-    if [ $# -gt 0 ] && [[ "$1" == -* ]]; then
-        crates=(all)
-    elif [ $# -gt 0 ]; then
-        crates=("$@")
-    fi
     for crate in "${crates[@]}"; do
         volumes+=("scan-to-img-work-$checkout-$crate")
         volume "scan-to-img-work-$checkout-$crate"
