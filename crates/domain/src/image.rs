@@ -411,46 +411,6 @@ impl GrayImage {
         }
         Some(self.at(x as u32, y as u32))
     }
-
-    pub fn mean(&self) -> f32 {
-        if self.data.is_empty() {
-            return 0.0;
-        }
-        self.data.iter().sum::<f32>() / self.data.len() as f32
-    }
-
-    pub fn variance(&self) -> f32 {
-        let mean = self.mean();
-        self.data
-            .iter()
-            .map(|v| {
-                let d = v - mean;
-                d * d
-            })
-            .sum::<f32>()
-            / self.data.len().max(1) as f32
-    }
-
-    /// Bilinear sample in pixel coordinates. Outside the image returns `None`.
-    pub fn sample(&self, x: f64, y: f64) -> Option<f32> {
-        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
-            return None;
-        }
-        let max_x = self.width as f64 - 1.0;
-        let max_y = self.height as f64 - 1.0;
-        if x > max_x || y > max_y {
-            return None;
-        }
-        let x0 = x.floor() as u32;
-        let y0 = y.floor() as u32;
-        let x1 = (x0 + 1).min(self.width - 1);
-        let y1 = (y0 + 1).min(self.height - 1);
-        let fx = (x - x0 as f64) as f32;
-        let fy = (y - y0 as f64) as f32;
-        let top = self.at(x0, y0) * (1.0 - fx) + self.at(x1, y0) * fx;
-        let bottom = self.at(x0, y1) * (1.0 - fx) + self.at(x1, y1) * fx;
-        Some(top * (1.0 - fy) + bottom * fy)
-    }
 }
 
 #[cfg(test)]

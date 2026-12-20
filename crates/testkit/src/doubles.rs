@@ -121,7 +121,8 @@ pub struct InMemoryFeatureExtractor;
 
 impl FeatureExtractor for InMemoryFeatureExtractor {
     fn extract(&self, image: &GrayImage) -> CoreResult<FeatureSet> {
-        if image.variance() < 1e-7 {
+        let first = image.data().first().copied().unwrap_or_default();
+        if image.data().iter().all(|value| (value - first).abs() < 1e-4) {
             return Ok(FeatureSet::default());
         }
         let step = (image.width().min(image.height()) / 10).max(8) as i64;
@@ -146,9 +147,7 @@ fn describe_grid_point(image: &GrayImage, x: i64, y: i64) -> Option<Feature> {
     let mut sum = 0.0f32;
     for row in 0..8 {
         for column in 0..16 {
-            let sx = x as f64 - 7.5 + column as f64;
-            let sy = y as f64 - 3.5 + row as f64;
-            let value = image.sample(sx, sy)?;
+            let value = image.at_signed(x - 8 + column as i64, y - 4 + row as i64)?;
             let index = row * 16 + column;
             values[index] = value;
             sum += value;

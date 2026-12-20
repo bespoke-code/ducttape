@@ -26,8 +26,9 @@ perf:
     cargo test --release -p stitch-domain -p stitch-ui-core --lib -- --ignored --test-threads=1 --nocapture
 
 # Find code changes that no test notices; `-f <file>` checks one file.
+# A private temp folder keeps mutated cleanup code away from other files.
 mutants *args:
-    cargo mutants --jobs 4 "$@"
+    TMPDIR="$(mktemp -d)" cargo mutants --jobs 4 "$@"
 
 # Build the release binary for the host.
 build:

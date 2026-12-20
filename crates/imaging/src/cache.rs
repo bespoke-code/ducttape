@@ -24,9 +24,13 @@ pub struct CacheDir {
 
 impl CacheDir {
     pub fn create() -> io::Result<Self> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    /// Tests pass their own folder, so cleanup never reaches the shared one.
+    fn create_in(base: &Path) -> io::Result<Self> {
         install_panic_cleanup();
-        clean_stale_dirs();
-        let base = std::env::temp_dir();
+        clean_stale_dirs(base);
         let pid = std::process::id();
         for attempt in 0..1000 {
             let path = base.join(format!("{PREFIX}{pid}-{attempt}"));
@@ -107,8 +111,8 @@ fn cache_slot() -> MutexGuard<'static, Option<PathBuf>> {
 /// Only directories named `scan-to-img-<pid>-<attempt>` are considered. A live
 /// process holds an exclusive lock on the matching `.lock` file, so its
 /// directory is left untouched.
-fn clean_stale_dirs() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+fn clean_stale_dirs(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
         return;
     };
     for entry in entries.flatten() {
@@ -175,6 +179,7 @@ fn is_cache_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -187,7 +192,8 @@ mod tests {
     #[test]
     fn creates_a_directory_and_removes_it_on_drop() {
         let _guard = serialized();
-        let dir = CacheDir::create().unwrap();
+        let base = TempDir::new().unwrap();
+        let dir = CacheDir::create_in(base.path()).unwrap();
         let path = dir.path().to_path_buf();
         assert!(path.is_dir());
         assert!(is_cache_name(path.file_name().unwrap().to_str().unwrap()));
@@ -200,7 +206,8 @@ mod tests {
     #[test]
     fn removes_the_directory_on_panic() {
         let _guard = serialized();
-        let dir = CacheDir::create().unwrap();
+        let base = TempDir::new().unwrap();
+        let dir = CacheDir::create_in(base.path()).unwrap();
         let path = dir.path().to_path_buf();
         std::fs::write(path.join("preview.bin"), b"cached").unwrap();
         let result = std::panic::catch_unwind(move || {
@@ -215,25 +222,23 @@ mod tests {
     #[test]
     fn startup_cleanup_removes_only_stale_cache_directories() {
         let _guard = serialized();
-        let base = std::env::temp_dir();
+        let folder = TempDir::new().unwrap();
+        let base = folder.path();
 
         // A pid above every platform's limit cannot be running.
         let stale = base.join(format!("{PREFIX}4294967295-0"));
-        let _ = std::fs::remove_dir_all(&stale);
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(lock_path_for(&stale), b"").unwrap();
 
         // Directories from versions without a lock file are stale too.
         let older = base.join(format!("{PREFIX}4294967294-1"));
-        let _ = std::fs::remove_dir_all(&older);
         std::fs::create_dir_all(&older).unwrap();
 
         let unrelated = base.join("scan-to-img-not-a-cache");
-        let _ = std::fs::remove_dir_all(&unrelated);
         std::fs::create_dir_all(&unrelated).unwrap();
 
-        let live = CacheDir::create().unwrap();
-        let fresh = CacheDir::create().unwrap();
+        let live = CacheDir::create_in(base).unwrap();
+        let fresh = CacheDir::create_in(base).unwrap();
 
         assert!(!stale.exists());
         assert!(!lock_path_for(&stale).exists());
@@ -241,9 +246,5 @@ mod tests {
         assert!(unrelated.exists());
         assert!(live.path().exists());
         assert!(fresh.path().exists());
-
-        drop(live);
-        drop(fresh);
-        let _ = std::fs::remove_dir_all(&unrelated);
     }
 }
