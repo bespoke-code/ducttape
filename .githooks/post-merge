@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Removes the local branches and worktrees of merged pull requests after a pull.
+[[ "${GIT_REFLOG_ACTION:-}" == pull* ]] || exit 0
+cd "$(git rev-parse --show-toplevel)" && just clean-merged || true
