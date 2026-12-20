@@ -1,5 +1,6 @@
 //! The config file in the folder that the platform gives to app settings.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,15 +22,19 @@ impl ConfigFile {
     /// `~/Library/Application Support/<bundle id>/`, elsewhere in
     /// `$XDG_CONFIG_HOME/scan-to-img/` or `~/.config/scan-to-img/`.
     pub fn locate() -> Option<Self> {
-        let home = std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from);
+        Self::locate_in(
+            std::env::var_os("HOME"),
+            std::env::var_os("XDG_CONFIG_HOME"),
+        )
+    }
+
+    fn locate_in(home: Option<OsString>, config_home: Option<OsString>) -> Option<Self> {
+        let set = |path: Option<OsString>| path.filter(|path| !path.is_empty()).map(PathBuf::from);
+        let home = set(home);
         let folder = if cfg!(target_os = "macos") {
             home?.join("Library/Application Support").join(BUNDLE_ID)
         } else {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
+            set(config_home)
                 .or_else(|| home.map(|home| home.join(".config")))?
                 .join(APP_NAME)
         };
@@ -44,23 +49,32 @@ impl ConfigFile {
         &self.path
     }
 
-    /// The defaults, then the file, then the environment variables. Values
-    /// that cannot be used are logged and skipped.
-    pub fn load(&self) -> AppConfig {
+    /// The defaults, then the file, then the environment variables, with a
+    /// warning for each value that cannot be used and is skipped. A missing
+    /// file is no problem: the defaults apply.
+    pub fn load(
+        &self,
+        environment: impl IntoIterator<Item = (String, String)>,
+    ) -> (AppConfig, Vec<String>) {
         let mut config = AppConfig::default();
+        let mut warnings = Vec::new();
         match fs::read_to_string(&self.path) {
-            Ok(text) => {
-                for problem in config.read_file(&text) {
-                    log::warn!("{}: {problem}", self.path.display());
-                }
-            }
+            Ok(text) => warnings.extend(
+                config
+                    .read_file(&text)
+                    .into_iter()
+                    .map(|problem| format!("{}: {problem}", self.path.display())),
+            ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => log::warn!("cannot read {}: {error}", self.path.display()),
+            Err(error) => warnings.push(format!("cannot read {}: {error}", self.path.display())),
         }
-        for problem in config.read_environment(std::env::vars()) {
-            log::warn!("{problem}");
-        }
-        config
+        warnings.extend(
+            config
+                .read_environment(environment)
+                .into_iter()
+                .map(|problem| problem.to_string()),
+        );
+        (config, warnings)
     }
 }
 
@@ -85,6 +99,26 @@ mod tests {
     use super::*;
     use stitch_application::MemoryLimit;
 
+    fn located(home: &str, config_home: &str) -> Option<PathBuf> {
+        ConfigFile::locate_in(Some(home.into()), Some(config_home.into()))
+            .map(|file| file.path().to_path_buf())
+    }
+
+    #[test]
+    fn the_file_sits_in_the_settings_folder_of_the_platform() {
+        if cfg!(target_os = "macos") {
+            let expected =
+                "/Users/ana/Library/Application Support/com.bespoke-code.scan-to-img/config";
+            assert_eq!(located("/Users/ana", "/elsewhere"), Some(expected.into()));
+        } else {
+            let expected = "/home/ana/.config/scan-to-img/config";
+            assert_eq!(located("/home/ana", ""), Some(expected.into()));
+            let configured = "/settings/scan-to-img/config";
+            assert_eq!(located("", "/settings"), Some(configured.into()));
+        }
+        assert_eq!(located("", ""), None);
+    }
+
     #[test]
     fn saved_settings_load_again() {
         let folder = tempfile::tempdir().unwrap();
@@ -93,6 +127,32 @@ mod tests {
         config.memory.limit = MemoryLimit::Fixed(1024);
 
         file.save(&config).unwrap();
-        assert_eq!(file.load().memory.limit, MemoryLimit::Fixed(1024));
+        let (loaded, warnings) = file.load([]);
+        assert_eq!(loaded.memory.limit, MemoryLimit::Fixed(1024));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(folder.path().join("nested").read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults_and_an_unreadable_one_a_warning() {
+        let folder = tempfile::tempdir().unwrap();
+        let (config, warnings) = ConfigFile::at(folder.path().join("config")).load([]);
+        assert_eq!(config, AppConfig::default());
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (config, warnings) = ConfigFile::at(folder.path().to_path_buf()).load([]);
+        assert_eq!(config, AppConfig::default());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_folder_in_the_way_fails_the_save() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("taken"), b"").unwrap();
+        let file = ConfigFile::at(folder.path().join("taken/config"));
+        assert!(matches!(
+            file.save(&AppConfig::default()),
+            Err(CoreError::Io { .. })
+        ));
     }
 }
