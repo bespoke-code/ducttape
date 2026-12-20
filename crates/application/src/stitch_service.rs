@@ -725,282 +725,534 @@ fn to_original_coordinates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::sync::Mutex;
-    use stitch_domain::Scan;
     use stitch_domain::{
-        Descriptor, Feature, FeatureMatch, GrayImage, ImageId, ImageLocator, Keypoint, LoadedImage,
-        RgbaImage,
+        Descriptor, Feature, FeatureMatch, GrayImage, Keypoint, NoProgress, Scan, WarpLayer,
     };
 
-    /// Extractor that emits a fixed set of features so the orchestration can be
-    /// tested without running SIFT.
-    struct ScriptedExtractor {
-        queue: Mutex<Vec<FeatureSet>>,
+    /// A roll the doubles can see through. The gray level of a frame names
+    /// it, `positions` is where each frame truly lies, and `overlaps` holds the
+    /// matches two frames share under the strict and the relaxed ratio.
+    #[derive(Default)]
+    struct Scene {
+        positions: Vec<(f64, f64)>,
+        overlaps: HashMap<(u64, u64), (usize, usize)>,
+        /// Analysis pixels per source pixel.
+        analysis_scale: f64,
     }
 
-    impl FeatureExtractor for ScriptedExtractor {
-        fn extract(&self, _image: &GrayImage) -> CoreResult<FeatureSet> {
-            self.queue
-                .lock()
-                .unwrap()
-                .pop()
-                .ok_or_else(|| CoreError::FeatureExtraction("script exhausted".to_owned()))
+    impl Scene {
+        fn new(positions: &[(f64, f64)]) -> Self {
+            Self {
+                positions: positions.to_vec(),
+                analysis_scale: 1.0,
+                ..Self::default()
+            }
+        }
+
+        fn overlap(mut self, query: u64, target: u64, strict: usize, relaxed: usize) -> Self {
+            self.overlaps.insert((query, target), (strict, relaxed));
+            self.overlaps.insert((target, query), (strict, relaxed));
+            self
+        }
+
+        fn position(&self, id: u64) -> (f64, f64) {
+            self.positions[id as usize - 1]
         }
     }
 
-    struct FixedMatcher;
+    const FRAME_LEVEL: u64 = 100;
+    const LEVEL_STEP: u64 = 8;
 
-    impl FeatureMatcher for FixedMatcher {
-        fn match_features(
-            &self,
-            query: &FeatureSet,
-            train: &FeatureSet,
-            _ratio: f32,
-        ) -> Vec<FeatureMatch> {
-            let count = query.len().min(train.len());
-            (0..count)
-                .map(|index| FeatureMatch::new(index, index, 0.1))
-                .collect()
+    fn frame_id(features: &FeatureSet) -> u64 {
+        features.features[0].keypoint.response as u64
+    }
+
+    struct SceneExtractor;
+
+    impl FeatureExtractor for SceneExtractor {
+        fn extract(&self, image: &GrayImage) -> CoreResult<FeatureSet> {
+            let level = (image.data()[0] * 255.0).round() as u64;
+            let id = (level - FRAME_LEVEL) / LEVEL_STEP;
+            let feature = |index: usize| Feature {
+                keypoint: Keypoint {
+                    x: index as f32,
+                    y: 0.0,
+                    scale: 2.0,
+                    orientation: 0.0,
+                    response: id as f32,
+                },
+                descriptor: Descriptor::from_slice(&[0.1; 128]).unwrap(),
+            };
+            Ok(FeatureSet::new((0..100).map(feature).collect()))
         }
     }
 
-    /// Returns no matches under the strict ratio and a full set under the
-    /// relaxed retry ratio, which is what a low-contrast scan can look like.
-    struct StrictThenRelaxedMatcher;
+    struct SceneMatcher(Arc<Scene>);
 
-    impl FeatureMatcher for StrictThenRelaxedMatcher {
+    impl FeatureMatcher for SceneMatcher {
         fn match_features(
             &self,
             query: &FeatureSet,
             train: &FeatureSet,
             ratio: f32,
         ) -> Vec<FeatureMatch> {
-            if ratio < 0.8 {
-                return Vec::new();
-            }
-            let count = query.len().min(train.len());
+            let pair = (frame_id(query), frame_id(train));
+            let (strict, relaxed) = self.0.overlaps.get(&pair).copied().unwrap_or_default();
+            let count = if ratio > StitchOptions::default().match_ratio {
+                relaxed
+            } else {
+                strict
+            };
             (0..count)
                 .map(|index| FeatureMatch::new(index, index, 0.1))
                 .collect()
         }
     }
 
-    struct FixedEstimator;
+    /// Finds the true offset between two frames, with three of every four
+    /// matches as inliers.
+    struct SceneEstimator(Arc<Scene>);
 
-    impl HomographyEstimator for FixedEstimator {
+    impl HomographyEstimator for SceneEstimator {
         fn estimate(
             &self,
-            _query: &FeatureSet,
-            _train: &FeatureSet,
+            query: &FeatureSet,
+            train: &FeatureSet,
             matches: &[FeatureMatch],
             _options: &StitchOptions,
         ) -> CoreResult<HomographyEstimate> {
-            if matches.len() < 8 {
-                return Err(CoreError::Homography("too few matches".to_owned()));
-            }
+            let (from, to) = (
+                self.0.position(frame_id(query)),
+                self.0.position(frame_id(train)),
+            );
+            let scale = self.0.analysis_scale;
             Ok(HomographyEstimate {
-                homography: Homography::translation(20.0, 0.0),
-                inliers: (0..matches.len()).collect(),
-                rms_error: 0.0,
+                homography: Homography::translation(
+                    (from.0 - to.0) * scale,
+                    (from.1 - to.1) * scale,
+                ),
+                inliers: (0..matches.len() * 3 / 4).collect(),
+                rms_error: 0.5,
                 num_matches: matches.len(),
             })
         }
     }
 
-    struct SolidCompositor;
+    struct BlankCompositor;
 
-    impl Compositor for SolidCompositor {
-        fn composite(
-            &self,
-            layers: &[stitch_domain::WarpLayer],
-            options: &WarpOptions,
-        ) -> CoreResult<RgbaImage> {
-            assert!(!layers.is_empty());
+    impl Compositor for BlankCompositor {
+        fn composite(&self, _layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<RgbaImage> {
             Ok(RgbaImage::filled(
                 options.canvas_width,
                 options.canvas_height,
-                [10, 20, 30, 255],
+                [0, 0, 0, 255],
             ))
         }
     }
 
-    fn feature_set(count: usize) -> FeatureSet {
-        FeatureSet::new(
-            (0..count)
-                .map(|i| Feature {
-                    keypoint: Keypoint {
-                        x: i as f32,
-                        y: i as f32,
-                        scale: 2.0,
-                        orientation: 0.0,
-                        response: 1.0,
-                    },
-                    descriptor: Descriptor::from_slice(&[0.1; 128]).unwrap(),
-                })
-                .collect(),
-        )
-    }
-
-    fn source(id: u64) -> SourceImage {
-        SourceImage {
-            id: ImageId(id),
-            name: format!("image-{id}"),
-            locator: ImageLocator::new(format!("image-{id}")),
-            scan: Scan::decoded(RgbaImage::filled(200, 100, [0, 0, 0, 255])),
-            thumbnail: Arc::new(RgbaImage::filled(20, 10, [0, 0, 0, 255])),
-            jpeg_quality: None,
-        }
-    }
-
-    fn service(feature_count: usize) -> StitchService {
+    fn service(scene: Scene) -> StitchService {
+        let scene = Arc::new(scene);
         StitchService::new(
-            Arc::new(ScriptedExtractor {
-                queue: Mutex::new(vec![feature_set(feature_count), feature_set(feature_count)]),
-            }),
-            Arc::new(FixedMatcher),
-            Arc::new(FixedEstimator),
-            Arc::new(SolidCompositor),
+            Arc::new(SceneExtractor),
+            Arc::new(SceneMatcher(scene.clone())),
+            Arc::new(SceneEstimator(scene)),
+            Arc::new(BlankCompositor),
             Arc::new(SystemClock),
         )
     }
 
+    fn frames(count: u64, width: u32, height: u32) -> Vec<SourceImage> {
+        (1..=count)
+            .map(|id| {
+                let level = (FRAME_LEVEL + id * LEVEL_STEP) as u8;
+                SourceImage {
+                    id: ImageId(id),
+                    name: format!("frame-{id}"),
+                    locator: stitch_domain::ImageLocator::new(format!("frame-{id}")),
+                    scan: Scan::decoded(RgbaImage::filled(
+                        width,
+                        height,
+                        [level, level, level, 255],
+                    )),
+                    thumbnail: Arc::new(RgbaImage::filled(2, 1, [0, 0, 0, 255])),
+                    jpeg_quality: None,
+                }
+            })
+            .collect()
+    }
+
+    /// `(from, to, matches, inliers, accepted, used)` of every evaluated pair.
+    fn pairs(result: &StitchResult) -> Vec<(u64, u64, usize, usize, bool, bool)> {
+        let pairs = &result.diagnostics.pairs;
+        pairs
+            .iter()
+            .map(|pair| {
+                let (from, to) = (pair.from.0, pair.to.0);
+                (
+                    from,
+                    to,
+                    pair.num_matches,
+                    pair.num_inliers,
+                    pair.accepted,
+                    pair.used_for_alignment,
+                )
+            })
+            .collect()
+    }
+
+    fn origins(result: &StitchResult) -> Vec<(f64, f64)> {
+        result
+            .placements
+            .iter()
+            .map(|placement| {
+                let origin = placement
+                    .homography
+                    .transform(Point::new(0.0, 0.0))
+                    .unwrap();
+                (
+                    (origin.x * 1e6).round() / 1e6,
+                    (origin.y * 1e6).round() / 1e6,
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn stitches_two_images_and_reports_progress() {
-        let service = service(20);
-        let images = vec![source(1), source(2)];
+    fn a_row_of_frames_lands_where_each_frame_lies() {
+        let scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (300.0, 10.0)])
+            .overlap(2, 1, 40, 40)
+            .overlap(3, 2, 32, 32);
         let stages = Mutex::new(Vec::new());
-        let result = service
+        let result = service(scene)
             .stitch(
-                &images,
+                &frames(3, 200, 100),
                 &StitchOptions::default(),
                 &|progress: StitchProgress| {
-                    stages.lock().unwrap().push(progress.stage);
+                    stages
+                        .lock()
+                        .unwrap()
+                        .push((progress.stage, progress.current, progress.total));
                 },
             )
             .unwrap();
-        assert_eq!(result.image.width(), 220);
-        assert_eq!(result.image.height(), 100);
-        assert!(result
-            .diagnostics
-            .pairs
-            .iter()
-            .any(|pair| pair.used_for_alignment));
-        let stages = stages.lock().unwrap();
-        assert!(stages.contains(&StitchStage::Compositing));
-        assert!(stages.contains(&StitchStage::Finished));
-    }
 
-    #[test]
-    fn retries_a_pair_with_a_relaxed_match_ratio() {
-        let service = StitchService::new(
-            Arc::new(ScriptedExtractor {
-                queue: Mutex::new(vec![feature_set(20), feature_set(20)]),
-            }),
-            Arc::new(StrictThenRelaxedMatcher),
-            Arc::new(FixedEstimator),
-            Arc::new(SolidCompositor),
-            Arc::new(SystemClock),
+        assert_eq!(origins(&result), [(0.0, 0.0), (150.0, 0.0), (300.0, 10.0)]);
+        assert_eq!((result.image.width(), result.image.height()), (500, 110));
+        assert_eq!(
+            (
+                result.diagnostics.output_width,
+                result.diagnostics.output_scale
+            ),
+            (500, 1.0)
         );
-        let images = vec![source(1), source(2)];
-        let result = service
-            .stitch(
-                &images,
-                &StitchOptions::default(),
-                &stitch_domain::NoProgress,
-            )
+        assert_eq!(result.diagnostics.features_per_image, [100, 100, 100]);
+        assert_eq!(
+            pairs(&result),
+            [
+                (2, 1, 40, 30, true, true),
+                (3, 2, 32, 24, true, true),
+                (3, 1, 0, 0, false, false)
+            ]
+        );
+        use StitchStage::*;
+        assert_eq!(
+            *stages.lock().unwrap(),
+            [
+                (ExtractingFeatures, 0, Some(3)),
+                (ExtractingFeatures, 1, Some(3)),
+                (ExtractingFeatures, 2, Some(3)),
+                (EstimatingTransforms, 0, Some(2)),
+                (Matching, 1, Some(2)),
+                (Matching, 2, Some(2)),
+                (Compositing, 0, Some(1)),
+                (Finished, 1, Some(1)),
+            ]
+        );
+        assert!(result.placements[0].color.is_identity());
+        assert!(
+            !result.placements[1].color.is_identity(),
+            "brighter frames are calibrated"
+        );
+    }
+
+    #[test]
+    fn a_frame_aligns_to_the_reference_with_most_inliers() {
+        let scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (100.0, 0.0)])
+            .overlap(2, 1, 40, 40)
+            .overlap(3, 2, 20, 20)
+            .overlap(3, 1, 48, 48);
+        let options = StitchOptions {
+            normalize_colors: false,
+            ..StitchOptions::default()
+        };
+        let result = service(scene)
+            .stitch(&frames(3, 200, 100), &options, &NoProgress)
             .unwrap();
-        assert_eq!(result.image.width(), 220);
-        let pair = result
-            .diagnostics
-            .pairs
+        assert_eq!(
+            pairs(&result),
+            [
+                (2, 1, 40, 30, true, true),
+                (3, 2, 20, 15, true, false),
+                (3, 1, 48, 36, true, true)
+            ]
+        );
+        assert!(result
+            .placements
             .iter()
-            .find(|pair| pair.used_for_alignment)
-            .expect("the relaxed retry must register the pair");
-        assert_eq!(pair.num_matches, 20);
+            .all(|placement| placement.color.is_identity()));
     }
 
     #[test]
-    fn fails_when_no_pair_can_be_registered() {
-        let service = service(2);
-        let images = vec![source(1), source(2)];
-        let error = service
-            .stitch(
-                &images,
-                &StitchOptions::default(),
-                &stitch_domain::NoProgress,
-            )
-            .unwrap_err();
-        assert!(matches!(error, CoreError::NotEnoughOverlap(_)));
-    }
-
-    #[test]
-    fn single_image_is_returned_unchanged() {
-        let service = service(0);
-        let images = vec![source(7)];
-        let result = service
-            .stitch(
-                &images,
-                &StitchOptions::default(),
-                &stitch_domain::NoProgress,
-            )
+    fn older_frames_are_tried_when_both_neighbours_fail() {
+        let scene = Scene::new(&[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0), (250.0, 0.0)])
+            .overlap(2, 1, 40, 40)
+            .overlap(3, 2, 40, 40)
+            .overlap(4, 2, 40, 40);
+        let result = service(scene)
+            .stitch(&frames(4, 200, 100), &StitchOptions::default(), &NoProgress)
             .unwrap();
-        assert_eq!(result.image.width(), 200);
-        assert_eq!(result.placements[0].image_id, ImageId(7));
+        assert_eq!(origins(&result)[3], (250.0, 0.0));
+        let used: Vec<_> = pairs(&result)
+            .into_iter()
+            .filter(|pair| pair.5)
+            .map(|pair| (pair.0, pair.1))
+            .collect();
+        assert_eq!(used, [(2, 1), (3, 2), (4, 2)]);
     }
 
     #[test]
-    fn rotations_are_applied_before_stitching() {
-        let service = service(0);
-        let images = vec![source(7)];
-        let result = service
+    fn overlaps_outside_the_registration_tree_join_the_fit() {
+        let scene = Scene::new(&[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0), (250.0, 0.0)])
+            .overlap(2, 1, 40, 40)
+            .overlap(3, 2, 40, 40)
+            .overlap(4, 3, 40, 40)
+            .overlap(4, 2, 28, 28);
+        let result = service(scene)
+            .stitch(&frames(4, 200, 100), &StitchOptions::default(), &NoProgress)
+            .unwrap();
+        assert_eq!(
+            pairs(&result),
+            [
+                (2, 1, 40, 30, true, true),
+                (3, 2, 40, 30, true, true),
+                (3, 1, 0, 0, false, false),
+                (4, 3, 40, 30, true, true),
+                (4, 1, 0, 0, false, false),
+                (4, 2, 28, 21, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn weak_pairs_retry_with_the_relaxed_ratio() {
+        let scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (300.0, 0.0), (450.0, 0.0)])
+            .overlap(2, 1, 20, 40)
+            .overlap(3, 2, 40, 80)
+            .overlap(4, 3, 20, 16);
+        let result = service(scene)
+            .stitch(&frames(4, 200, 100), &StitchOptions::default(), &NoProgress)
+            .unwrap();
+        let used: Vec<_> = pairs(&result)
+            .into_iter()
+            .filter(|pair| pair.5)
+            .map(|pair| pair.2)
+            .collect();
+        assert_eq!(
+            used,
+            [40, 40, 20],
+            "only a weak pair takes more relaxed matches"
+        );
+        assert_eq!(origins(&result)[3], (450.0, 0.0));
+    }
+
+    #[test]
+    fn a_frame_without_overlap_needs_a_rough_placement() {
+        let scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0)]).overlap(2, 1, 12, 12);
+        let images = frames(2, 200, 100);
+        let options = StitchOptions::default();
+        let error = service(Scene::new(&[(0.0, 0.0), (150.0, 0.0)]).overlap(2, 1, 12, 12))
+            .stitch(&images, &options, &NoProgress)
+            .unwrap_err();
+        assert!(matches!(error, CoreError::NotEnoughOverlap(name) if name == "frame-2"));
+
+        let rough = [None, Some(Homography::translation(140.0, 5.0))];
+        let result = service(scene)
+            .stitch_with_manual(&images, &rough, &options, &NoProgress)
+            .unwrap();
+        assert_eq!(origins(&result), [(0.0, 0.0), (140.0, 5.0)]);
+        assert_eq!(pairs(&result), [(2, 1, 12, 9, false, false)]);
+    }
+
+    #[test]
+    fn transforms_found_at_analysis_size_place_full_size_frames() {
+        let mut scene = Scene::new(&[(0.0, 0.0), (600.0, 0.0)]).overlap(2, 1, 40, 40);
+        scene.analysis_scale = 0.5;
+        let options = StitchOptions {
+            max_analysis_dimension: 500,
+            ..StitchOptions::default()
+        };
+        let result = service(scene)
+            .stitch(&frames(2, 1000, 400), &options, &NoProgress)
+            .unwrap();
+        assert_eq!(origins(&result), [(0.0, 0.0), (600.0, 0.0)]);
+        assert_eq!(result.image.width(), 1600);
+    }
+
+    #[test]
+    fn requests_that_cannot_be_stitched_fail_early() {
+        let stitch = |count, rotations: &[f32]| {
+            service(Scene::default()).stitch_with_rotations(
+                &frames(count, 20, 10),
+                rotations,
+                &[],
+                &StitchOptions::default(),
+                &NoProgress,
+            )
+        };
+        assert!(matches!(
+            stitch(2, &[90.0]),
+            Err(CoreError::InvalidImage(_))
+        ));
+        let too_many = MAX_PANORAMA_FRAMES as u64 + 1;
+        assert!(matches!(
+            stitch(too_many, &[]),
+            Err(CoreError::TooManyImages { .. })
+        ));
+        assert!(stitch(MAX_PANORAMA_FRAMES as u64, &[])
+            .is_err_and(|error| !matches!(error, CoreError::TooManyImages { .. })));
+    }
+
+    #[test]
+    fn a_single_frame_comes_back_turned_by_its_rotation() {
+        let images = frames(1, 200, 100);
+        let result = service(Scene::default())
             .stitch_with_rotations(
                 &images,
                 &[90.0],
                 &[],
                 &StitchOptions::default(),
-                &stitch_domain::NoProgress,
+                &NoProgress,
             )
             .unwrap();
-        assert_eq!(result.image.width(), 100);
-        assert_eq!(result.image.height(), 200);
+        assert_eq!((result.image.width(), result.image.height()), (100, 200));
+        assert_eq!(result.placements[0].image_id, ImageId(1));
+        assert!(result.diagnostics.pairs.is_empty());
+        let unturned = service(Scene::default())
+            .stitch(&images, &StitchOptions::default(), &NoProgress)
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &unturned.image,
+            &images[0].scan.decode().unwrap()
+        ));
     }
 
     #[test]
-    fn every_image_needs_a_rotation_when_rotations_are_given() {
-        let service = service(0);
-        let images = vec![source(1), source(2)];
-        let error = service
-            .stitch_with_rotations(
-                &images,
-                &[90.0],
-                &[],
-                &StitchOptions::default(),
-                &stitch_domain::NoProgress,
+    fn overlap_is_measured_against_the_smaller_frame() {
+        let frame = |id, width, height| StitchFrame {
+            id: ImageId(id),
+            name: String::new(),
+            image: Arc::new(RgbaImage::filled(width, height, [0; 4])),
+        };
+        let (wide, small) = (frame(1, 201, 101), frame(2, 51, 51));
+        let identity = Homography::identity();
+        let at = |x, y| Homography::translation(x, y);
+        assert_eq!(
+            overlap_fraction(&identity, &at(100.0, 0.0), &wide, &wide),
+            0.5
+        );
+        assert_eq!(
+            overlap_fraction(&identity, &at(100.0, 25.0), &wide, &small),
+            1.0
+        );
+        assert_eq!(
+            overlap_fraction(&identity, &at(175.0, 75.0), &wide, &small),
+            0.25
+        );
+        assert_eq!(
+            overlap_fraction(&identity, &at(-25.0, -25.0), &wide, &small),
+            0.25
+        );
+        assert_eq!(
+            overlap_fraction(&identity, &at(300.0, 0.0), &wide, &small),
+            0.0
+        );
+        assert_eq!(
+            overlap_fraction(&at(100.0, 25.0), &identity, &small, &wide),
+            1.0
+        );
+        let flat = frame(3, 1, 51);
+        assert_eq!(overlap_fraction(&identity, &identity, &wide, &flat), 0.0);
+        let horizon = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.02, 0.0, -1.0]]);
+        assert_eq!(overlap_fraction(&identity, &horizon, &wide, &small), 0.0);
+    }
+
+    #[test]
+    fn links_weigh_inliers_against_the_fit_error() {
+        let diagnostic = PairDiagnostics {
+            from: ImageId(2),
+            to: ImageId(1),
+            num_matches: 40,
+            num_inliers: 30,
+            rms_error: 2.0,
+            accepted: true,
+            used_for_alignment: false,
+        };
+        let candidate = |diagnostic_index| Candidate {
+            target: 0,
+            homography: Homography::translation(5.0, 0.0),
+            inliers: 30,
+            diagnostic_index,
+        };
+        let mut links = Vec::new();
+        push_link(&mut links, &[diagnostic], 1, &candidate(0));
+        push_link(&mut links, &[], 1, &candidate(0));
+        let weights: Vec<_> = links
+            .iter()
+            .map(|link| (link.query, link.target, link.weight))
+            .collect();
+        assert_eq!(weights, [(1, 0, 10.0), (1, 0, 30.0)]);
+        assert_eq!((ordered_pair(3, 1), ordered_pair(1, 3)), ((1, 3), (1, 3)));
+    }
+
+    #[test]
+    fn analysis_transforms_scale_back_to_source_pixels() {
+        let analysis = |scale_x, scale_y| AnalysisImage {
+            scale_x,
+            scale_y,
+            features: FeatureSet::default(),
+        };
+        let estimate = HomographyEstimate {
+            homography: Homography::translation(10.0, 4.0),
+            inliers: Vec::new(),
+            rms_error: 0.0,
+            num_matches: 0,
+        };
+        let source =
+            to_original_coordinates(&estimate, &analysis(0.5, 0.25), &analysis(0.5, 0.25)).unwrap();
+        assert_eq!(
+            source.transform(Point::new(0.0, 0.0)),
+            Some(Point::new(20.0, 16.0))
+        );
+        let turned =
+            to_original_coordinates(&estimate, &analysis(0.5, 0.5), &analysis(0.25, 0.5)).unwrap();
+        assert_eq!(
+            turned.transform(Point::new(2.0, 0.0)),
+            Some(Point::new(44.0, 8.0))
+        );
+        for (query, target) in [
+            ((0.0, 1.0), (1.0, 1.0)),
+            ((1.0, 0.0), (1.0, 1.0)),
+            ((1.0, 1.0), (0.0, 1.0)),
+            ((1.0, 1.0), (1.0, 0.0)),
+        ] {
+            assert!(to_original_coordinates(
+                &estimate,
+                &analysis(query.0, query.1),
+                &analysis(target.0, target.1)
             )
-            .unwrap_err();
-        assert!(matches!(error, CoreError::InvalidImage(_)));
-    }
-
-    #[test]
-    fn export_through_repository_contract_double_is_possible() {
-        // The application layer only needs the port; this test documents that
-        // in-memory implementations are first-class collaborators.
-        struct Repo(Mutex<Option<RgbaImage>>);
-        impl stitch_domain::ImageRepository for Repo {
-            fn load(&self, _locator: &ImageLocator) -> CoreResult<LoadedImage> {
-                Err(CoreError::NotFound("unused".to_owned()))
-            }
-            fn save(&self, _locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
-                *self.0.lock().unwrap() = Some(image.clone());
-                Ok(())
-            }
+            .is_none());
         }
-        let repo = Arc::new(Repo(Mutex::new(None)));
-        let service = crate::RollService::new(repo.clone());
-        let image = RgbaImage::filled(3, 2, [1, 2, 3, 255]);
-        service
-            .export(&ImageLocator::new("out.png"), &image)
-            .unwrap();
-        assert_eq!(repo.0.lock().unwrap().as_ref().unwrap().width(), 3);
     }
 }
