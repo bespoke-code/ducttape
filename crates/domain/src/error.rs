@@ -56,7 +56,7 @@ pub enum CoreError {
     #[error("a panorama needs between 2 and {max} frames")]
     PanoramaSize { max: usize },
 
-    #[error("not enough overlap between '{0}' and the already registered images")]
+    #[error("'{0}' does not overlap the other frames")]
     NotEnoughOverlap(String),
 
     #[error("a stitch operation is running; wait until it finishes")]

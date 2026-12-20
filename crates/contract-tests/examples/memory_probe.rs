@@ -103,8 +103,10 @@ fn main() {
         .group_frames(&ids[..files.len().min(ids.len())])
         .unwrap();
     workbench.select_panorama(panorama).unwrap();
-    workbench.stitch_sync(&stitch_service).unwrap();
-    println!("stitched one panorama: {}", resident_mib());
+    match workbench.stitch_sync(&stitch_service) {
+        Ok(()) => println!("stitched one panorama: {}", resident_mib()),
+        Err(error) => println!("did not stitch the panorama: {error}"),
+    }
 
     let folder = std::env::temp_dir().join(format!("memory-probe-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();

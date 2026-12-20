@@ -1481,7 +1481,19 @@ impl Workbench {
     /// Marks the running panorama as failed. Without a running stitch the
     /// message is an error for the user.
     pub fn fail_stitch(&mut self, message: impl Into<String>) {
-        let message = message.into();
+        self.fail_running(message.into(), None);
+    }
+
+    /// Marks the running panorama as failed because of `error`. Frames that
+    /// do not overlap are a normal result, so the status says so in plain
+    /// words.
+    pub fn fail_stitch_error(&mut self, error: &CoreError) {
+        let reason =
+            matches!(error, CoreError::NotEnoughOverlap(_)).then_some("the frames do not overlap");
+        self.fail_running(error.to_string(), reason);
+    }
+
+    fn fail_running(&mut self, message: String, reason: Option<&str>) {
         let Some(id) = self.running.take() else {
             self.set_status(WorkbenchStatus::Failed(message));
             return;
@@ -1491,9 +1503,10 @@ impl Workbench {
         if self.roll.panorama(id).is_some() {
             self.work.entry(id).or_default().state = StitchState::Failed(message);
         }
-        self.set_status(WorkbenchStatus::Ready(format!(
-            "{name} could not be stitched."
-        )));
+        self.set_status(WorkbenchStatus::Ready(match reason {
+            Some(reason) => format!("{name} could not be stitched: {reason}."),
+            None => format!("{name} could not be stitched."),
+        }));
     }
 
     pub fn acknowledge_error(&mut self) {
@@ -1549,7 +1562,7 @@ impl Workbench {
                 Ok(())
             }
             Err(error) => {
-                self.fail_stitch(error.to_string());
+                self.fail_stitch_error(&error);
                 Err(error)
             }
         }
@@ -2264,6 +2277,37 @@ mod tests {
         assert_eq!(
             workbench.status(),
             &WorkbenchStatus::Failed("disk full".to_owned())
+        );
+    }
+
+    #[test]
+    fn frames_without_overlap_fail_with_a_plain_status() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let ids = frame_ids(&workbench);
+        let panorama = workbench.group_frames(&ids).unwrap();
+
+        workbench.begin_stitch_panorama(panorama).unwrap();
+        workbench.fail_stitch_error(&CoreError::NotEnoughOverlap("FSC_002".to_owned()));
+        assert_eq!(
+            workbench.panorama_state(panorama),
+            Some(StitchState::Failed(
+                "'FSC_002' does not overlap the other frames".to_owned()
+            ))
+        );
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready(
+                "FSC_001 could not be stitched: the frames do not overlap.".to_owned()
+            )
+        );
+
+        workbench.begin_stitch_panorama(panorama).unwrap();
+        workbench.fail_stitch_error(&CoreError::Homography("degenerate".to_owned()));
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready("FSC_001 could not be stitched.".to_owned())
         );
     }
 
