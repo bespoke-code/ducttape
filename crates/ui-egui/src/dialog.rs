@@ -5,13 +5,18 @@
 //! forward, a sortable Name, Date Modified, Size and Kind list, and Cancel and
 //! the default button in the bottom-right corner. It only needs `std::fs`, so
 //! Linux needs no GTK or portal libraries.
+//!
+//! Keys: Return chooses, Escape cancels, Up and Down move the highlight,
+//! Control-L, `/` or `~` opens Go to Folder, and Control-H shows hidden files.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use egui::{Align2, Color32, Context, FontId, RichText, Sense, Stroke};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Align2, Color32, Context, FontId, Key, Modifiers, RichText, Sense, Stroke};
 
 pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
 
@@ -164,6 +169,13 @@ pub(crate) struct FileDialog {
     sort: SortColumn,
     ascending: bool,
     new_folder: Option<String>,
+    /// The Go to Folder field, when it is open.
+    location: Option<String>,
+    /// Selects the whole Go to Folder text once, so typing replaces it.
+    select_location: bool,
+    show_hidden: bool,
+    /// The row to scroll into view after a keyboard move.
+    scroll_to: Option<usize>,
     error: Option<String>,
     needs_reload: bool,
     favorites: Vec<Place>,
@@ -187,6 +199,10 @@ impl Default for FileDialog {
             sort: SortColumn::Name,
             ascending: true,
             new_folder: None,
+            location: None,
+            select_location: false,
+            show_hidden: false,
+            scroll_to: None,
             error: None,
             needs_reload: true,
             favorites: Vec::new(),
@@ -198,6 +214,8 @@ impl Default for FileDialog {
 const PANEL_SIZE: egui::Vec2 = egui::vec2(760.0, 470.0);
 const SIDEBAR_WIDTH: f32 = 160.0;
 const ROW_HEIGHT: f32 = 22.0;
+const PATH_WIDTH: f32 = 220.0;
+const SAVE_AS_WIDTH: f32 = 320.0;
 
 impl FileDialog {
     pub(crate) fn open_in(&mut self, mode: DialogMode, start: Option<PathBuf>, filename: String) {
@@ -206,6 +224,7 @@ impl FileDialog {
         self.anchor = None;
         self.search.clear();
         self.new_folder = None;
+        self.location = None;
         self.error = None;
         self.format = SaveFormat::from_path(Path::new(&filename)).unwrap_or(SaveFormat::Png);
         self.filename = filename;
@@ -242,17 +261,57 @@ impl FileDialog {
             self.reload();
         }
 
+        self.panel_keys(ctx);
+
         let mut outcome = None;
         let mut cancel = false;
+        // A click outside the panel does not cancel it, as with a sheet.
+        let escape = ctx.input(|input| input.key_pressed(Key::Escape));
         let response = egui::Modal::new(egui::Id::unique("file-panel")).show(ctx, |ui| {
             ui.set_width(PANEL_SIZE.x);
             ui.set_height(PANEL_SIZE.y);
             self.draw(ui, &mut outcome, &mut cancel);
         });
-        if (response.should_close() && self.new_folder.is_none()) || cancel || outcome.is_some() {
+        if (escape && response.should_close()) || cancel || outcome.is_some() {
             self.open = false;
         }
         outcome
+    }
+
+    /// Keys of the whole panel. Escape first closes an open field, so it
+    /// does not cancel the panel.
+    fn panel_keys(&mut self, ctx: &Context) {
+        let field_open = self.location.is_some() || self.new_folder.is_some();
+        let typing = ctx.memory(|memory| memory.focused().is_some());
+        ctx.input_mut(|input| {
+            if field_open && input.consume_key(Modifiers::NONE, Key::Escape) {
+                self.location = None;
+                self.new_folder = None;
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::H)
+                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Period)
+            {
+                self.show_hidden = !self.show_hidden;
+                self.needs_reload = true;
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::L)
+                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+            {
+                self.location = Some(format!("{}/", self.current.display()));
+                self.select_location = true;
+            } else if !typing && self.location.is_none() {
+                let start = input.events.iter().find_map(|event| match event {
+                    egui::Event::Text(text) if text == "/" || text == "~" => Some(text.clone()),
+                    _ => None,
+                });
+                if start.is_some() {
+                    self.location = start;
+                }
+            }
+        });
+        if self.needs_reload {
+            self.reload();
+        }
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, outcome: &mut Option<DialogOutcome>, cancel: &mut bool) {
@@ -305,23 +364,20 @@ impl FileDialog {
         self.footer(ui, outcome, cancel);
     }
 
+    /// The Save As field, centered above the browser as in the macOS panel.
     fn save_as_row(&mut self, ui: &mut egui::Ui) {
-        egui::Grid::new("panel-save-as")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("Save As:");
-                });
-                let field =
-                    ui.add(egui::TextEdit::singleline(&mut self.filename).desired_width(320.0));
-                if field.changed() {
-                    if let Some(format) = SaveFormat::from_path(Path::new(&self.filename)) {
-                        self.format = format;
-                    }
+        ui.horizontal(|ui| {
+            let label_width = 60.0;
+            ui.add_space(((ui.available_width() - label_width - SAVE_AS_WIDTH) / 2.0).max(0.0));
+            ui.label("Save As:");
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut self.filename).desired_width(SAVE_AS_WIDTH));
+            if field.changed() {
+                if let Some(format) = SaveFormat::from_path(Path::new(&self.filename)) {
+                    self.format = format;
                 }
-                ui.end_row();
-            });
+            }
+        });
     }
 
     fn navigation_bar(&mut self, ui: &mut egui::Ui) {
@@ -354,22 +410,27 @@ impl FileDialog {
                 }
             }
 
-            let mut go_to = None;
-            egui::ComboBox::from_id_salt("panel-path")
-                .width(220.0)
-                .selected_text(display_name(&self.current))
-                .show_ui(ui, |ui| {
-                    for ancestor in self.current.ancestors() {
-                        if ui
-                            .selectable_label(ancestor == self.current, display_name(ancestor))
-                            .clicked()
-                        {
-                            go_to = Some(ancestor.to_path_buf());
+            if self.location.is_some() {
+                self.location_field(ui);
+            } else {
+                let mut go_to = None;
+                egui::ComboBox::from_id_salt("panel-path")
+                    .width(PATH_WIDTH)
+                    .truncate()
+                    .selected_text(display_name(&self.current))
+                    .show_ui(ui, |ui| {
+                        for ancestor in self.current.ancestors() {
+                            if ui
+                                .selectable_label(ancestor == self.current, display_name(ancestor))
+                                .clicked()
+                            {
+                                go_to = Some(ancestor.to_path_buf());
+                            }
                         }
-                    }
-                });
-            if let Some(path) = go_to {
-                self.navigate(path);
+                    });
+                if let Some(path) = go_to {
+                    self.navigate(path);
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -380,6 +441,49 @@ impl FileDialog {
                 );
             });
         });
+    }
+
+    /// Go to Folder: Return opens the typed folder, or the folder of a typed
+    /// file with the file highlighted.
+    fn location_field(&mut self, ui: &mut egui::Ui) {
+        let Some(text) = self.location.as_mut() else {
+            return;
+        };
+        let id = ui.make_persistent_id("panel-location");
+        let field = ui.add(
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .hint_text("Go to Folder")
+                .desired_width(PATH_WIDTH + 120.0),
+        );
+        if std::mem::take(&mut self.select_location) {
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+                let all = egui::text::CCursorRange::select_all_str(text);
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), id);
+            }
+        }
+        let submitted = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+        if !submitted {
+            field.request_focus();
+            return;
+        }
+        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+        let target = resolve_location(&self.current, text);
+        self.location = None;
+        if target.is_dir() {
+            self.navigate(target);
+        } else if let Some(folder) = target.parent().filter(|folder| folder.is_dir()) {
+            self.navigate(folder.to_path_buf());
+            self.reload();
+            if let Some(row) = self.entries.iter().position(|entry| entry.path == target) {
+                self.selected.insert(target);
+                self.anchor = Some(row);
+                self.scroll_to = Some(row);
+            }
+        } else {
+            self.error = Some(format!("The folder {} can’t be found.", target.display()));
+        }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -428,9 +532,12 @@ impl FileDialog {
             })
             .collect();
 
+        self.arrow_keys(ui, &visible);
+
         let mut go_to = None;
         let mut confirm = None;
         let modifiers = ui.input(|input| input.modifiers);
+        let scroll_to = self.scroll_to.take();
         egui::ScrollArea::vertical()
             .id_salt("panel-list")
             .auto_shrink([false, false])
@@ -440,6 +547,9 @@ impl FileDialog {
                     let entry = &self.entries[index];
                     let selected = self.selected.contains(&entry.path);
                     let response = entry_row(ui, entry, selected, row % 2 == 1, widths);
+                    if scroll_to == Some(index) {
+                        response.scroll_to_me(None);
+                    }
                     if !entry.enabled {
                         continue;
                     }
@@ -505,6 +615,40 @@ impl FileDialog {
         }
     }
 
+    /// Up and Down move a single highlight over the enabled rows while no
+    /// text field has the keyboard focus.
+    fn arrow_keys(&mut self, ui: &mut egui::Ui, visible: &[usize]) {
+        if ui.memory(|memory| memory.focused().is_some()) {
+            return;
+        }
+        let step = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                1
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                -1
+            } else {
+                0
+            }
+        });
+        if step == 0 {
+            return;
+        }
+        let enabled: Vec<usize> = (0..visible.len())
+            .filter(|row| self.entries[visible[*row]].enabled)
+            .collect();
+        let Some(row) = next_row(&enabled, self.anchor, step) else {
+            return;
+        };
+        let entry = &self.entries[visible[row]];
+        self.selected.clear();
+        self.selected.insert(entry.path.clone());
+        self.anchor = Some(row);
+        self.scroll_to = Some(visible[row]);
+        if self.mode == DialogMode::SaveImage && !entry.is_dir {
+            self.filename = with_format_extension(&entry.name, self.format);
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, widths: [f32; 4]) {
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
@@ -531,22 +675,27 @@ impl FileDialog {
                 }
                 self.sort_entries();
             }
-            let arrow = if self.sort == column {
-                if self.ascending {
-                    "  ⌃"
-                } else {
-                    "  ⌄"
-                }
-            } else {
-                ""
-            };
-            ui.painter().text(
+            let color = ui.visuals().weak_text_color();
+            let title = ui.painter().text(
                 egui::pos2(cell.left() + 8.0, cell.center().y),
                 Align2::LEFT_CENTER,
-                format!("{label}{arrow}"),
+                label,
                 FontId::proportional(11.5),
-                ui.visuals().weak_text_color(),
+                color,
             );
+            if self.sort == column {
+                // A painted chevron, so it does not depend on the font.
+                let center = egui::pos2(title.right() + 9.0, cell.center().y);
+                let tip = if self.ascending { -2.0 } else { 2.0 };
+                ui.painter().line(
+                    vec![
+                        center + egui::vec2(-3.5, -tip),
+                        center + egui::vec2(0.0, tip),
+                        center + egui::vec2(3.5, -tip),
+                    ],
+                    Stroke::new(1.3, color),
+                );
+            }
             if x > rect.left() {
                 ui.painter().vline(
                     x,
@@ -574,7 +723,11 @@ impl FileDialog {
                 if let Some(name) = self.new_folder.as_mut() {
                     let field = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
                     let submitted =
-                        field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    if submitted {
+                        // Return creates the folder and does not also export.
+                        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+                    }
                     if ui.button("Create").clicked() || submitted {
                         self.create_folder();
                     } else if ui.button("Cancel").clicked() {
@@ -591,11 +744,12 @@ impl FileDialog {
                 let primary = egui::Button::new(
                     RichText::new(self.mode.default_button()).color(Color32::WHITE),
                 )
-                .fill(ui.visuals().selection.bg_fill)
+                .fill(crate::style::ACCENT)
                 .min_size([82.0, 24.0].into());
                 let clicked = ui.add_enabled(enabled, primary).clicked();
                 let enter = self.new_folder.is_none()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    && self.location.is_none()
+                    && ui.input(|input| input.key_pressed(Key::Enter));
                 if enabled && (clicked || enter) {
                     self.confirm(outcome);
                 }
@@ -604,9 +758,6 @@ impl FileDialog {
                     .clicked()
                 {
                     *cancel = true;
-                }
-                if self.mode == DialogMode::SaveFolder {
-                    ui.weak("Each image is saved as <name>-edited next to its original.");
                 }
             });
         });
@@ -712,7 +863,7 @@ impl FileDialog {
             Ok(reader) => {
                 for entry in reader.flatten() {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.starts_with('.') {
+                    if name.starts_with('.') && !self.show_hidden {
                         continue;
                     }
                     let path = entry.path();
@@ -751,15 +902,113 @@ impl FileDialog {
         let ascending = self.ascending;
         self.entries.sort_by(|a, b| {
             let order = match column {
-                SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortColumn::Name => compare_names(&a.name, &b.name),
                 SortColumn::Modified => a.modified.cmp(&b.modified),
                 SortColumn::Size => (!a.is_dir, a.size).cmp(&(!b.is_dir, b.size)),
                 SortColumn::Kind => a.kind.cmp(&b.kind),
             };
             let order = if ascending { order } else { order.reverse() };
-            order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            order.then_with(|| compare_names(&a.name, &b.name))
         });
     }
+}
+
+/// The enabled row `step` rows away from `anchor`, or the first or last one
+/// when nothing is highlighted. `enabled` holds row numbers in order.
+fn next_row(enabled: &[usize], anchor: Option<usize>, step: i32) -> Option<usize> {
+    let Some(anchor) = anchor else {
+        return if step > 0 {
+            enabled.first()
+        } else {
+            enabled.last()
+        }
+        .copied();
+    };
+    if step > 0 {
+        enabled.iter().find(|row| **row > anchor).or(enabled.last())
+    } else {
+        enabled
+            .iter()
+            .rev()
+            .find(|row| **row < anchor)
+            .or(enabled.first())
+    }
+    .copied()
+}
+
+/// The typed Go to Folder text as a path: `~` is the home folder and a
+/// relative path starts at the open folder.
+fn resolve_location(current: &Path, text: &str) -> PathBuf {
+    let text = text.trim();
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let path = match text.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => match home() {
+            Some(home) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(text),
+        },
+        _ => PathBuf::from(text),
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        current.join(path)
+    }
+}
+
+/// Orders names as Finder does: case is ignored and digit runs compare by
+/// value, so FSC_9 comes before FSC_10.
+pub(crate) fn compare_names(left: &str, right: &str) -> Ordering {
+    let mut left_chars = left.chars().flat_map(char::to_lowercase).peekable();
+    let mut right_chars = right.chars().flat_map(char::to_lowercase).peekable();
+    loop {
+        match (left_chars.peek().copied(), right_chars.peek().copied()) {
+            (None, None) => return left.cmp(right),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(l), Some(r)) if l.is_ascii_digit() && r.is_ascii_digit() => {
+                let left_number = take_digits(&mut left_chars);
+                let right_number = take_digits(&mut right_chars);
+                let left_value = left_number.trim_start_matches('0');
+                let right_value = right_number.trim_start_matches('0');
+                let order = left_value
+                    .len()
+                    .cmp(&right_value.len())
+                    .then_with(|| left_value.cmp(right_value))
+                    .then_with(|| left_number.len().cmp(&right_number.len()));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(l), Some(r)) => {
+                if l != r {
+                    return l.cmp(&r);
+                }
+                left_chars.next();
+                right_chars.next();
+            }
+        }
+    }
+}
+
+fn take_digits(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> String {
+    let mut digits = String::new();
+    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+        digits.push(digit);
+    }
+    digits
+}
+
+/// Lays out one line of text that ends in "…" when it is wider than `width`.
+fn elided(
+    painter: &egui::Painter,
+    text: String,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::simple_singleline(text, font, color);
+    job.wrap = TextWrapping::truncate_at_width(width);
+    painter.layout_job(job)
 }
 
 fn column_widths(total: f32) -> [f32; 4] {
@@ -785,11 +1034,16 @@ fn sidebar_row(ui: &mut egui::Ui, name: &str, active: bool) -> egui::Response {
         egui::pos2(rect.left() + 13.0, rect.center().y),
         true,
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 28.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        name,
+    let galley = elided(
+        ui.painter(),
+        name.to_owned(),
         FontId::proportional(13.0),
+        visuals.text_color(),
+        rect.width() - 34.0,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0),
+        galley,
         visuals.text_color(),
     );
     response
@@ -862,9 +1116,8 @@ fn entry_row(
     for (text, color, width, inset) in cells {
         let cell =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_HEIGHT));
-        let galley = painter.layout(text, font.clone(), color, f32::INFINITY);
-        let clip = cell.shrink2(egui::vec2(4.0, 0.0));
-        painter.with_clip_rect(clip).galley(
+        let galley = elided(&painter, text, font.clone(), color, width - inset - 6.0);
+        painter.galley(
             egui::pos2(cell.left() + inset, cell.center().y - galley.size().y / 2.0),
             galley,
             color,
@@ -1106,10 +1359,13 @@ pub(crate) fn images_in_folder(path: &Path) -> Vec<PathBuf> {
                 .collect()
         })
         .unwrap_or_default();
-    images.sort_by_key(|path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
+    images.sort_by(|left, right| {
+        let name = |path: &PathBuf| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        compare_names(&name(left), &name(right))
     });
     images
 }
@@ -1169,6 +1425,64 @@ mod tests {
         assert_eq!(dialog.save_path().unwrap(), PathBuf::from("/tmp/scan.jpeg"));
         dialog.format = SaveFormat::Png;
         assert_eq!(dialog.save_path().unwrap(), PathBuf::from("/tmp/scan.png"));
+    }
+
+    #[test]
+    fn frame_names_sort_by_number() {
+        let mut names = [
+            "FSC_10.jpg",
+            "fsc_9.jpg",
+            "FSC_009.jpg",
+            "Frame 2",
+            "frame 1",
+        ];
+        names.sort_by(|left, right| compare_names(left, right));
+        assert_eq!(
+            names,
+            [
+                "frame 1",
+                "Frame 2",
+                "fsc_9.jpg",
+                "FSC_009.jpg",
+                "FSC_10.jpg"
+            ]
+        );
+        assert_eq!(compare_names("Roll", "roll"), "Roll".cmp("roll"));
+    }
+
+    #[test]
+    fn arrow_keys_skip_disabled_rows() {
+        let enabled = [1, 2, 5];
+        assert_eq!(next_row(&enabled, None, 1), Some(1));
+        assert_eq!(next_row(&enabled, None, -1), Some(5));
+        assert_eq!(next_row(&enabled, Some(2), 1), Some(5));
+        assert_eq!(next_row(&enabled, Some(5), 1), Some(5));
+        assert_eq!(next_row(&enabled, Some(2), -1), Some(1));
+        assert_eq!(next_row(&[], Some(2), 1), None);
+    }
+
+    #[test]
+    fn go_to_folder_expands_home_and_relative_paths() {
+        let current = Path::new("/scans/roll-12");
+        assert_eq!(
+            resolve_location(current, "/media/film"),
+            PathBuf::from("/media/film")
+        );
+        assert_eq!(
+            resolve_location(current, " frames "),
+            PathBuf::from("/scans/roll-12/frames")
+        );
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            assert_eq!(resolve_location(current, "~"), home);
+            assert_eq!(
+                resolve_location(current, "~/Pictures"),
+                home.join("Pictures")
+            );
+        }
+        assert_eq!(
+            resolve_location(current, "~roll"),
+            PathBuf::from("/scans/roll-12/~roll")
+        );
     }
 
     #[test]

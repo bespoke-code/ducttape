@@ -10,3 +10,4 @@ Categories=Graphics;Photography;
 MimeType=image/jpeg;image/png;image/tiff;image/webp;image/bmp;
 Keywords=film;negative;scan;stitch;invert;
 StartupNotify=true
+StartupWMClass=scan-to-img
