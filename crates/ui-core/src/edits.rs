@@ -1,6 +1,7 @@
 //! Edits of frames and panoramas.
 
-use stitch_domain::{EditSettings, ImageId};
+use stitch_domain::edit::Flip;
+use stitch_domain::{CropSelection, EditSettings, ImageId};
 
 use crate::view::{PreviewTarget, WorkbenchStatus};
 use crate::workbench::{plural, Workbench};
@@ -140,6 +141,62 @@ impl Workbench {
     pub fn reset_current_edits(&mut self) {
         self.update_current_edits(EditSettings::default());
     }
+
+    /// The crop of the current photo as a selection, for crop mode.
+    pub fn crop_selection(&self) -> Option<CropSelection> {
+        let crop = self.current_edits().crop?;
+        Some(CropSelection::of_crop(crop, self.oriented_size()?))
+    }
+
+    /// Crops the current photo to `selection`. A selection smaller than
+    /// the minimum crop keeps the crop as it is.
+    pub fn apply_crop(&mut self, selection: CropSelection) {
+        let Some(crop) = self
+            .oriented_size()
+            .and_then(|size| selection.to_crop(size))
+        else {
+            return;
+        };
+        let mut edits = self.current_edits();
+        edits.crop = Some(crop);
+        self.update_current_edits(edits);
+    }
+
+    /// Turns the current photo to `view_rotation` degrees as the viewer
+    /// sees it. The selection turns with the photo and stays inside it; no
+    /// selection becomes the whole photo. Returns false when nothing turned.
+    pub fn turn_crop(&mut self, selection: &mut Option<CropSelection>, view_rotation: f32) -> bool {
+        let mut edits = self.current_edits();
+        let before = edits.view_rotation();
+        let Some(photo_size) = self.unedited_image().map(|unedited| unedited.photo_size) else {
+            return false;
+        };
+        edits.set_view_rotation(view_rotation);
+        let after = edits.view_rotation();
+        if before.to_bits() == after.to_bits() {
+            return false;
+        }
+        self.update_current_edits(edits);
+        *selection = Some(
+            selection
+                .unwrap_or(CropSelection::FULL)
+                .turned(photo_size, before, after),
+        );
+        true
+    }
+
+    /// Mirrors the current photo. The selection mirrors with it. Returns
+    /// false when there is no photo.
+    pub fn flip_crop(&mut self, selection: &mut Option<CropSelection>, flip: Flip) -> bool {
+        let Some(size) = self.oriented_size() else {
+            return false;
+        };
+        let mut edits = self.current_edits();
+        edits.toggle_flip(flip, size);
+        self.update_current_edits(edits);
+        *selection = selection.map(|selection| selection.flipped(flip));
+        true
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +207,8 @@ mod tests {
 
     use crate::fixtures::*;
     use crate::*;
+    use stitch_domain::edit::Flip;
+    use stitch_domain::CropSelection;
 
     #[test]
     fn copy_to_all_keeps_the_flips_of_each_photo() {
@@ -335,5 +394,101 @@ mod tests {
         workbench.reset_current_metadata();
         assert_eq!(workbench.current_edits(), EditSettings::default());
         assert_eq!(workbench.current_metadata(), PhotoMetadata::default());
+    }
+
+    #[test]
+    fn a_crop_selection_becomes_the_crop_in_rotated_pixels() {
+        let (mut workbench, _) =
+            workbench_with_frame("scan.png", RgbaImage::filled(200, 100, [9; 4]));
+        assert_eq!(workbench.crop_selection(), None);
+        let selection = CropSelection {
+            left: 0.1,
+            top: 0.2,
+            right: 0.6,
+            bottom: 0.9,
+        };
+        workbench.apply_crop(selection);
+        let crop = CropRect {
+            x: 20,
+            y: 20,
+            width: 100,
+            height: 70,
+        };
+        assert_eq!(workbench.current_edits().crop, Some(crop));
+        assert_eq!(
+            workbench.crop_selection(),
+            Some(CropSelection::of_crop(crop, (200, 100)))
+        );
+        // A selection under the minimum size keeps the crop.
+        workbench.apply_crop(CropSelection {
+            right: 0.11,
+            ..selection
+        });
+        assert_eq!(workbench.current_edits().crop, Some(crop));
+    }
+
+    #[test]
+    fn turning_in_crop_mode_turns_the_selection() {
+        let (mut workbench, _) =
+            workbench_with_frame("scan.png", RgbaImage::filled(200, 100, [9; 4]));
+        let mut selection = None;
+        assert!(!workbench.turn_crop(&mut selection, 0.0));
+        assert_eq!(selection, None);
+        assert!(workbench.turn_crop(&mut selection, 90.0));
+        assert_eq!(workbench.current_edits().rotation, 90.0);
+        assert_eq!(selection, Some(CropSelection::FULL));
+        assert_eq!(workbench.oriented_size(), Some((100, 200)));
+
+        let mut selection = Some(CropSelection {
+            left: 0.0,
+            top: 0.0,
+            right: 1.0,
+            bottom: 0.5,
+        });
+        assert!(workbench.turn_crop(&mut selection, 0.0));
+        let turned = selection.unwrap();
+        assert!(turned.left.abs() < 1e-6 && turned.top.abs() < 1e-6);
+        assert!((turned.right - 0.5).abs() < 1e-6 && (turned.bottom - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flipping_in_crop_mode_mirrors_the_selection_and_the_crop() {
+        let (mut workbench, _) =
+            workbench_with_frame("scan.png", RgbaImage::filled(200, 100, [9; 4]));
+        let left = CropSelection {
+            left: 0.0,
+            top: 0.0,
+            right: 0.25,
+            bottom: 1.0,
+        };
+        workbench.apply_crop(left);
+        let mut selection = Some(left);
+        assert!(workbench.flip_crop(&mut selection, Flip::Horizontal));
+        assert!(workbench.current_edits().flip_horizontal);
+        assert_eq!(
+            selection,
+            Some(CropSelection {
+                left: 0.75,
+                right: 1.0,
+                ..left
+            })
+        );
+        assert_eq!(
+            workbench.current_edits().crop,
+            Some(CropRect {
+                x: 150,
+                y: 0,
+                width: 50,
+                height: 100,
+            })
+        );
+        let mut none = None;
+        assert!(workbench.flip_crop(&mut none, Flip::Vertical));
+        assert_eq!(none, None);
+        assert!(workbench.current_edits().flip_vertical);
+
+        let mut empty = Workbench::new();
+        assert!(!empty.flip_crop(&mut selection, Flip::Vertical));
+        assert!(!empty.turn_crop(&mut selection, 90.0));
     }
 }

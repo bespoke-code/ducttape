@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use stitch_application::{RollService, StitchService};
 use stitch_domain::{
-    CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata,
-    SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage,
+    CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata, RgbaImage,
+    RoughPlacement, SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage,
 };
 
 use crate::view::{PreviewTarget, StitchState, WorkbenchStatus};
@@ -366,6 +366,48 @@ impl Workbench {
         let id = self.active?;
         self.work.get_mut(&id)
     }
+
+    /// Frames shown in Rough Arrange: the active panorama, or the whole roll
+    /// while it has no panorama.
+    pub fn arrange_frames(&self) -> Vec<ImageId> {
+        match self.active {
+            Some(id) => self
+                .roll
+                .panorama(id)
+                .map(|panorama| panorama.frames().to_vec())
+                .unwrap_or_default(),
+            None if self.roll.panoramas().is_empty() => {
+                self.roll.images().iter().map(|image| image.id).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Pixel size of frame `id` after its rotation, as Rough Arrange
+    /// places it.
+    pub fn arranged_size(&self, id: ImageId) -> Option<(f32, f32)> {
+        let image = self.roll.get(id)?;
+        let (width, height) =
+            RgbaImage::rotated_dimensions(image.width(), image.height(), self.edits(id).rotation);
+        Some((width as f32, height as f32))
+    }
+
+    /// The rough placement of frame `id` relative to the first stitch frame.
+    pub fn rough_placement(&self, id: ImageId) -> Option<RoughPlacement> {
+        let homography = self.manual_placements().get(&id).copied()?;
+        RoughPlacement::of_homography(&homography, self.arranged_size(id)?)
+    }
+
+    /// Replaces the rough placements of the stitch frames. The first frame
+    /// is the reference and keeps no placement.
+    pub fn set_rough_placements(&mut self, placements: &[(ImageId, RoughPlacement)]) {
+        self.clear_manual_placements();
+        for (id, placement) in placements.iter().skip(1) {
+            if let Some(size) = self.arranged_size(*id) {
+                self.set_manual_placement(*id, placement.homography(size));
+            }
+        }
+    }
 }
 
 /// Stitch internals go to the log, never to the status line.
@@ -410,6 +452,7 @@ mod tests {
 
     use crate::fixtures::*;
     use crate::*;
+    use stitch_domain::RoughPlacement;
 
     #[test]
     fn batch_stitch_reports_each_panorama_on_its_own() {
@@ -724,5 +767,64 @@ mod tests {
         let panorama = workbench.current_edits();
         assert!(panorama.invert);
         assert_eq!(panorama.rotation, 0.0);
+    }
+
+    #[test]
+    fn rough_arrange_shows_the_active_panorama_or_the_whole_roll() {
+        let repo = repo_with(4);
+        let mut workbench = Workbench::new();
+        assert!(workbench.arrange_frames().is_empty());
+        add(&mut workbench, &repo, 4);
+        let ids = frame_ids(&workbench);
+        assert_eq!(workbench.arrange_frames(), ids);
+        let id = workbench.group_frames(&[ids[3], ids[1]]).unwrap();
+        assert_eq!(workbench.arrange_frames(), [ids[1], ids[3]]);
+        workbench.select_image(ids[0]).unwrap();
+        assert_eq!(workbench.active_panorama(), Some(id));
+        workbench.ungroup(id).unwrap();
+        assert_eq!(workbench.arrange_frames(), ids);
+    }
+
+    #[test]
+    fn rough_placements_use_the_rotated_frame_size() {
+        let repo = repo_with(3);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 3);
+        let ids = frame_ids(&workbench);
+        let mut edits = workbench.edits(ids[1]);
+        edits.rotation = 90.0;
+        workbench.update_edits(ids[1], edits);
+        assert_eq!(workbench.arranged_size(ids[0]), Some((40.0, 30.0)));
+        assert_eq!(workbench.arranged_size(ids[1]), Some((30.0, 40.0)));
+        assert_eq!(workbench.arranged_size(ImageId(99)), None);
+
+        let placement = |x, rotation| RoughPlacement {
+            x,
+            y: 4.0,
+            rotation,
+            zoom: 1.0,
+        };
+        workbench.set_rough_placements(&[
+            (ids[0], placement(1.0, 0.0)),
+            (ids[1], placement(32.0, 0.0)),
+            (ids[2], placement(60.0, 90.0)),
+        ]);
+        // The first frame is the reference and keeps no placement.
+        assert_eq!(workbench.rough_placement(ids[0]), None);
+        assert_eq!(
+            workbench.rough_placement(ids[1]),
+            Some(placement(32.0, 0.0))
+        );
+        assert_eq!(
+            workbench.manual_placements()[&ids[1]],
+            Homography::translation(32.0, 4.0)
+        );
+        assert_eq!(
+            workbench.rough_placement(ids[2]),
+            Some(placement(60.0, 90.0))
+        );
+
+        workbench.set_rough_placements(&[(ids[0], placement(0.0, 0.0))]);
+        assert!(workbench.manual_placements().is_empty());
     }
 }

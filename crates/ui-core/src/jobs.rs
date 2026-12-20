@@ -1,0 +1,1075 @@
+//! Work that runs off the UI thread: imports, preview decodes, stitches and
+//! batch stitches, and the exports that start from the UI.
+//!
+//! Each job runs on a worker thread and reports through a channel. The UI
+//! calls [`Jobs::poll`] once per frame; it hands the results to the
+//! [`Workbench`]. Workers call the wake function when they have news, so a
+//! UI that sleeps between frames draws the next one.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use stitch_application::{FrameLoad, ImportPlan, MemoryLimits, RollService, StitchService};
+use stitch_domain::{
+    CoreError, CoreResult, ImageId, ImageLocator, PanoramaId, SaveOptions, Scan, StitchProgress,
+    StitchResult, UNTITLED_ROLL,
+};
+
+use crate::stitching::{StitchJob, StitchedPanorama};
+use crate::view::StitchState;
+use crate::workbench::{plural, Workbench};
+
+/// A callback that worker threads can call, such as one that asks the UI
+/// to draw a new frame.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+const RAW_NOT_SUPPORTED: &str =
+    "RAW files are not supported yet. Convert them to TIFF, JPEG or PNG first.";
+
+enum StitchEvent {
+    Progress(StitchProgress),
+    Done(Box<CoreResult<StitchedPanorama>>),
+}
+
+enum ImportEvent {
+    Frame(usize, Box<FrameLoad>),
+    Done,
+}
+
+/// Loads the frames of an import in the background. Frames that finish
+/// early wait in `ready` so they join the roll in file order.
+struct ImportWorker {
+    receiver: Receiver<ImportEvent>,
+    handle: Option<JoinHandle<()>>,
+    cancel: Arc<AtomicBool>,
+    names: Vec<String>,
+    ready: BTreeMap<usize, FrameLoad>,
+    next: usize,
+}
+
+impl ImportWorker {
+    /// Takes the frames that arrived. Returns true when the worker is done.
+    fn receive(&mut self) -> bool {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(ImportEvent::Frame(index, result)) => {
+                    self.ready.insert(index, *result);
+                }
+                Ok(ImportEvent::Done) | Err(TryRecvError::Disconnected) => return true,
+                Err(TryRecvError::Empty) => return false,
+            }
+        }
+    }
+
+    /// The next frame in file order with its file name. Once the worker is
+    /// done, frames after a gap left by a stop also come, still in order.
+    fn next_frame(&mut self, done: bool) -> Option<(String, FrameLoad)> {
+        let (&index, _) = self.ready.first_key_value()?;
+        if index != self.next && !done {
+            return None;
+        }
+        let (index, result) = self.ready.pop_first()?;
+        self.next = index + 1;
+        Some((self.names.get(index).cloned().unwrap_or_default(), result))
+    }
+
+    /// Waits for the worker thread. Returns true when the user stopped it.
+    fn finish(mut self) -> bool {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+struct StitchWorker {
+    receiver: Receiver<StitchEvent>,
+    handle: Option<JoinHandle<()>>,
+}
+
+/// Panoramas waiting for a batch stitch, stitched one after the other.
+struct Batch {
+    queue: VecDeque<PanoramaId>,
+    total: usize,
+}
+
+/// The decode of one frame preview: the frame, the preview size and the
+/// channel that tells if the decode succeeded.
+struct PreviewDecode {
+    frame: ImageId,
+    size: u32,
+    receiver: Receiver<bool>,
+}
+
+/// What [`Jobs::poll`] changed that the UI shows apart from the workbench.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Polled {
+    /// Waiting scans started to import, so the roll changes from now on.
+    pub import_started: bool,
+}
+
+/// The background work of one roll.
+pub struct Jobs {
+    roll_service: RollService,
+    stitch_service: StitchService,
+    wake: Wake,
+    release_memory: Wake,
+    stitch: Option<StitchWorker>,
+    import: Option<ImportWorker>,
+    batch: Option<Batch>,
+    preview_decode: Option<PreviewDecode>,
+    /// Scans that wait until the workbench is idle, so a panorama always
+    /// belongs to the frames it was stitched from.
+    waiting: Vec<PathBuf>,
+    was_busy: bool,
+}
+
+impl Jobs {
+    /// `release_memory` gives freed decode buffers back to the system; it
+    /// runs when an import, a stitch, a batch stitch or a roll export ends.
+    pub fn new(
+        roll_service: RollService,
+        stitch_service: StitchService,
+        wake: Wake,
+        release_memory: Wake,
+    ) -> Self {
+        Self {
+            roll_service,
+            stitch_service,
+            wake,
+            release_memory,
+            stitch: None,
+            import: None,
+            batch: None,
+            preview_decode: None,
+            waiting: Vec::new(),
+            was_busy: false,
+        }
+    }
+
+    pub fn roll_service(&self) -> &RollService {
+        &self.roll_service
+    }
+
+    /// Applies new memory limits to the loads that start from now on.
+    pub fn reconfigure(&mut self, limits: MemoryLimits) {
+        self.roll_service.reconfigure(limits);
+    }
+
+    /// Takes the results of the workers, starts the next batch stitch, the
+    /// preview decode the canvas needs and the scans that waited, then
+    /// releases memory when all work has ended.
+    pub fn poll(&mut self, workbench: &mut Workbench) -> Polled {
+        self.poll_stitch(workbench);
+        self.poll_import(workbench);
+        self.poll_preview_decode(workbench);
+        let mut polled = Polled::default();
+        if !self.waiting.is_empty() && !workbench.is_busy() {
+            let paths = std::mem::take(&mut self.waiting);
+            polled.import_started = self.add(workbench, paths);
+        }
+        self.release_memory_when_idle(workbench);
+        polled
+    }
+
+    // ----- import -----
+
+    /// Adds scans and folders of scans to the roll in the background.
+    /// While the workbench is busy they wait. Returns true when the import
+    /// started.
+    pub fn add(&mut self, workbench: &mut Workbench, paths: Vec<PathBuf>) -> bool {
+        if workbench.is_busy() {
+            self.waiting.extend(paths);
+            return false;
+        }
+        let locators: Vec<ImageLocator> = paths
+            .iter()
+            .map(|path| ImageLocator::from(path.as_path()))
+            .collect();
+        let plan = self.roll_service.plan_import(&locators);
+        if plan.scans.is_empty() {
+            workbench.notify(if plan.raw_files > 0 {
+                RAW_NOT_SUPPORTED
+            } else {
+                "No supported images (PNG, JPEG, WebP, BMP, TIFF) were found."
+            });
+            return false;
+        }
+        self.start_import(workbench, plan)
+    }
+
+    /// Adds the scans of a folder, in name order. Returns true when the
+    /// import started.
+    pub fn open_folder(&mut self, workbench: &mut Workbench, folder: &Path) -> bool {
+        let plan = self.roll_service.plan_folder(&ImageLocator::from(folder));
+        if plan.scans.is_empty() {
+            if plan.raw_files > 0 {
+                workbench.notify(RAW_NOT_SUPPORTED);
+            } else if !workbench.is_busy() {
+                workbench.fail_stitch(format!(
+                    "No supported images were found in {}.",
+                    folder.display()
+                ));
+            }
+            return false;
+        }
+        let paths = plan
+            .scans
+            .iter()
+            .map(|scan| PathBuf::from(scan.as_str()))
+            .collect();
+        self.add(workbench, paths)
+    }
+
+    fn start_import(&mut self, workbench: &mut Workbench, plan: ImportPlan) -> bool {
+        let was_empty = workbench.roll().is_empty();
+        if let Err(error) = workbench.begin_import(plan.scans.len()) {
+            workbench.fail_stitch(error.to_string());
+            return false;
+        }
+        if was_empty && workbench.roll_name() == UNTITLED_ROLL {
+            if let Some(name) = plan.roll_name() {
+                workbench.rename_roll(&name);
+            }
+        }
+        self.spawn_import(plan.scans);
+        true
+    }
+
+    /// Loads frames on a worker, so the window keeps drawing and each frame
+    /// shows as soon as it is decoded.
+    fn spawn_import(&mut self, locators: Vec<ImageLocator>) {
+        let service = self.roll_service.clone();
+        let wake = self.wake.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let names = locators.iter().map(ImageLocator::display_name).collect();
+        let (sender, receiver) = mpsc::channel();
+        let worker_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let frame_sender = sender.clone();
+            let frame_wake = wake.clone();
+            service.load_frames(&locators, &worker_cancel, &move |index, result| {
+                let _ = frame_sender.send(ImportEvent::Frame(index, Box::new(result)));
+                frame_wake();
+            });
+            let _ = sender.send(ImportEvent::Done);
+            wake();
+        });
+        self.import = Some(ImportWorker {
+            receiver,
+            handle: Some(handle),
+            cancel,
+            names,
+            ready: BTreeMap::new(),
+            next: 0,
+        });
+    }
+
+    /// Adds the frames that arrived, in file order, and ends the import
+    /// when the worker is done.
+    fn poll_import(&mut self, workbench: &mut Workbench) {
+        let Some(import) = self.import.as_mut() else {
+            return;
+        };
+        let done = import.receive();
+        while let Some((name, result)) = import.next_frame(done) {
+            match result {
+                Ok(frame) => {
+                    workbench.add_loaded_frame(frame);
+                }
+                Err(error) => workbench.skip_frame(&name, &error),
+            }
+        }
+        if done {
+            let cancelled = self.import.take().is_some_and(ImportWorker::finish);
+            workbench.finish_import(cancelled);
+        }
+    }
+
+    pub fn is_importing(&self) -> bool {
+        self.import.is_some()
+    }
+
+    /// Stops the import after the frames that are loading now.
+    pub fn stop_import(&self) {
+        if let Some(import) = &self.import {
+            import.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // ----- previews -----
+
+    /// Shows the decoded preview of the frame on the canvas, then starts the
+    /// decode the canvas needs now. One decode runs at a time, so a frame
+    /// that is no longer selected is not decoded.
+    fn poll_preview_decode(&mut self, workbench: &mut Workbench) {
+        if let Some(decode) = &self.preview_decode {
+            let decoded = match decode.receiver.try_recv() {
+                Ok(decoded) => decoded,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => false,
+            };
+            let (frame, size) = (decode.frame, decode.size);
+            self.preview_decode = None;
+            if decoded {
+                workbench.preview_ready(frame);
+            } else {
+                workbench.preview_failed(frame, size);
+            }
+        }
+        if let Some((frame, scan, size)) = workbench.pending_preview() {
+            self.spawn_preview_decode(frame, scan, size);
+        }
+    }
+
+    fn spawn_preview_decode(&mut self, frame: ImageId, scan: Scan, size: u32) {
+        let wake = self.wake.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let decoded = scan
+                .preview(size)
+                .map_err(|error| log::warn!("cannot decode the preview of {frame:?}: {error}"))
+                .is_ok();
+            let _ = sender.send(decoded);
+            wake();
+        });
+        self.preview_decode = Some(PreviewDecode {
+            frame,
+            size,
+            receiver,
+        });
+    }
+
+    // ----- stitching -----
+
+    /// Stitches the active panorama in the background.
+    pub fn stitch(&mut self, workbench: &mut Workbench) {
+        match workbench.begin_stitch() {
+            Ok(job) => self.spawn_stitch(job),
+            Err(error) => workbench.fail_stitch(error.to_string()),
+        }
+    }
+
+    /// Stitches every panorama that is not stitched, one after the other.
+    pub fn stitch_all(&mut self, workbench: &mut Workbench) {
+        let ids = workbench.unstitched_panoramas();
+        if ids.is_empty() || workbench.is_busy() {
+            return;
+        }
+        workbench.queue_panoramas(&ids);
+        self.batch = Some(Batch {
+            total: ids.len(),
+            queue: ids.into(),
+        });
+        self.next_in_batch(workbench);
+    }
+
+    /// Forgets the batch, for a new roll.
+    pub fn cancel_batch(&mut self) {
+        self.batch = None;
+    }
+
+    /// Batch progress: stitched and total panoramas.
+    pub fn batch_progress(&self) -> Option<(usize, usize)> {
+        self.batch.as_ref().map(|batch| {
+            let remaining = batch.queue.len() + usize::from(self.stitch.is_some());
+            (batch.total - remaining, batch.total)
+        })
+    }
+
+    fn next_in_batch(&mut self, workbench: &mut Workbench) {
+        let Some(batch) = self.batch.as_mut() else {
+            return;
+        };
+        while let Some(id) = batch.queue.pop_front() {
+            match workbench.begin_stitch_panorama(id) {
+                Ok(job) => {
+                    self.spawn_stitch(job);
+                    return;
+                }
+                Err(error) => log::warn!("skipped a panorama in the batch: {error}"),
+            }
+        }
+        let total = batch.total;
+        self.batch = None;
+        workbench.cancel_queue();
+        let failed = workbench
+            .roll_view()
+            .panoramas
+            .iter()
+            .filter(|row| matches!(row.state, StitchState::Failed(_)))
+            .count();
+        let stitched = total.saturating_sub(failed);
+        workbench.notify(match failed {
+            0 => format!("Stitched {stitched} panorama{}.", plural(stitched)),
+            _ => format!(
+                "Stitched {stitched} panorama{}. {failed} need{} arranging by hand.",
+                plural(stitched),
+                if failed == 1 { "s" } else { "" }
+            ),
+        });
+    }
+
+    fn spawn_stitch(&mut self, job: StitchJob) {
+        let service = self.stitch_service.clone();
+        let roll_service = self.roll_service.clone();
+        let (sender, receiver) = mpsc::channel();
+        let progress_sender = sender.clone();
+        let progress_wake = self.wake.clone();
+        let finish_wake = self.wake.clone();
+        let handle = std::thread::spawn(move || {
+            let progress = move |progress: StitchProgress| {
+                let _ = progress_sender.send(StitchEvent::Progress(progress));
+                progress_wake();
+            };
+            let result = service.stitch_with_rotations(
+                &job.images,
+                &job.rotations,
+                &job.manual,
+                &job.options,
+                &progress,
+            );
+            // Writing here keeps the full panorama off the UI thread and
+            // out of memory once only its preview is needed.
+            let panorama =
+                result.map(|result: StitchResult| StitchedPanorama::store(result, &roll_service));
+            let _ = sender.send(StitchEvent::Done(Box::new(panorama)));
+            finish_wake();
+        });
+        self.stitch = Some(StitchWorker {
+            receiver,
+            handle: Some(handle),
+        });
+    }
+
+    fn poll_stitch(&mut self, workbench: &mut Workbench) {
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        if let Some(worker) = &self.stitch {
+            loop {
+                match worker.receiver.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut finished = false;
+        for event in events {
+            match event {
+                StitchEvent::Progress(progress) => workbench.report_progress(progress),
+                StitchEvent::Done(result) => {
+                    match *result {
+                        Ok(result) => workbench.finish_stitch(result),
+                        Err(error) => workbench.fail_stitch_error(&error),
+                    }
+                    finished = true;
+                }
+            }
+        }
+        if disconnected && !finished {
+            workbench.fail_stitch("The stitching worker stopped unexpectedly.");
+            finished = true;
+        }
+        if finished {
+            if let Some(mut worker) = self.stitch.take() {
+                if let Some(handle) = worker.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+            self.next_in_batch(workbench);
+        }
+    }
+
+    // ----- export -----
+
+    /// Writes the shown photo with its edits to `path`.
+    pub fn export_photo(&self, workbench: &mut Workbench, path: &Path) {
+        let locator = ImageLocator::from(path);
+        match workbench.export_with_options(&self.roll_service, &locator, &SaveOptions::default()) {
+            Ok(()) => workbench.notify(format!("Exported {}.", locator.display_name())),
+            Err(error) => workbench.fail_stitch(error.to_string()),
+        }
+    }
+
+    /// Files a roll export to `folder` would replace.
+    pub fn files_to_replace(
+        &self,
+        workbench: &Workbench,
+        folder: &Path,
+        extension: &str,
+    ) -> Vec<String> {
+        workbench.files_to_replace(&self.roll_service, folder, extension)
+    }
+
+    /// Creates `folder` and writes the roll export into it.
+    pub fn export_roll(
+        &self,
+        workbench: &mut Workbench,
+        folder: &Path,
+        extension: &str,
+        options: &SaveOptions,
+    ) {
+        let created = self
+            .roll_service
+            .repository()
+            .create_folder(&ImageLocator::from(folder));
+        if let Err(error) = created {
+            let reason = match error {
+                CoreError::Io { message, .. } => message,
+                other => other.to_string(),
+            };
+            workbench.fail_stitch(format!(
+                "Could not create the folder {}: {reason}",
+                folder.display()
+            ));
+            return;
+        }
+        match workbench.export_roll(&self.roll_service, folder, extension, options) {
+            Ok(count) => {
+                let message = format!(
+                    "Exported {count} photo{} to {}.",
+                    plural(count),
+                    workbench.roll_folder_name()
+                );
+                workbench.notify(message);
+            }
+            Err(error) => workbench.fail_stitch(error.to_string()),
+        }
+        (self.release_memory)();
+    }
+
+    /// Gives the freed decode buffers back to the system when an import, a
+    /// stitch or a batch stitch ends.
+    fn release_memory_when_idle(&mut self, workbench: &Workbench) {
+        let busy = workbench.is_busy()
+            || self.stitch.is_some()
+            || self.import.is_some()
+            || self.batch.is_some();
+        if self.was_busy && !busy {
+            (self.release_memory)();
+        }
+        self.was_busy = busy;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+
+    use stitch_application::SystemClock;
+    use stitch_domain::{ImageRepository, LoadedImage, PhotoMetadata, RgbaImage};
+    use stitch_testkit::{
+        InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
+    };
+
+    use super::*;
+    use crate::fixtures::*;
+    use crate::view::WorkbenchStatus;
+
+    struct Rig {
+        repo: Arc<MemoryRepo>,
+        jobs: Jobs,
+        workbench: Workbench,
+        wakes: Arc<AtomicUsize>,
+        releases: Arc<AtomicUsize>,
+    }
+
+    fn counter() -> (Arc<AtomicUsize>, Wake) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        (
+            count,
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    }
+
+    fn rig() -> Rig {
+        let repo = repo_with(4);
+        let stitch_service = StitchService::new(
+            Arc::new(InMemoryFeatureExtractor),
+            Arc::new(InMemoryMatcher),
+            Arc::new(InMemoryHomographyEstimator),
+            Arc::new(InMemoryCompositor),
+            Arc::new(SystemClock),
+        );
+        let (wakes, wake) = counter();
+        let (releases, release) = counter();
+        Rig {
+            jobs: Jobs::new(
+                RollService::new(repo.clone()),
+                stitch_service,
+                wake,
+                release,
+            ),
+            repo,
+            workbench: Workbench::new(),
+            wakes,
+            releases,
+        }
+    }
+
+    impl Rig {
+        /// Puts scans of `folder` in the repository, in this order.
+        fn folder(&self, folder: &str, names: &[&str]) {
+            let mut images = self.repo.images.lock().unwrap();
+            let mut files = Vec::new();
+            for name in names {
+                let path = format!("{folder}/{name}");
+                images.insert(
+                    path.clone(),
+                    LoadedImage {
+                        locator: ImageLocator::new(path.as_str()),
+                        name: (*name).to_owned(),
+                        image: RgbaImage::filled(40, 30, [90, 60, 30, 255]),
+                        thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                        metadata: PhotoMetadata::default(),
+                        jpeg_quality: None,
+                    },
+                );
+                files.push(path);
+            }
+            self.repo
+                .folders
+                .lock()
+                .unwrap()
+                .insert(folder.to_owned(), files);
+        }
+
+        /// Polls until `done` holds or five seconds pass.
+        fn poll_until(&mut self, done: impl Fn(&Rig) -> bool) -> Polled {
+            let start = Instant::now();
+            let mut polled = Polled::default();
+            while !done(self) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "the jobs did not finish"
+                );
+                polled.import_started |= self.jobs.poll(&mut self.workbench).import_started;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            polled
+        }
+
+        fn poll_until_idle(&mut self) {
+            self.poll_until(|rig| {
+                !rig.workbench.is_busy()
+                    && rig.jobs.stitch.is_none()
+                    && rig.jobs.import.is_none()
+                    && rig.jobs.batch.is_none()
+                    && rig.jobs.preview_decode.is_none()
+            });
+            self.jobs.poll(&mut self.workbench);
+        }
+
+        fn names(&self) -> Vec<String> {
+            self.workbench
+                .roll()
+                .images()
+                .iter()
+                .map(|image| image.name.clone())
+                .collect()
+        }
+
+        fn status(&self) -> WorkbenchStatus {
+            self.workbench.status().clone()
+        }
+    }
+
+    fn ready(message: &str) -> WorkbenchStatus {
+        WorkbenchStatus::Ready(message.to_owned())
+    }
+
+    #[test]
+    fn a_folder_imports_in_name_order_and_names_the_roll() {
+        let mut rig = rig();
+        rig.folder(
+            "/scans/Roll 12",
+            &["FSC_10.png", "FSC_9.png", "notes.txt", "FSC_1.png"],
+        );
+        assert!(rig
+            .jobs
+            .open_folder(&mut rig.workbench, Path::new("/scans/Roll 12")));
+        assert!(rig.jobs.is_importing());
+        assert_eq!(rig.status(), WorkbenchStatus::Loading { done: 0, total: 3 });
+        assert_eq!(rig.workbench.roll_name(), "Roll 12");
+        rig.poll_until_idle();
+        assert!(!rig.jobs.is_importing());
+        assert_eq!(rig.names(), ["FSC_1.png", "FSC_9.png", "FSC_10.png"]);
+        assert_eq!(rig.status(), ready("Added 3 photos."));
+        assert!(rig.wakes.load(Ordering::SeqCst) >= 4);
+        assert_eq!(rig.releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn only_an_untitled_empty_roll_takes_the_folder_name() {
+        let mut rig = rig();
+        rig.folder("/scans/Roll 12", &["a.png"]);
+        rig.folder("/scans/Roll 13", &["b.png"]);
+        rig.workbench.rename_roll("Holiday");
+        rig.jobs
+            .open_folder(&mut rig.workbench, Path::new("/scans/Roll 12"));
+        rig.poll_until_idle();
+        assert_eq!(rig.workbench.roll_name(), "Holiday");
+
+        let mut rig = self::rig();
+        rig.folder("/scans/Roll 12", &["a.png"]);
+        rig.folder("/scans/Roll 13", &["b.png"]);
+        rig.jobs
+            .open_folder(&mut rig.workbench, Path::new("/scans/Roll 12"));
+        rig.poll_until_idle();
+        rig.jobs
+            .add(&mut rig.workbench, vec![PathBuf::from("/scans/Roll 13")]);
+        rig.poll_until_idle();
+        assert_eq!(rig.workbench.roll_name(), "Roll 12");
+        assert_eq!(rig.names(), ["a.png", "b.png"]);
+    }
+
+    #[test]
+    fn a_folder_without_scans_says_why() {
+        let mut rig = rig();
+        rig.folder("/scans/raw", &[]);
+        rig.repo
+            .folders
+            .lock()
+            .unwrap()
+            .insert("/scans/raw".to_owned(), vec!["/scans/raw/a.NEF".to_owned()]);
+        rig.folder("/scans/empty", &[]);
+        assert!(!rig
+            .jobs
+            .open_folder(&mut rig.workbench, Path::new("/scans/raw")));
+        assert_eq!(rig.status(), ready(RAW_NOT_SUPPORTED));
+        assert!(!rig
+            .jobs
+            .open_folder(&mut rig.workbench, Path::new("/scans/empty")));
+        assert_eq!(
+            rig.status(),
+            WorkbenchStatus::Failed("No supported images were found in /scans/empty.".to_owned())
+        );
+        assert!(!rig.jobs.is_importing());
+        assert!(rig.workbench.roll().is_empty());
+    }
+
+    #[test]
+    fn chosen_files_without_scans_say_why() {
+        let mut rig = rig();
+        assert!(!rig.jobs.add(
+            &mut rig.workbench,
+            vec![
+                PathBuf::from("/scans/a.cr3"),
+                PathBuf::from("/scans/notes.txt")
+            ]
+        ));
+        assert_eq!(rig.status(), ready(RAW_NOT_SUPPORTED));
+        assert!(!rig
+            .jobs
+            .add(&mut rig.workbench, vec![PathBuf::from("/scans/notes.txt")]));
+        assert_eq!(
+            rig.status(),
+            ready("No supported images (PNG, JPEG, WebP, BMP, TIFF) were found.")
+        );
+        assert!(!rig.jobs.is_importing());
+    }
+
+    #[test]
+    fn unreadable_scans_are_counted_and_skipped() {
+        let mut rig = rig();
+        rig.jobs.add(
+            &mut rig.workbench,
+            vec![PathBuf::from("image-0.png"), PathBuf::from("missing.png")],
+        );
+        rig.poll_until_idle();
+        assert_eq!(rig.names(), ["image-0.png"]);
+        assert_eq!(
+            rig.status(),
+            ready("Added 1 photo. 1 file could not be opened.")
+        );
+    }
+
+    #[test]
+    fn scans_wait_while_the_workbench_is_busy() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(
+                rig.jobs.roll_service(),
+                &[
+                    ImageLocator::new("image-0.png"),
+                    ImageLocator::new("image-1.png"),
+                ],
+            )
+            .unwrap();
+        rig.workbench.begin_stitch().unwrap();
+        assert!(!rig
+            .jobs
+            .add(&mut rig.workbench, vec![PathBuf::from("image-2.png")]));
+        assert_eq!(rig.jobs.poll(&mut rig.workbench), Polled::default());
+        assert!(!rig.jobs.is_importing());
+
+        rig.workbench.fail_stitch("stopped");
+        let polled = rig.jobs.poll(&mut rig.workbench);
+        assert_eq!(
+            polled,
+            Polled {
+                import_started: true
+            }
+        );
+        rig.poll_until_idle();
+        assert_eq!(rig.names(), ["image-0.png", "image-1.png", "image-2.png"]);
+    }
+
+    #[test]
+    fn a_stopped_import_keeps_the_frames_it_loaded() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
+            .unwrap();
+        let paths: Vec<PathBuf> = (0..4)
+            .map(|index| PathBuf::from(format!("image-{index}.png")))
+            .collect();
+        assert!(rig.jobs.add(&mut rig.workbench, paths));
+        rig.jobs.stop_import();
+        rig.poll_until_idle();
+        // Frames that were loading when the stop came still join the roll.
+        let added = rig.workbench.roll().len() - 1;
+        let expected = if added == 4 {
+            "Added 4 photos.".to_owned()
+        } else {
+            format!(
+                "Added {added} photo{}. Stopped before {} more.",
+                plural(added),
+                4 - added
+            )
+        };
+        assert_eq!(rig.status(), ready(&expected));
+    }
+
+    fn panoramas(rig: &mut Rig, count: usize) -> Vec<PanoramaId> {
+        let locators: Vec<ImageLocator> = (0..count * 2)
+            .map(|index| ImageLocator::new(format!("image-{}.png", index % 4)))
+            .collect();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &locators)
+            .unwrap();
+        let ids = frame_ids(&rig.workbench);
+        ids.chunks(2)
+            .map(|pair| rig.workbench.group_frames(pair).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_batch_stitches_each_panorama_and_counts_the_failures() {
+        let mut rig = rig();
+        panoramas(&mut rig, 2);
+        assert_eq!(rig.jobs.batch_progress(), None);
+        rig.jobs.stitch_all(&mut rig.workbench);
+        assert_eq!(rig.jobs.batch_progress(), Some((0, 2)));
+        rig.poll_until_idle();
+        assert_eq!(rig.jobs.batch_progress(), None);
+        // Flat frames have no features to match.
+        assert_eq!(
+            rig.status(),
+            ready("Stitched 0 panoramas. 2 need arranging by hand.")
+        );
+        assert_eq!(rig.releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_batch_reports_one_failure_in_the_singular() {
+        let mut rig = rig();
+        let ids = panoramas(&mut rig, 2);
+        rig.workbench.begin_stitch_panorama(ids[0]).unwrap();
+        rig.workbench.finish_stitch(small_panorama());
+        rig.jobs.stitch_all(&mut rig.workbench);
+        assert_eq!(rig.jobs.batch_progress(), Some((0, 1)));
+        rig.poll_until_idle();
+        assert_eq!(
+            rig.status(),
+            ready("Stitched 0 panoramas. 1 needs arranging by hand.")
+        );
+        rig.jobs.stitch_all(&mut rig.workbench);
+        rig.poll_until_idle();
+        assert_eq!(
+            rig.status(),
+            ready("Stitched 0 panoramas. 1 needs arranging by hand.")
+        );
+    }
+
+    #[test]
+    fn a_rough_placement_stitches_without_matches() {
+        let mut rig = rig();
+        let ids = panoramas(&mut rig, 1);
+        let frames = rig.workbench.arrange_frames();
+        rig.workbench
+            .set_manual_placement(frames[1], stitch_domain::Homography::translation(30.0, 0.0));
+        rig.jobs.stitch(&mut rig.workbench);
+        rig.poll_until_idle();
+        assert_eq!(
+            rig.workbench.panorama_state(ids[0]),
+            Some(StitchState::Stitched)
+        );
+        assert_eq!(rig.status(), ready("Stitched FSC_001."));
+        assert_eq!(rig.workbench.result().unwrap().scan.width(), 70);
+
+        rig.jobs.stitch_all(&mut rig.workbench);
+        assert_eq!(rig.jobs.batch_progress(), None);
+        rig.jobs.cancel_batch();
+    }
+
+    #[test]
+    fn stitching_an_empty_roll_fails_at_once() {
+        let mut rig = rig();
+        rig.jobs.stitch(&mut rig.workbench);
+        assert_eq!(
+            rig.status(),
+            WorkbenchStatus::Failed(CoreError::EmptyRoll.to_string())
+        );
+        assert!(rig.jobs.stitch.is_none());
+    }
+
+    #[test]
+    fn a_new_roll_forgets_the_batch() {
+        let mut rig = rig();
+        panoramas(&mut rig, 2);
+        rig.jobs.stitch_all(&mut rig.workbench);
+        rig.jobs.cancel_batch();
+        assert_eq!(rig.jobs.batch_progress(), None);
+        rig.poll_until_idle();
+        assert_eq!(rig.jobs.batch_progress(), None);
+    }
+
+    #[test]
+    fn the_roll_export_creates_its_folder() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
+            .unwrap();
+        let folder = rig.workbench.export_folder(Path::new("/prints"));
+        assert!(rig
+            .jobs
+            .files_to_replace(&rig.workbench, &folder, "jpg")
+            .is_empty());
+        rig.jobs
+            .export_roll(&mut rig.workbench, &folder, "jpg", &SaveOptions::default());
+        assert_eq!(rig.status(), ready("Exported 1 photo to Untitled Roll."));
+        assert!(rig
+            .repo
+            .is_folder(&ImageLocator::new("/prints/Untitled Roll")));
+        assert_eq!(
+            rig.jobs.files_to_replace(&rig.workbench, &folder, "jpg"),
+            ["FSC_001.jpg"]
+        );
+        assert_eq!(rig.releases.load(Ordering::SeqCst), 1);
+
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-1.png")])
+            .unwrap();
+        rig.jobs
+            .export_roll(&mut rig.workbench, &folder, "png", &SaveOptions::default());
+        assert_eq!(rig.status(), ready("Exported 2 photos to Untitled Roll."));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_created_stops_the_export() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
+            .unwrap();
+        rig.jobs.export_roll(
+            &mut rig.workbench,
+            Path::new("/prints/locked"),
+            "jpg",
+            &SaveOptions::default(),
+        );
+        assert_eq!(
+            rig.status(),
+            WorkbenchStatus::Failed(
+                "Could not create the folder /prints/locked: permission denied".to_owned()
+            )
+        );
+        assert!(rig.repo.saved.lock().unwrap().is_empty());
+        assert_eq!(rig.releases.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_failed_roll_export_is_an_error() {
+        let mut rig = rig();
+        rig.jobs.export_roll(
+            &mut rig.workbench,
+            Path::new("/prints/Roll"),
+            "jpg",
+            &SaveOptions::default(),
+        );
+        assert_eq!(
+            rig.status(),
+            WorkbenchStatus::Failed(CoreError::EmptyRoll.to_string())
+        );
+    }
+
+    #[test]
+    fn export_photo_writes_the_shown_photo() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
+            .unwrap();
+        rig.jobs
+            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"));
+        assert_eq!(rig.status(), ready("Exported frame.png."));
+        assert_eq!(rig.repo.saved.lock().unwrap()[0].0, "/prints/frame.png");
+        rig.jobs
+            .export_photo(&mut rig.workbench, Path::new("image-0.png"));
+        assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
+    }
+
+    #[test]
+    fn new_memory_limits_reach_the_roll_service() {
+        let mut rig = rig();
+        let mut limits = rig.jobs.roll_service().limits();
+        limits.preview_size = 777;
+        rig.jobs.reconfigure(limits);
+        assert_eq!(rig.jobs.roll_service().limits().preview_size, 777);
+    }
+
+    #[test]
+    fn a_frame_preview_decodes_on_a_worker() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
+            .unwrap();
+        rig.workbench.set_preview_size(17);
+        let revision = rig.workbench.preview().unwrap().revision;
+        assert!(rig.workbench.pending_preview().is_some());
+        rig.jobs.poll(&mut rig.workbench);
+        assert!(rig.jobs.preview_decode.is_some());
+        rig.poll_until_idle();
+        assert!(rig.workbench.pending_preview().is_none());
+        assert_eq!(rig.workbench.preview().unwrap().revision, revision + 1);
+        assert_eq!(rig.workbench.preview().unwrap().image.width(), 17);
+    }
+
+    #[test]
+    fn an_unreadable_frame_keeps_its_thumbnail() {
+        let mut rig = rig();
+        rig.workbench
+            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
+            .unwrap();
+        rig.repo.images.lock().unwrap().clear();
+        rig.workbench.set_preview_size(17);
+        let revision = rig.workbench.preview().unwrap().revision;
+        rig.jobs.poll(&mut rig.workbench);
+        rig.poll_until_idle();
+        assert!(rig.workbench.pending_preview().is_none());
+        assert_eq!(rig.workbench.preview().unwrap().revision, revision);
+        assert_eq!(rig.workbench.preview().unwrap().image.width(), 20);
+    }
+}
