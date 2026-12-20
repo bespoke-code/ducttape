@@ -1,0 +1,728 @@
+//! Stitch jobs, their results and the stitch commands of the workbench.
+
+use std::collections::HashMap;
+
+use stitch_application::{RollService, StitchService};
+use stitch_domain::{
+    CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata,
+    SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage,
+};
+
+use crate::view::{PreviewTarget, StitchState, WorkbenchStatus};
+use crate::workbench::Workbench;
+
+/// An immutable job handed to a background worker.
+#[derive(Clone, Debug)]
+pub struct StitchJob {
+    pub panorama: PanoramaId,
+    pub images: Vec<SourceImage>,
+    pub options: StitchOptions,
+    /// Rough source-to-reference placements used when automatic matching fails.
+    pub manual: Vec<Option<Homography>>,
+    /// Clockwise rotation per image, in degrees.
+    pub rotations: Vec<f32>,
+    pub revision: u64,
+}
+
+/// Work on one panorama of the roll: its stitched result and the edits and
+/// metadata of that result.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PanoramaWork {
+    pub(crate) edits: EditSettings,
+    pub(crate) metadata: PhotoMetadata,
+    pub(crate) result: Option<StitchedPanorama>,
+    pub(crate) state: StitchState,
+}
+
+impl PanoramaWork {
+    pub(crate) fn invalidate(&mut self) {
+        self.result = None;
+        self.state = StitchState::NotStitched;
+    }
+}
+
+/// A stitched panorama. Its scan keeps the full image on disk and only a
+/// preview in memory, as for frames.
+#[derive(Clone, Debug)]
+pub struct StitchedPanorama {
+    pub scan: stitch_domain::Scan,
+    pub placements: Vec<stitch_domain::ImagePlacement>,
+    pub diagnostics: stitch_domain::StitchDiagnostics,
+}
+
+impl StitchedPanorama {
+    /// Writes the full image to the cache directory of `service` and drops
+    /// it from memory. When the write fails, the image stays in memory.
+    pub fn store(result: StitchResult, service: &RollService) -> Self {
+        let scan = service
+            .store_panorama(&result.image)
+            .unwrap_or_else(|error| {
+                log::warn!("cannot write the panorama to the cache directory: {error}");
+                stitch_domain::Scan::decoded(result.image.clone())
+            });
+        Self {
+            scan,
+            placements: result.placements,
+            diagnostics: result.diagnostics,
+        }
+    }
+}
+
+/// Keeps the full image in memory, for headless use and tests.
+impl From<StitchResult> for StitchedPanorama {
+    fn from(result: StitchResult) -> Self {
+        Self {
+            scan: stitch_domain::Scan::decoded(result.image),
+            placements: result.placements,
+            diagnostics: result.diagnostics,
+        }
+    }
+}
+
+impl Workbench {
+    pub fn panorama_state(&self, id: PanoramaId) -> Option<StitchState> {
+        self.roll.panorama(id)?;
+        Some(
+            self.work
+                .get(&id)
+                .map(|work| work.state.clone())
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(crate) fn panorama_result(&self, id: PanoramaId) -> Option<&StitchedPanorama> {
+        self.work.get(&id).and_then(|work| work.result.as_ref())
+    }
+
+    /// Panoramas a batch stitch works on, in list order.
+    pub fn unstitched_panoramas(&self) -> Vec<PanoramaId> {
+        self.roll
+            .panoramas()
+            .iter()
+            .map(|panorama| panorama.id())
+            .filter(|id| self.panorama_state(*id) != Some(StitchState::Stitched))
+            .collect()
+    }
+
+    /// Marks panoramas as waiting for a batch stitch.
+    pub fn queue_panoramas(&mut self, ids: &[PanoramaId]) {
+        for id in ids {
+            if self.roll.panorama(*id).is_some() {
+                self.work.entry(*id).or_default().state = StitchState::Queued;
+            }
+        }
+    }
+
+    /// Clears the waiting state of panoramas a batch did not reach.
+    pub fn cancel_queue(&mut self) {
+        for work in self.work.values_mut() {
+            if work.state == StitchState::Queued {
+                work.state = if work.result.is_some() {
+                    StitchState::Stitched
+                } else {
+                    StitchState::NotStitched
+                };
+            }
+        }
+    }
+
+    /// Frames the stitch commands work on: the active panorama, or the whole
+    /// roll while it has no panorama.
+    pub(crate) fn stitch_frames(&self) -> Vec<ImageId> {
+        match self.active.and_then(|id| self.roll.panorama(id)) {
+            Some(panorama) => panorama.frames().to_vec(),
+            None if self.roll.panoramas().is_empty() && self.roll.len() >= 2 => {
+                self.roll.images().iter().map(|image| image.id).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Rough placements of the stitch frames, relative to their first frame.
+    pub fn manual_placements(&self) -> HashMap<ImageId, Homography> {
+        self.stitch_frames()
+            .iter()
+            .skip(1)
+            .filter_map(|id| Some((*id, *self.manual.get(id)?)))
+            .collect()
+    }
+
+    pub(crate) fn placements_of(&self, frames: &[ImageId]) -> Vec<Option<Homography>> {
+        frames
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                if index == 0 {
+                    None
+                } else {
+                    self.manual.get(id).copied()
+                }
+            })
+            .collect()
+    }
+
+    /// Stores a rough placement of a stitch frame other than the first.
+    /// Non-finite transforms are ignored.
+    pub fn set_manual_placement(&mut self, id: ImageId, homography: Homography) {
+        let frames = self.stitch_frames();
+        if frames.first() == Some(&id) || !frames.contains(&id) || !homography.is_finite() {
+            return;
+        }
+        self.manual.insert(id, homography);
+    }
+
+    /// Forgets the rough placements of the stitch frames.
+    pub fn clear_manual_placements(&mut self) {
+        for id in self.stitch_frames() {
+            self.manual.remove(&id);
+        }
+    }
+
+    pub fn can_stitch(&self) -> bool {
+        !self.stitch_frames().is_empty() && !self.is_busy()
+    }
+
+    pub fn update_options(&mut self, options: StitchOptions) {
+        let options = options.sanitized();
+        if options == self.options || self.is_busy() {
+            return;
+        }
+        self.options = options;
+        let mut dropped = false;
+        for work in self.work.values_mut() {
+            dropped |= work.result.is_some();
+            work.invalidate();
+        }
+        if dropped && self.preview_target == PreviewTarget::Stitched {
+            self.preview_selection();
+        }
+        self.set_status(WorkbenchStatus::Ready(
+            "Settings changed. Stitch again to apply them.".to_owned(),
+        ));
+    }
+
+    /// Stitches the active panorama. While the roll has no panorama, all of
+    /// its frames become one.
+    pub fn begin_stitch(&mut self) -> CoreResult<StitchJob> {
+        if self.roll.is_empty() {
+            return Err(CoreError::EmptyRoll);
+        }
+        self.ensure_idle()?;
+        let id = match self.active.filter(|id| self.roll.panorama(*id).is_some()) {
+            Some(id) => id,
+            None if self.roll.panoramas().is_empty() => {
+                let frames: Vec<ImageId> = self.roll.images().iter().map(|i| i.id).collect();
+                self.group_frames(&frames)?
+            }
+            None => return Err(CoreError::NoStitchResult),
+        };
+        self.begin_stitch_panorama(id)
+    }
+
+    /// Creates a snapshot of one panorama for a background worker and marks
+    /// the workbench busy.
+    pub fn begin_stitch_panorama(&mut self, id: PanoramaId) -> CoreResult<StitchJob> {
+        self.ensure_idle()?;
+        let frames = self
+            .roll
+            .panorama(id)
+            .ok_or(CoreError::UnknownPanorama(id.0))?
+            .frames()
+            .to_vec();
+        let images: Vec<SourceImage> = frames
+            .iter()
+            .filter_map(|frame| self.roll.get(*frame).cloned())
+            .collect();
+        let manual = self.placements_of(&frames);
+        let rotations = frames
+            .iter()
+            .map(|frame| self.edits(*frame).rotation)
+            .collect();
+        self.work.entry(id).or_default().state = StitchState::Stitching;
+        self.running = Some(id);
+        self.set_status(WorkbenchStatus::Busy {
+            stage: StitchStage::ExtractingFeatures,
+            fraction: Some(0.0),
+            message: "Preparing…".to_owned(),
+        });
+        Ok(StitchJob {
+            panorama: id,
+            images,
+            options: self.options.clone(),
+            manual,
+            rotations,
+            revision: self.revision,
+        })
+    }
+
+    pub fn report_progress(&mut self, progress: StitchProgress) {
+        self.set_status(WorkbenchStatus::Busy {
+            stage: progress.stage,
+            fraction: progress.fraction(),
+            message: progress.message,
+        });
+    }
+
+    /// Stores the result of the running stitch.
+    pub fn finish_stitch(&mut self, result: impl Into<StitchedPanorama>) {
+        let result = result.into();
+        let Some(id) = self.running.take().or(self.active) else {
+            return;
+        };
+        let Some(first) = self
+            .roll
+            .panorama(id)
+            .and_then(|panorama| panorama.frames().first().copied())
+        else {
+            return;
+        };
+        let name = self.roll.panorama_name(id).unwrap_or_default();
+        log_stitch(&name, &result);
+        let mut inherited_edits = self.edits(first);
+        inherited_edits.crop = None;
+        inherited_edits.rotation = 0.0;
+        let inherited_metadata = self.image_metadata(first);
+        let work = self.work.entry(id).or_default();
+        let size_changed = work.result.as_ref().is_some_and(|previous| {
+            previous.scan.width() != result.scan.width()
+                || previous.scan.height() != result.scan.height()
+        });
+        if work.edits.is_identity() {
+            work.edits = inherited_edits;
+        } else if size_changed {
+            work.edits.crop = None;
+        }
+        if work.result.is_none() && work.metadata.is_empty() {
+            work.metadata = inherited_metadata;
+        }
+        work.result = Some(result);
+        work.state = StitchState::Stitched;
+        if self.active.is_none() || self.active == Some(id) {
+            self.active = Some(id);
+            self.preview_target = PreviewTarget::Stitched;
+        }
+        self.bump_revision();
+        self.set_status(WorkbenchStatus::Ready(format!("Stitched {name}.")));
+    }
+
+    /// Marks the running panorama as failed. Without a running stitch the
+    /// message is an error for the user.
+    pub fn fail_stitch(&mut self, message: impl Into<String>) {
+        self.fail_running(message.into(), None);
+    }
+
+    /// Marks the running panorama as failed because of `error`. Frames that
+    /// do not overlap are a normal result, so the status says so in plain
+    /// words.
+    pub fn fail_stitch_error(&mut self, error: &CoreError) {
+        let reason =
+            matches!(error, CoreError::NotEnoughOverlap(_)).then_some("the frames do not overlap");
+        self.fail_running(error.to_string(), reason);
+    }
+
+    pub(crate) fn fail_running(&mut self, message: String, reason: Option<&str>) {
+        let Some(id) = self.running.take() else {
+            self.set_status(WorkbenchStatus::Failed(message));
+            return;
+        };
+        let name = self.roll.panorama_name(id).unwrap_or_default();
+        log::warn!("could not stitch '{name}': {message}");
+        if self.roll.panorama(id).is_some() {
+            self.work.entry(id).or_default().state = StitchState::Failed(message);
+        }
+        self.set_status(WorkbenchStatus::Ready(match reason {
+            Some(reason) => format!("{name} could not be stitched: {reason}."),
+            None => format!("{name} could not be stitched."),
+        }));
+    }
+
+    /// Runs the use case synchronously. Kept for tests, headless use and simple
+    /// integrations; the egui adapter uses [`Self::begin_stitch`] on a worker.
+    pub fn stitch_sync(&mut self, service: &StitchService) -> CoreResult<()> {
+        let job = self.begin_stitch()?;
+        match service.stitch_with_rotations(
+            &job.images,
+            &job.rotations,
+            &job.manual,
+            &job.options,
+            &stitch_domain::NoProgress,
+        ) {
+            Ok(result) => {
+                self.finish_stitch(result);
+                Ok(())
+            }
+            Err(error) => {
+                self.fail_stitch_error(&error);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn active_work(&self) -> Option<&PanoramaWork> {
+        self.active.and_then(|id| self.work.get(&id))
+    }
+
+    pub(crate) fn active_work_mut(&mut self) -> Option<&mut PanoramaWork> {
+        let id = self.active?;
+        self.work.get_mut(&id)
+    }
+}
+
+/// Stitch internals go to the log, never to the status line.
+pub(crate) fn log_stitch(name: &str, result: &StitchedPanorama) {
+    let pairs = &result.diagnostics.pairs;
+    log::info!(
+        "stitched '{name}': {}x{} from {} images in {:.1}s ({} matches, {} inliers)",
+        result.diagnostics.output_width,
+        result.diagnostics.output_height,
+        result.placements.len(),
+        result.diagnostics.duration_ms as f64 / 1000.0,
+        pairs.iter().map(|pair| pair.num_matches).sum::<usize>(),
+        pairs
+            .iter()
+            .filter(|pair| pair.used_for_alignment)
+            .map(|pair| pair.num_inliers)
+            .sum::<usize>(),
+    );
+    for pair in pairs {
+        log::debug!(
+            "pair {} -> {}: {} matches, {} inliers, {:.2} px rms, used: {}",
+            pair.from,
+            pair.to,
+            pair.num_matches,
+            pair.num_inliers,
+            pair.rms_error,
+            pair.used_for_alignment
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use std::sync::Arc;
+
+    use stitch_application::RollService;
+    use stitch_domain::{
+        CoreError, EditSettings, Homography, ImageId, RgbaImage, StitchOptions, StitchResult,
+    };
+
+    use crate::fixtures::*;
+    use crate::*;
+
+    #[test]
+    fn batch_stitch_reports_each_panorama_on_its_own() {
+        let repo = repo_with(6);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 6);
+        let ids = frame_ids(&workbench);
+        let a = workbench.group_frames(&ids[0..2]).unwrap();
+        let b = workbench.group_frames(&ids[2..4]).unwrap();
+        let c = workbench.group_frames(&ids[4..6]).unwrap();
+        workbench.rename_panorama(a, "Lake at Dusk");
+
+        let queue = workbench.unstitched_panoramas();
+        assert_eq!(queue, [a, b, c]);
+        workbench.queue_panoramas(&queue);
+        assert_eq!(workbench.panorama_state(c), Some(StitchState::Queued));
+
+        let job = workbench.begin_stitch_panorama(a).unwrap();
+        assert_eq!((job.panorama, job.images.len()), (a, 2));
+        assert_eq!(workbench.panorama_state(a), Some(StitchState::Stitching));
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.panorama_state(a), Some(StitchState::Stitched));
+        assert_eq!(workbench.panorama_state(b), Some(StitchState::Queued));
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready("Stitched Lake at Dusk.".to_owned())
+        );
+
+        workbench.begin_stitch_panorama(b).unwrap();
+        workbench.fail_stitch("no overlap");
+        assert_eq!(
+            workbench.panorama_state(b),
+            Some(StitchState::Failed("no overlap".to_owned()))
+        );
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready("FSC_002 could not be stitched.".to_owned())
+        );
+        assert!(workbench.panorama_result(a).is_some());
+        assert_eq!(workbench.panorama_state(c), Some(StitchState::Queued));
+
+        workbench.cancel_queue();
+        assert_eq!(workbench.panorama_state(c), Some(StitchState::NotStitched));
+        assert_eq!(workbench.unstitched_panoramas(), [b, c]);
+
+        workbench.fail_stitch("disk full");
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Failed("disk full".to_owned())
+        );
+    }
+
+    #[test]
+    fn frames_without_overlap_fail_with_a_plain_status() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let ids = frame_ids(&workbench);
+        let panorama = workbench.group_frames(&ids).unwrap();
+
+        workbench.begin_stitch_panorama(panorama).unwrap();
+        workbench.fail_stitch_error(&CoreError::NotEnoughOverlap("FSC_002".to_owned()));
+        assert_eq!(
+            workbench.panorama_state(panorama),
+            Some(StitchState::Failed(
+                "'FSC_002' does not overlap the other frames".to_owned()
+            ))
+        );
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready(
+                "FSC_001 could not be stitched: the frames do not overlap.".to_owned()
+            )
+        );
+
+        workbench.begin_stitch_panorama(panorama).unwrap();
+        workbench.fail_stitch_error(&CoreError::Homography("degenerate".to_owned()));
+        assert_eq!(
+            workbench.status(),
+            &WorkbenchStatus::Ready("FSC_001 could not be stitched.".to_owned())
+        );
+    }
+
+    #[test]
+    fn busy_state_blocks_a_second_job() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let job = workbench.begin_stitch().unwrap();
+        assert_eq!(job.images.len(), 2);
+        assert!(workbench.is_busy());
+        assert!(workbench.begin_stitch().is_err());
+        workbench.fail_stitch("cancelled");
+        assert!(!workbench.is_busy());
+    }
+
+    #[test]
+    fn panorama_keeps_tone_edits_across_restitches() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let id = workbench.selected().unwrap();
+        workbench.update_edits(
+            id,
+            EditSettings {
+                invert: true,
+                crop: Some(stitch_domain::CropRect {
+                    x: 1,
+                    y: 1,
+                    width: 4,
+                    height: 4,
+                }),
+                ..EditSettings::default()
+            },
+        );
+        let result = |width, height| StitchResult {
+            image: Arc::new(RgbaImage::filled(width, height, [10, 20, 30, 255])),
+            placements: Vec::new(),
+            diagnostics: stitch_domain::StitchDiagnostics::default(),
+        };
+        stitch(&mut workbench, result(8, 8));
+        let panorama = workbench.current_edits();
+        assert!(panorama.invert);
+        assert!(panorama.crop.is_none());
+
+        workbench.update_current_edits(EditSettings {
+            invert: true,
+            crop: Some(stitch_domain::CropRect {
+                x: 2,
+                y: 2,
+                width: 4,
+                height: 4,
+            }),
+            ..EditSettings::default()
+        });
+        stitch(&mut workbench, result(8, 8));
+        assert!(workbench.current_edits().crop.is_some());
+
+        stitch(&mut workbench, result(12, 8));
+        let panorama = workbench.current_edits();
+        assert!(panorama.invert);
+        assert!(panorama.crop.is_none());
+    }
+
+    #[test]
+    fn a_stitched_panorama_stays_on_disk_until_it_is_dropped() {
+        let repo = repo_with(4);
+        let cache = tempfile::tempdir().unwrap();
+        let service = RollService::new(repo.clone()).with_cache_dir(cache.path());
+        let files = || std::fs::read_dir(cache.path()).unwrap().count();
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 4);
+        let ids = frame_ids(&workbench);
+        let a = workbench.group_frames(&ids[0..2]).unwrap();
+        let b = workbench.group_frames(&ids[2..4]).unwrap();
+        let canvas = Arc::new(RgbaImage::filled(5000, 40, [10, 20, 30, 255]));
+        let stitch_on_disk = |workbench: &mut Workbench, id| {
+            workbench.begin_stitch_panorama(id).unwrap();
+            let result = StitchResult {
+                image: canvas.clone(),
+                placements: Vec::new(),
+                diagnostics: stitch_domain::StitchDiagnostics::default(),
+            };
+            workbench.finish_stitch(StitchedPanorama::store(result, &service));
+        };
+
+        stitch_on_disk(&mut workbench, a);
+        workbench.select_panorama(a).unwrap();
+        assert_eq!(
+            Arc::strong_count(&canvas),
+            1,
+            "the workbench keeps no full image"
+        );
+        assert_eq!(files(), 1);
+        let preview = workbench.unedited_preview().unwrap();
+        assert_eq!(preview.size, (5000, 40));
+        assert!(preview.image.width() < 5000);
+        assert_eq!(workbench.full_image().unwrap().pixels(), canvas.pixels());
+
+        stitch_on_disk(&mut workbench, a);
+        assert_eq!(files(), 1, "a new stitch deletes the old file");
+        stitch_on_disk(&mut workbench, b);
+        assert_eq!(files(), 2);
+        workbench.ungroup(b).unwrap();
+        assert_eq!(files(), 1);
+        workbench.clear();
+        assert_eq!(files(), 0);
+    }
+
+    #[test]
+    fn rough_placements_travel_with_the_job() {
+        let repo = repo_with(3);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 3);
+        let ids = frame_ids(&workbench);
+        let placement = Homography::translation(12.0, 4.0);
+        workbench.set_manual_placement(ids[1], placement);
+        workbench.set_manual_placement(ids[2], placement);
+        let job = workbench.begin_stitch().unwrap();
+        assert_eq!(job.manual, vec![None, Some(placement), Some(placement)]);
+        workbench.fail_stitch("cancelled");
+
+        // The second frame becomes the reference, so every placement is stale.
+        workbench.make_single(&[ids[0]]).unwrap();
+        assert!(workbench.manual_placements().is_empty());
+    }
+
+    #[test]
+    fn rotation_reaches_the_job_and_the_unedited_preview() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let first = workbench.roll().images()[0].id;
+        workbench.update_edits(
+            first,
+            EditSettings {
+                rotation: 90.0,
+                ..EditSettings::default()
+            },
+        );
+        let preview = workbench.unedited_preview().unwrap();
+        assert_eq!((preview.image.width(), preview.image.height()), (30, 40));
+        let job = workbench.begin_stitch().unwrap();
+        assert_eq!(job.rotations, vec![90.0, 0.0]);
+    }
+
+    #[test]
+    fn changing_a_rotation_drops_the_stale_rough_placement() {
+        let repo = repo_with(3);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 3);
+        let ids: Vec<ImageId> = workbench.roll().images().iter().map(|i| i.id).collect();
+        let placement = Homography::translation(12.0, 4.0);
+        workbench.set_manual_placement(ids[1], placement);
+        workbench.set_manual_placement(ids[2], placement);
+        let rotated = EditSettings {
+            rotation: 90.0,
+            ..EditSettings::default()
+        };
+
+        workbench.update_edits(ids[1], rotated.clone());
+        assert_eq!(
+            workbench.manual_placements(),
+            HashMap::from([(ids[2], placement)])
+        );
+
+        workbench.update_edits(ids[0], rotated);
+        assert!(workbench.manual_placements().is_empty());
+    }
+
+    #[test]
+    fn changing_options_drops_the_result() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        stitch(&mut workbench, small_panorama());
+        workbench.update_options(workbench.options().clone());
+        assert!(workbench.result().is_some());
+
+        let options = StitchOptions {
+            max_features: 1000,
+            ..workbench.options().clone()
+        };
+        workbench.update_options(options.clone());
+        assert!(workbench.result().is_none());
+        assert_eq!(workbench.options(), &options);
+    }
+
+    #[test]
+    fn rough_placements_ignore_bad_input_and_can_be_cleared() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let second = workbench.roll().images()[1].id;
+        let first = workbench.roll().images()[0].id;
+        workbench.set_manual_placement(second, Homography::translation(f64::NAN, 0.0));
+        assert!(workbench.manual_placements().is_empty());
+
+        let placement = Homography::translation(12.0, 4.0);
+        workbench.set_manual_placement(first, placement);
+        workbench.set_manual_placement(second, placement);
+        assert_eq!(
+            workbench.manual_placements(),
+            HashMap::from([(second, placement)])
+        );
+        workbench.clear_manual_placements();
+        assert!(workbench.manual_placements().is_empty());
+    }
+
+    #[test]
+    fn panorama_does_not_inherit_the_source_rotation() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        let id = workbench.selected().unwrap();
+        workbench.update_edits(
+            id,
+            EditSettings {
+                invert: true,
+                rotation: 90.0,
+                ..EditSettings::default()
+            },
+        );
+        stitch(
+            &mut workbench,
+            StitchResult {
+                image: Arc::new(RgbaImage::filled(10, 20, [1, 2, 3, 255])),
+                placements: Vec::new(),
+                diagnostics: stitch_domain::StitchDiagnostics::default(),
+            },
+        );
+        let panorama = workbench.current_edits();
+        assert!(panorama.invert);
+        assert_eq!(panorama.rotation, 0.0);
+    }
+}
