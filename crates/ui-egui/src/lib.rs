@@ -856,7 +856,7 @@ impl ScanToImgApp {
                 WorkerEvent::Done(result) => {
                     match *result {
                         Ok(result) => self.workbench.finish_stitch(result),
-                        Err(error) => self.workbench.fail_stitch(error.to_string()),
+                        Err(error) => self.workbench.fail_stitch_error(&error),
                     }
                     finished = true;
                 }
