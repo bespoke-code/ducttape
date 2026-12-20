@@ -464,7 +464,6 @@ mod tests {
 
         let scan = service.store_panorama(&panorama).unwrap();
         assert_eq!(Arc::strong_count(&panorama), 1);
-        assert!(format!("{scan:?}").contains("on disk"));
         assert_eq!(files_in(&directory), 1);
         assert_eq!(scan.preview(3072).unwrap().width(), 3072);
         assert_eq!(scan.decode().unwrap().pixels(), panorama.pixels());

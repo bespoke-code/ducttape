@@ -5,7 +5,7 @@
 //! clean checkout.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use stitch_application::{StitchService, SystemClock};
 use stitch_domain::{
@@ -65,6 +65,22 @@ fn load(paths: &[PathBuf]) -> Vec<SourceImage> {
         .collect()
 }
 
+/// The six scans and their stitch, shared by the tests that only inspect them.
+struct RealRoll {
+    images: Vec<SourceImage>,
+    result: StitchResult,
+}
+
+fn real_roll() -> Option<&'static RealRoll> {
+    static ROLL: OnceLock<Option<RealRoll>> = OnceLock::new();
+    ROLL.get_or_init(|| {
+        let images = load(&scan_paths()?);
+        let result = stitch(&images);
+        Some(RealRoll { images, result })
+    })
+    .as_ref()
+}
+
 fn stitch(images: &[SourceImage]) -> StitchResult {
     service()
         .stitch(images, &StitchOptions::default(), &|_| {})
@@ -90,9 +106,9 @@ fn median(values: &[f64]) -> f64 {
 
 #[test]
 fn real_scans_register_every_frame_with_low_reprojection_error() {
-    let Some(paths) = scan_paths() else { return };
-    let images = load(&paths);
-    let result = stitch(&images);
+    let Some(RealRoll { images, result }) = real_roll() else {
+        return;
+    };
 
     let used: Vec<_> = result
         .diagnostics
@@ -123,8 +139,8 @@ fn real_scans_register_every_frame_with_low_reprojection_error() {
     }
 
     // The set is a 2 x 3 grid: two distinct columns and three distinct rows.
-    let columns = cluster(&result, |h| h[2], 1000.0);
-    let rows = cluster(&result, |h| h[5], 1000.0);
+    let columns = cluster(result, |h| h[2], 1000.0);
+    let rows = cluster(result, |h| h[5], 1000.0);
     assert_eq!(columns, 2, "placements did not form two columns");
     assert_eq!(rows, 3, "placements did not form three rows");
 }
@@ -145,9 +161,9 @@ fn cluster(result: &StitchResult, pick: impl Fn(&[f64; 9]) -> f64, tolerance: f6
 
 #[test]
 fn real_scans_stitch_at_full_source_resolution() {
-    let Some(paths) = scan_paths() else { return };
-    let images = load(&paths);
-    let result = stitch(&images);
+    let Some(RealRoll { result, .. }) = real_roll() else {
+        return;
+    };
 
     assert!(
         result.diagnostics.output_scale >= 0.99,
@@ -168,8 +184,9 @@ fn real_scans_stitch_at_full_source_resolution() {
 
 #[test]
 fn real_scans_expose_soft_frames_without_losing_sharpness() {
-    let Some(paths) = scan_paths() else { return };
-    let images = load(&paths);
+    let Some(RealRoll { images, result }) = real_roll() else {
+        return;
+    };
     let scores: Vec<f64> = images
         .iter()
         .map(|image| focus_at_analysis_scale(&image.scan.decode().unwrap()))
@@ -187,7 +204,6 @@ fn real_scans_expose_soft_frames_without_losing_sharpness() {
         .collect();
     let source_tile_median = median(&source_tiles);
 
-    let result = stitch(&images);
     let preview = result.image.resized_to_fit(1280);
     let map = FocusMap::new(&preview.to_gray(), 8, 6);
     assert!(
@@ -213,9 +229,9 @@ fn real_scans_expose_soft_frames_without_losing_sharpness() {
 /// regression in registration or color calibration fails here.
 #[test]
 fn real_scans_blend_overlaps_without_visible_steps() {
-    let Some(paths) = scan_paths() else { return };
-    let images = load(&paths);
-    let result = stitch(&images);
+    let Some(RealRoll { images, result }) = real_roll() else {
+        return;
+    };
 
     let mut checked = 0;
     let mut located = 0;

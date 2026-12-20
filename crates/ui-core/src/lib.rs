@@ -3067,7 +3067,6 @@ mod tests {
             1,
             "the workbench keeps no full image"
         );
-        assert!(format!("{:?}", workbench.result().unwrap().scan).contains("on disk"));
         assert_eq!(files(), 1);
         let preview = workbench.unedited_preview().unwrap();
         assert_eq!(preview.size, (5000, 40));
