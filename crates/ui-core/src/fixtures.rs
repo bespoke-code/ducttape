@@ -1,0 +1,169 @@
+//! Fixtures shared by the tests of the workbench modules.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use stitch_application::RollService;
+use stitch_domain::{
+    CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
+    PhotoMetadata, RgbaImage, SaveOptions, StitchResult,
+};
+
+use crate::*;
+
+pub(crate) fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, ImageId) {
+    let repo = Arc::new(MemoryRepo::default());
+    repo.images.lock().unwrap().insert(
+        name.to_owned(),
+        LoadedImage {
+            locator: ImageLocator::new(name),
+            name: name.to_owned(),
+            image: frame,
+            thumbnail: RgbaImage::filled(8, 6, [0, 0, 0, 255]),
+            metadata: PhotoMetadata::default(),
+            jpeg_quality: None,
+        },
+    );
+    let mut workbench = Workbench::new();
+    workbench
+        .add_images(&RollService::new(repo), &[ImageLocator::new(name)])
+        .unwrap();
+    let id = workbench.selected().unwrap();
+    (workbench, id)
+}
+
+/// One display frame at 60 Hz.
+pub(crate) const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
+
+pub(crate) fn patterned_image(width: u32, height: u32) -> RgbaImage {
+    RgbaImage::from_fn(width, height, |x, y| {
+        let noise = x.wrapping_mul(31) ^ y.wrapping_mul(17);
+        [noise as u8, (noise >> 8) as u8, (noise >> 16) as u8, 255]
+    })
+}
+
+pub(crate) fn workbench_with(image: RgbaImage) -> Workbench {
+    workbench_with_frame("frame.png", image).0
+}
+
+#[derive(Default)]
+pub(crate) struct MemoryRepo {
+    pub(crate) images: Mutex<HashMap<String, LoadedImage>>,
+    pub(crate) saved: Mutex<Vec<(String, RgbaImage)>>,
+    pub(crate) saved_metadata: Mutex<Vec<(String, Option<PhotoMetadata>)>>,
+    pub(crate) saved_options: Mutex<Vec<(String, u8)>>,
+}
+
+impl ImageRepository for MemoryRepo {
+    fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
+        self.images
+            .lock()
+            .unwrap()
+            .get(locator.as_str())
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(locator.as_str().to_owned()))
+    }
+
+    fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
+        self.saved
+            .lock()
+            .unwrap()
+            .push((locator.as_str().to_owned(), image.clone()));
+        Ok(())
+    }
+
+    fn save_with_metadata(
+        &self,
+        locator: &ImageLocator,
+        image: &RgbaImage,
+        metadata: Option<&PhotoMetadata>,
+    ) -> CoreResult<()> {
+        self.saved_metadata
+            .lock()
+            .unwrap()
+            .push((locator.as_str().to_owned(), metadata.cloned()));
+        self.save(locator, image)
+    }
+
+    fn save_with_metadata_and_options(
+        &self,
+        locator: &ImageLocator,
+        image: &RgbaImage,
+        metadata: Option<&PhotoMetadata>,
+        options: &SaveOptions,
+    ) -> CoreResult<()> {
+        self.saved_options
+            .lock()
+            .unwrap()
+            .push((locator.as_str().to_owned(), options.jpeg_quality));
+        self.save_with_metadata(locator, image, metadata)
+    }
+}
+
+pub(crate) fn repo_with(count: usize) -> Arc<MemoryRepo> {
+    let repo = Arc::new(MemoryRepo::default());
+    let mut map = repo.images.lock().unwrap();
+    for index in 0..count {
+        let name = format!("image-{index}.png");
+        map.insert(
+            name.clone(),
+            LoadedImage {
+                locator: ImageLocator::new(name.clone()),
+                name,
+                image: RgbaImage::filled(40, 30, [index as u8, 0, 0, 255]),
+                thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                metadata: PhotoMetadata::default(),
+                jpeg_quality: None,
+            },
+        );
+    }
+    drop(map);
+    repo
+}
+
+pub(crate) fn add(workbench: &mut Workbench, repo: &Arc<MemoryRepo>, count: usize) {
+    let service = RollService::new(repo.clone());
+    let locators: Vec<ImageLocator> = (0..count)
+        .map(|index| ImageLocator::new(format!("image-{index}.png")))
+        .collect();
+    workbench.add_images(&service, &locators).unwrap();
+}
+
+pub(crate) fn frame_ids(workbench: &Workbench) -> Vec<ImageId> {
+    workbench
+        .roll()
+        .images()
+        .iter()
+        .map(|image| image.id)
+        .collect()
+}
+
+pub(crate) fn stitch(workbench: &mut Workbench, result: StitchResult) {
+    workbench.begin_stitch().unwrap();
+    workbench.finish_stitch(result);
+}
+
+pub(crate) fn stitch_panorama(workbench: &mut Workbench, id: PanoramaId) {
+    workbench.begin_stitch_panorama(id).unwrap();
+    workbench.finish_stitch(small_panorama());
+}
+
+pub(crate) fn roll_with_named_panorama(repo: &Arc<MemoryRepo>) -> Workbench {
+    let mut workbench = Workbench::new();
+    add(&mut workbench, repo, 5);
+    let ids = frame_ids(&workbench);
+    let lake = workbench.group_frames(&ids[0..2]).unwrap();
+    workbench.group_frames(&ids[2..4]).unwrap();
+    workbench.rename_panorama(lake, "Lake at Dusk");
+    stitch_panorama(&mut workbench, lake);
+    workbench
+}
+
+pub(crate) fn small_panorama() -> StitchResult {
+    StitchResult {
+        image: Arc::new(RgbaImage::filled(8, 8, [10, 20, 30, 255])),
+        placements: Vec::new(),
+        diagnostics: stitch_domain::StitchDiagnostics::default(),
+    }
+}
