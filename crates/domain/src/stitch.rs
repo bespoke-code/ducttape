@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::geometry::Homography;
+use crate::edit::normalized_rotation;
+use crate::geometry::{Homography, Point};
 use crate::image::RgbaImage;
 use crate::roll::ImageId;
 
@@ -275,6 +276,92 @@ impl StitchProgress {
     }
 }
 
+/// Where the user puts a frame in Rough Arrange, relative to the first
+/// frame of its panorama: the top-left corner of its turned and scaled
+/// bounds in pixels of the first frame, a clockwise turn in degrees and a
+/// scale of its pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoughPlacement {
+    pub x: f32,
+    pub y: f32,
+    pub rotation: f32,
+    pub zoom: f32,
+}
+
+impl RoughPlacement {
+    /// Width and height of the turned and scaled bounds of a frame of
+    /// `size` pixels.
+    pub fn bounds(&self, (width, height): (f32, f32)) -> (f32, f32) {
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let width = width * self.zoom;
+        let height = height * self.zoom;
+        (
+            width * cos.abs() + height * sin.abs(),
+            width * sin.abs() + height * cos.abs(),
+        )
+    }
+
+    /// The transform from the pixels of a frame of `size` pixels to the
+    /// pixels of the first frame.
+    pub fn homography(&self, (width, height): (f32, f32)) -> Homography {
+        let rotation = Homography::rotation(f64::from(self.rotation));
+        let scale = Homography::scale(f64::from(self.zoom), f64::from(self.zoom));
+        let linear = rotation.then(&scale);
+        let (min_x, min_y) = top_left(&linear, f64::from(width), f64::from(height));
+        Homography::translation(f64::from(self.x) - min_x, f64::from(self.y) - min_y).then(&linear)
+    }
+
+    /// The placement that `homography` gives a frame of `size` pixels, or
+    /// `None` for an empty frame or a transform without a finite scale.
+    pub fn of_homography(homography: &Homography, (width, height): (f32, f32)) -> Option<Self> {
+        let width = f64::from(width);
+        let height = f64::from(height);
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let corner = |x, y| homography.transform(Point::new(x, y));
+        let origin = corner(0.0, 0.0)?;
+        let right = corner(width, 0.0)?;
+        let bottom = corner(0.0, height)?;
+        let opposite = corner(width, height)?;
+        let dx = right.x - origin.x;
+        let dy = right.y - origin.y;
+        let length = (dx * dx + dy * dy).sqrt();
+        if !length.is_finite() || length <= 1e-9 {
+            return None;
+        }
+        let zoom = length / width;
+        let rotation = normalized_rotation(dy.atan2(dx).to_degrees() as f32);
+        let min_x = origin.x.min(right.x).min(bottom.x).min(opposite.x);
+        let min_y = origin.y.min(right.y).min(bottom.y).min(opposite.y);
+        if !zoom.is_finite() || !min_x.is_finite() || !min_y.is_finite() {
+            return None;
+        }
+        Some(Self {
+            x: min_x as f32,
+            y: min_y as f32,
+            rotation,
+            zoom: zoom as f32,
+        })
+    }
+}
+
+/// Top-left corner of the bounds of a `width` × `height` frame under
+/// `homography`.
+fn top_left(homography: &Homography, width: f64, height: f64) -> (f64, f64) {
+    [
+        Point::new(0.0, 0.0),
+        Point::new(width, 0.0),
+        Point::new(width, height),
+        Point::new(0.0, height),
+    ]
+    .into_iter()
+    .filter_map(|corner| homography.transform(corner))
+    .fold((f64::INFINITY, f64::INFINITY), |(min_x, min_y), point| {
+        (min_x.min(point.x), min_y.min(point.y))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +408,101 @@ mod tests {
         assert!(options.match_ratio >= 0.5);
         assert!(options.max_canvas_dimension >= 512);
         assert!(options.feather_fraction <= 0.5);
+    }
+}
+#[cfg(test)]
+mod rough_placement_tests {
+    use super::*;
+
+    #[test]
+    fn bounds_follow_the_turn_and_the_scale() {
+        let placement = |rotation, zoom| RoughPlacement {
+            x: 0.0,
+            y: 0.0,
+            rotation,
+            zoom,
+        };
+        let (width, height) = placement(90.0, 0.5).bounds((100.0, 50.0));
+        assert!((width - 25.0).abs() < 1e-4 && height == 50.0);
+        let (width, height) = placement(30.0, 1.5).bounds((80.0, 60.0));
+        assert!((width - 148.92305).abs() < 1e-4, "{width}");
+        assert!((height - 137.94229).abs() < 1e-4, "{height}");
+        assert_eq!(placement(0.0, 2.0).bounds((80.0, 60.0)), (160.0, 120.0));
+    }
+
+    #[test]
+    fn a_placement_puts_its_bounds_at_its_corner() {
+        let placement = RoughPlacement {
+            x: 30.0,
+            y: 40.0,
+            rotation: 90.0,
+            zoom: 0.5,
+        };
+        let homography = placement.homography((100.0, 50.0));
+        // A quarter turn moves the top-left pixel to the top-right corner
+        // of the 25 × 50 bounds.
+        assert_eq!(
+            homography.transform(Point::new(0.0, 0.0)),
+            Some(Point::new(55.0, 40.0))
+        );
+        let far = homography.transform(Point::new(100.0, 50.0)).unwrap();
+        assert!((far.x - 30.0).abs() < 1e-9 && (far.y - 90.0).abs() < 1e-9);
+        assert_eq!(
+            RoughPlacement {
+                x: 5.0,
+                y: 6.0,
+                rotation: 0.0,
+                zoom: 1.0
+            }
+            .homography((10.0, 10.0)),
+            Homography::translation(5.0, 6.0)
+        );
+    }
+
+    #[test]
+    fn a_placement_survives_its_homography() {
+        for placement in [
+            RoughPlacement {
+                x: 30.0,
+                y: 40.0,
+                rotation: 90.0,
+                zoom: 0.5,
+            },
+            RoughPlacement {
+                x: -12.5,
+                y: 7.0,
+                rotation: 30.0,
+                zoom: 1.5,
+            },
+        ] {
+            assert_eq!(
+                RoughPlacement::of_homography(&placement.homography((80.0, 60.0)), (80.0, 60.0)),
+                Some(placement)
+            );
+        }
+        assert_eq!(
+            RoughPlacement::of_homography(&Homography::translation(5.0, 6.0), (10.0, 10.0)),
+            Some(RoughPlacement {
+                x: 5.0,
+                y: 6.0,
+                rotation: 0.0,
+                zoom: 1.0
+            })
+        );
+        let turned = RoughPlacement::of_homography(&Homography::rotation(-90.0), (10.0, 10.0));
+        assert_eq!(turned.map(|placement| placement.rotation), Some(270.0));
+    }
+
+    #[test]
+    fn no_placement_for_an_empty_frame_or_a_collapsed_transform() {
+        let identity = Homography::identity();
+        assert_eq!(RoughPlacement::of_homography(&identity, (0.0, 10.0)), None);
+        assert_eq!(RoughPlacement::of_homography(&identity, (10.0, 0.0)), None);
+        assert_eq!(
+            RoughPlacement::of_homography(&Homography::scale(0.0, 1.0), (10.0, 10.0)),
+            None
+        );
+        let infinite = Homography::scale(f64::INFINITY, 1.0);
+        assert_eq!(RoughPlacement::of_homography(&infinite, (10.0, 10.0)), None);
     }
 }

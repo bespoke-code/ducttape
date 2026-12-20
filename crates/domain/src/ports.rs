@@ -102,6 +102,31 @@ pub trait ImageRepository: Send + Sync {
         let _ = options;
         self.save_with_metadata(locator, image, metadata)
     }
+
+    /// True when `locator` names a folder.
+    fn is_folder(&self, locator: &ImageLocator) -> bool {
+        let _ = locator;
+        false
+    }
+
+    /// The files directly in `folder`, in no particular order. Empty when
+    /// the folder cannot be read.
+    fn files_in(&self, folder: &ImageLocator) -> Vec<ImageLocator> {
+        let _ = folder;
+        Vec::new()
+    }
+
+    /// True when something is stored at `locator`.
+    fn exists(&self, locator: &ImageLocator) -> bool {
+        let _ = locator;
+        false
+    }
+
+    /// Creates `folder` and the folders above it that are missing.
+    fn create_folder(&self, folder: &ImageLocator) -> CoreResult<()> {
+        let _ = folder;
+        Ok(())
+    }
 }
 
 /// Detects scale-space features. Production: SIFT. Tests: deterministic fakes.
