@@ -2,9 +2,7 @@
 //! memory-safe canvas and a set of source->canvas homographies.
 
 use crate::stitch_service::StitchFrame;
-use stitch_domain::{
-    ColorCurve, CoreError, CoreResult, Homography, Point, StitchOptions, WarpLayer,
-};
+use stitch_domain::{ColorCurve, CoreError, CoreResult, Homography, StitchOptions, WarpLayer};
 
 /// Planned canvas geometry.
 #[derive(Clone, Debug)]
@@ -116,17 +114,11 @@ pub fn plan_canvas(
     })
 }
 
-/// Convenience helper for tests and diagnostics: projects a point through a
-/// planned transform and returns `None` for points at infinity.
-pub fn project_point(transform: &Homography, point: Point) -> Option<Point> {
-    transform.transform(point)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use stitch_domain::{ImageId, RgbaImage};
+    use stitch_domain::{ImageId, Point, RgbaImage};
 
     fn source(id: u64, width: u32, height: u32) -> StitchFrame {
         StitchFrame {

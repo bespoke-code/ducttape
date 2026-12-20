@@ -354,12 +354,6 @@ fn feather_weight(distance: f64, feather: f64) -> f32 {
     (0.02 + 0.98 * smooth) as f32
 }
 
-/// Maps a canvas point back into a source image. Exposed for tests of the
-/// compositor geometry.
-pub fn canvas_to_source(homography: &Homography, canvas: Point) -> Option<Point> {
-    homography.inverse()?.transform(canvas)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

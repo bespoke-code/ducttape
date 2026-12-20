@@ -1,18 +1,15 @@
 //! In-memory and scripted implementations of every port.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use nalgebra::DMatrix;
 use stitch_domain::{
     Clock, Compositor, CoreError, CoreResult, Descriptor, Feature, FeatureExtractor, FeatureMatch,
     FeatureMatcher, FeatureSet, GrayImage, Homography, HomographyEstimate, HomographyEstimator,
-    ImageLocator, ImageRepository, Keypoint, LoadedImage, PhotoMetadata, Point, Renderer,
-    RgbaImage, Scan, SourceImage, StitchOptions, WarpLayer, WarpOptions,
+    ImageLocator, ImageRepository, Keypoint, LoadedImage, PhotoMetadata, Point, RgbaImage,
+    StitchOptions, WarpLayer, WarpOptions,
 };
-
-use crate::fixtures::SplitMix64;
 
 /// Memory-backed image repository.
 #[derive(Default)]
@@ -43,13 +40,6 @@ impl InMemoryImageRepository {
         );
     }
 
-    pub fn insert_loaded(&self, loaded: LoadedImage) {
-        self.images
-            .lock()
-            .unwrap()
-            .insert(loaded.locator.as_str().to_owned(), loaded);
-    }
-
     pub fn contains(&self, name: &str) -> bool {
         self.images.lock().unwrap().contains_key(name)
     }
@@ -64,10 +54,6 @@ impl InMemoryImageRepository {
             .unwrap()
             .get(name)
             .map(|loaded| loaded.image.clone())
-    }
-
-    pub fn stored_metadata(&self, name: &str) -> Option<PhotoMetadata> {
-        self.metadata.lock().unwrap().get(name).cloned()
     }
 }
 
@@ -459,184 +445,5 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now_ms(&self) -> u64 {
         *self.now.lock().unwrap()
-    }
-}
-
-/// Renderer double that records every call.
-type RendererCalls = Arc<Mutex<Vec<Option<(u64, RgbaImage)>>>>;
-
-#[derive(Clone, Debug, Default)]
-pub struct RecordingRenderer {
-    calls: RendererCalls,
-}
-
-impl RecordingRenderer {
-    pub fn calls(&self) -> Vec<Option<(u64, RgbaImage)>> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Renderer for RecordingRenderer {
-    fn set_image(&mut self, image: Arc<RgbaImage>, revision: u64) -> CoreResult<()> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(Some((revision, image.as_ref().clone())));
-        Ok(())
-    }
-
-    fn clear(&mut self) {
-        self.calls.lock().unwrap().push(None);
-    }
-}
-
-/// Extractor that returns queued feature sets in FIFO order.
-#[derive(Clone, Debug, Default)]
-pub struct ScriptedExtractor {
-    queue: Arc<Mutex<VecDeque<FeatureSet>>>,
-    calls: Arc<AtomicUsize>,
-}
-
-impl ScriptedExtractor {
-    pub fn new(script: Vec<FeatureSet>) -> Self {
-        Self {
-            queue: Arc::new(Mutex::new(script.into())),
-            calls: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-
-    pub fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl FeatureExtractor for ScriptedExtractor {
-    fn extract(&self, _image: &GrayImage) -> CoreResult<FeatureSet> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .ok_or_else(|| CoreError::FeatureExtraction("script exhausted".to_owned()))
-    }
-}
-
-/// Matcher that always returns a fixed list.
-#[derive(Clone, Debug, Default)]
-pub struct ScriptedMatcher {
-    pub matches: Vec<FeatureMatch>,
-}
-
-impl ScriptedMatcher {
-    pub fn new(matches: Vec<FeatureMatch>) -> Self {
-        Self { matches }
-    }
-}
-
-impl FeatureMatcher for ScriptedMatcher {
-    fn match_features(
-        &self,
-        _query: &FeatureSet,
-        _train: &FeatureSet,
-        _ratio: f32,
-    ) -> Vec<FeatureMatch> {
-        self.matches.clone()
-    }
-}
-
-/// Estimator that returns queued results.
-#[derive(Clone, Debug, Default)]
-pub struct ScriptedEstimator {
-    queue: Arc<Mutex<VecDeque<CoreResult<HomographyEstimate>>>>,
-}
-
-impl ScriptedEstimator {
-    pub fn new(script: Vec<CoreResult<HomographyEstimate>>) -> Self {
-        Self {
-            queue: Arc::new(Mutex::new(script.into())),
-        }
-    }
-}
-
-impl HomographyEstimator for ScriptedEstimator {
-    fn estimate(
-        &self,
-        _query: &FeatureSet,
-        _train: &FeatureSet,
-        _matches: &[FeatureMatch],
-        _options: &StitchOptions,
-    ) -> CoreResult<HomographyEstimate> {
-        self.queue.lock().unwrap().pop_front().unwrap_or_else(|| {
-            Err(CoreError::Homography(
-                "estimator script exhausted".to_owned(),
-            ))
-        })
-    }
-}
-
-/// Compositor that returns a fixed image.
-#[derive(Clone, Debug)]
-pub struct ScriptedCompositor {
-    pub output: RgbaImage,
-    calls: Arc<AtomicUsize>,
-}
-
-impl ScriptedCompositor {
-    pub fn new(output: RgbaImage) -> Self {
-        Self {
-            output,
-            calls: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-
-    pub fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl Compositor for ScriptedCompositor {
-    fn composite(&self, _layers: &[WarpLayer], _options: &WarpOptions) -> CoreResult<RgbaImage> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(self.output.clone())
-    }
-}
-
-/// Generates a feature set at a grid, used by scripted application tests.
-pub fn scripted_features(count: usize, seed: u64) -> FeatureSet {
-    let mut rng = SplitMix64::new(seed);
-    let features = (0..count)
-        .map(|index| {
-            let mut values = [0.0f32; 128];
-            for value in &mut values {
-                *value = rng.next_f32() * 2.0 - 1.0;
-            }
-            let mut descriptor = Descriptor::from_array(values);
-            descriptor.normalize();
-            Feature {
-                keypoint: Keypoint {
-                    x: index as f32,
-                    y: index as f32,
-                    scale: 2.0,
-                    orientation: 0.0,
-                    response: 1.0,
-                },
-                descriptor,
-            }
-        })
-        .collect();
-    FeatureSet::new(features)
-}
-
-/// Convenience for building a source image in tests.
-pub fn source_image(id: u64, width: u32, height: u32) -> SourceImage {
-    use stitch_domain::ImageId;
-    let image = RgbaImage::filled(width, height, [10, 20, 30, 255]);
-    SourceImage {
-        id: ImageId(id),
-        name: format!("image-{id}"),
-        locator: ImageLocator::new(format!("image-{id}")),
-        thumbnail: Arc::new(image.thumbnail(64)),
-        scan: Scan::decoded(image),
-        jpeg_quality: None,
     }
 }

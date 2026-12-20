@@ -191,16 +191,6 @@ impl RollService {
         self.repository.save(locator, image)
     }
 
-    /// Exports an image and embeds the given descriptive metadata when possible.
-    pub fn export_with_metadata(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        metadata: Option<&PhotoMetadata>,
-    ) -> CoreResult<()> {
-        self.repository.save_with_metadata(locator, image, metadata)
-    }
-
     /// Exports an image with metadata and explicit encoder settings.
     pub fn export_with_metadata_and_options(
         &self,

@@ -37,7 +37,7 @@ pub use metadata::PhotoMetadata;
 pub use naming::{default_name, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, Compositor, FeatureExtractor, FeatureMatcher, HomographyEstimator, ImageRepository,
-    LoadEstimate, LoadedImage, NoProgress, ProgressSink, Renderer, SaveOptions, SharedCompositor,
+    LoadEstimate, LoadedImage, NoProgress, ProgressSink, SaveOptions, SharedCompositor,
     SharedEstimator, SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
 };
 pub use quality::{laplacian_variance, FocusMap};

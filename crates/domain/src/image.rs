@@ -100,14 +100,6 @@ impl RgbaImage {
         &self.pixels
     }
 
-    pub fn pixels_mut(&mut self) -> &mut [u8] {
-        &mut self.pixels
-    }
-
-    pub fn into_pixels(self) -> Vec<u8> {
-        self.pixels
-    }
-
     #[inline]
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
@@ -117,11 +109,6 @@ impl RgbaImage {
             self.pixels[i + 2],
             self.pixels[i + 3],
         ]
-    }
-
-    pub fn set_pixel(&mut self, x: u32, y: u32, color: [u8; 4]) {
-        let i = (y as usize * self.width as usize + x as usize) * 4;
-        self.pixels[i..i + 4].copy_from_slice(&color);
     }
 
     /// Converts to normalized luminance in `0..=1` (Rec. 709 weights).
@@ -500,14 +487,6 @@ mod tests {
             flipped.flip_vertical();
             assert_eq!(flipped, source);
         }
-    }
-
-    #[test]
-    fn rgba_round_trip_pixels() {
-        let mut image = RgbaImage::filled(4, 3, [1, 2, 3, 4]);
-        image.set_pixel(2, 1, [9, 8, 7, 6]);
-        assert_eq!(image.pixel(2, 1), [9, 8, 7, 6]);
-        assert_eq!(image.pixel(0, 0), [1, 2, 3, 4]);
     }
 
     #[test]

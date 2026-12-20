@@ -37,7 +37,7 @@ fn scan_paths() -> Option<Vec<PathBuf>> {
 fn service() -> StitchService {
     StitchService::new(
         Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher::default()),
+        Arc::new(RatioMatcher),
         Arc::new(RansacHomographyEstimator::default()),
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),

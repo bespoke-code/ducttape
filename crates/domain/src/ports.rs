@@ -177,14 +177,6 @@ where
     }
 }
 
-/// A preview renderer port used by the UI core. Implementations must be fast
-/// enough to be called once per frame; the wgpu adapter only uploads when the
-/// image revision changes.
-pub trait Renderer: Send {
-    fn set_image(&mut self, image: Arc<RgbaImage>, revision: u64) -> CoreResult<()>;
-    fn clear(&mut self);
-}
-
 /// Shared handle to an image repository.
 pub type SharedRepository = Arc<dyn ImageRepository>;
 /// Shared handle to a feature extractor.

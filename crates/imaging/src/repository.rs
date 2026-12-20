@@ -41,11 +41,6 @@ impl FileImageRepository {
         Self::default()
     }
 
-    pub fn with_max_dimension(mut self, max_dimension: Option<u32>) -> Self {
-        self.max_dimension = max_dimension;
-        self
-    }
-
     fn path(locator: &ImageLocator) -> &Path {
         Path::new(locator.as_str())
     }

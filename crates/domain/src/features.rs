@@ -104,10 +104,6 @@ impl FeatureSet {
     pub fn iter(&self) -> std::slice::Iter<'_, Feature> {
         self.features.iter()
     }
-
-    pub fn descriptor_slice(&self) -> Vec<&Descriptor> {
-        self.features.iter().map(|f| &f.descriptor).collect()
-    }
 }
 
 impl From<Vec<Feature>> for FeatureSet {

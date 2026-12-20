@@ -11,6 +11,5 @@ pub mod fixtures;
 
 pub use doubles::{
     FakeClock, InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator,
-    InMemoryImageRepository, InMemoryMatcher, RecordingRenderer, ScriptedCompositor,
-    ScriptedEstimator, ScriptedExtractor, ScriptedMatcher,
+    InMemoryImageRepository, InMemoryMatcher,
 };

@@ -766,7 +766,7 @@ mod tests {
         let extractor = SiftExtractor::default();
         let a = extractor.extract(&source.to_gray()).unwrap();
         let b = extractor.extract(&target.to_gray()).unwrap();
-        let matches = RatioMatcher::default().match_features(&a, &b, 0.8);
+        let matches = RatioMatcher.match_features(&a, &b, 0.8);
         assert!(matches.len() > 20, "matches: {}", matches.len());
 
         // Matches map source->target; the estimator returns source->target.

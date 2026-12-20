@@ -60,7 +60,7 @@ fn main() -> eframe::Result<()> {
 
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher::default()),
+        Arc::new(RatioMatcher),
         Arc::new(RansacHomographyEstimator::default()),
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),

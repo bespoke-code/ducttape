@@ -159,10 +159,6 @@ impl PreviewRenderer {
         self.format
     }
 
-    pub fn uploaded_revision(&self) -> Option<u64> {
-        self.texture.as_ref().map(|texture| texture.revision)
-    }
-
     pub fn image_size(&self) -> Option<(u32, u32)> {
         self.texture
             .as_ref()
@@ -316,42 +312,9 @@ fn preview_texture_format(target_format: wgpu::TextureFormat) -> wgpu::TextureFo
     }
 }
 
-/// Converts a rect in logical points into normalized device coordinates.
-///
-/// `rect` is `[min_x, min_y, max_x, max_y]`, `screen` is `[width, height]` in
-/// points. The returned rect is `[left, top, right, bottom]` with `y` up.
-pub fn rect_to_ndc(rect: [f32; 4], screen: [f32; 2]) -> [f32; 4] {
-    let width = screen[0].max(1.0);
-    let height = screen[1].max(1.0);
-    [
-        rect[0] / width * 2.0 - 1.0,
-        1.0 - rect[1] / height * 2.0,
-        rect[2] / width * 2.0 - 1.0,
-        1.0 - rect[3] / height * 2.0,
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn full_screen_rect_maps_to_clip_space() {
-        let ndc = rect_to_ndc([0.0, 0.0, 800.0, 600.0], [800.0, 600.0]);
-        assert!((ndc[0] + 1.0).abs() < 1e-6);
-        assert!((ndc[1] - 1.0).abs() < 1e-6);
-        assert!((ndc[2] - 1.0).abs() < 1e-6);
-        assert!((ndc[3] + 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn centered_half_size_rect() {
-        let ndc = rect_to_ndc([200.0, 150.0, 600.0, 450.0], [800.0, 600.0]);
-        assert!((ndc[0] + 0.5).abs() < 1e-6);
-        assert!((ndc[1] - 0.5).abs() < 1e-6);
-        assert!((ndc[2] - 0.5).abs() < 1e-6);
-        assert!((ndc[3] + 0.5).abs() < 1e-6);
-    }
 
     #[test]
     fn non_srgb_target_keeps_encoded_pixels() {

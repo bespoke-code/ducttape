@@ -665,21 +665,6 @@ impl EditSettings {
         self.develop_exact(image)
     }
 
-    /// Applies all adjustments and limits the longest side for display.
-    pub fn develop_preview(&self, image: &RgbaImage, max_dimension: u32) -> RgbaImage {
-        let prepared = self.prepared(image);
-        let max_side = prepared.as_ref().width().max(prepared.as_ref().height());
-        let fitted = if max_dimension > 0 && max_side > max_dimension {
-            Cow::Owned(prepared.as_ref().resized_to_fit(max_dimension))
-        } else {
-            prepared
-        };
-        if self.is_identity() {
-            return fitted.into_owned();
-        }
-        self.develop_exact(fitted.as_ref())
-    }
-
     /// The source image after rotation and flips, without the crop.
     pub fn oriented<'a>(&self, image: &'a RgbaImage) -> Cow<'a, RgbaImage> {
         let rotated = self.rotated(image);
@@ -1095,7 +1080,7 @@ mod tests {
         let image = patterned_image(3072, 2048);
         let settings = representative_settings(0.3, 0.35);
         let best = best_of(6, || {
-            black_box(settings.develop_preview(&image, 3072));
+            black_box(settings.develop(&image));
         });
         assert!(
             best < FRAME_BUDGET,

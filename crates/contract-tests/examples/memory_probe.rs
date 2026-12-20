@@ -52,7 +52,7 @@ fn main() {
         .with_limits(config.memory.limits(automatic_memory_limit()));
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher::default()),
+        Arc::new(RatioMatcher),
         Arc::new(RansacHomographyEstimator::default()),
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),
