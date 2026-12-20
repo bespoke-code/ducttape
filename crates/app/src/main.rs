@@ -53,7 +53,10 @@ fn main() -> eframe::Result<()> {
     });
     let limits = settings.limits();
     log::debug!("memory limit: {} MiB", limits.total >> 20);
-    let roll_service = RollService::new(repository).with_limits(limits);
+    let mut roll_service = RollService::new(repository).with_limits(limits);
+    if let Some(cache) = &_cache {
+        roll_service = roll_service.with_cache_dir(cache.path());
+    }
 
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),

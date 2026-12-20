@@ -191,7 +191,7 @@ impl Command {
 
 enum WorkerEvent {
     Progress(StitchProgress),
-    Done(Box<CoreResult<StitchResult>>),
+    Done(Box<CoreResult<stitch_ui_core::StitchedPanorama>>),
 }
 
 enum ImportEvent {
@@ -947,6 +947,7 @@ impl ScanToImgApp {
 
     fn spawn(&mut self, ctx: &egui::Context, job: stitch_ui_core::StitchJob) {
         let service = self.stitch_service.clone();
+        let roll_service = self.roll_service.clone();
         let (sender, receiver) = mpsc::channel();
         let progress_sender = sender.clone();
         let progress_context = ctx.clone();
@@ -963,7 +964,12 @@ impl ScanToImgApp {
                 &job.options,
                 &progress,
             );
-            let _ = sender.send(WorkerEvent::Done(Box::new(result)));
+            // Writing here keeps the full panorama off the UI thread and
+            // out of memory once only its preview is needed.
+            let panorama = result.map(|result: StitchResult| {
+                stitch_ui_core::StitchedPanorama::store(result, &roll_service)
+            });
+            let _ = sender.send(WorkerEvent::Done(Box::new(panorama)));
             finish_context.request_repaint();
         });
         self.worker = Some(StitchWorker {
