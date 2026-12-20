@@ -2956,7 +2956,6 @@ dependencies = [
  "stitch-application",
  "stitch-domain",
  "stitch-imaging",
- "stitch-ui-core",
  "stitch-ui-egui",
  "stitch-vision",
 ]
@@ -3177,18 +3176,15 @@ dependencies = [
  "nalgebra",
  "rayon",
  "stitch-domain",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "stitch-contract-tests"
 version = "0.1.0"
 dependencies = [
- "nalgebra",
  "stitch-application",
  "stitch-domain",
  "stitch-imaging",
- "stitch-renderer-wgpu",
  "stitch-testkit",
  "stitch-ui-core",
  "stitch-vision",
@@ -3213,7 +3209,6 @@ dependencies = [
  "rayon",
  "stitch-domain",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3221,7 +3216,6 @@ name = "stitch-renderer-wgpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "log",
  "stitch-domain",
  "wgpu",
 ]
@@ -3232,7 +3226,6 @@ version = "0.1.0"
 dependencies = [
  "nalgebra",
  "stitch-domain",
- "tempfile",
 ]
 
 [[package]]
@@ -3243,7 +3236,6 @@ dependencies = [
  "stitch-application",
  "stitch-domain",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3273,7 +3265,6 @@ dependencies = [
  "nalgebra",
  "rayon",
  "stitch-domain",
- "thiserror 2.0.21",
 ]
 
 [[package]]

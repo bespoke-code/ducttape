@@ -10,7 +10,6 @@ description = "wgpu preview renderer adapter (Metal, Vulkan, DX12, WebGPU)"
 stitch-domain.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
-log.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

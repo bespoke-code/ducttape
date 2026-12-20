@@ -9,7 +9,6 @@ description = "UI-agnostic workbench state and commands"
 [dependencies]
 stitch-domain.workspace = true
 stitch-application.workspace = true
-thiserror.workspace = true
 log.workspace = true
 
 [dev-dependencies]

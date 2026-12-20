@@ -13,9 +13,7 @@ stitch-application.workspace = true
 stitch-vision.workspace = true
 stitch-imaging.workspace = true
 stitch-ui-core.workspace = true
-stitch-renderer-wgpu.workspace = true
 stitch-testkit.workspace = true
-nalgebra.workspace = true
 tempfile.workspace = true
 
 [lints.rust]

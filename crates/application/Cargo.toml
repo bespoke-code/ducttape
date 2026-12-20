@@ -8,7 +8,6 @@ description = "Use cases for registering and compositing scan images"
 
 [dependencies]
 stitch-domain.workspace = true
-thiserror.workspace = true
 log.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
