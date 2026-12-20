@@ -1,4 +1,4 @@
-# Mutation testing with cargo-mutants: `just mutants`.
+# Mutation testing with cargo-mutants: `just test-mutants`.
 #
 # Test crates and code that needs a window or a GPU are not mutated: their
 # behavior shows only on screen, and the unit tests cannot observe it.

@@ -25,24 +25,38 @@ test:
 perf:
     cargo test --release -p stitch-domain -p stitch-ui-core --lib -- --ignored --test-threads=1 --nocapture
 
+# Runs in a Docker container that sees only the source (read-only), cargo's
+# crate cache and its own folders, without network: a mutant can turn any
+# line into a delete. One mutant at a time; results go to `target/mutants`.
 # Find code changes that no test notices; `-f <file>` checks one file.
-# Runs only in a sandbox that refuses writes outside its own temp folder,
-# cargo's home and `mutants.out`.
-mutants *args:
+test-mutants *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! command -v sandbox-exec >/dev/null; then
-        echo "mutants: no sandbox-exec; mutation tests run only inside a sandbox" >&2
+    if ! docker info >/dev/null 2>&1; then
+        echo "test-mutants: Docker is not running; mutation tests run only in a container" >&2
         exit 1
     fi
-    run_dir="$(realpath "$(mktemp -d)")"
-    trap 'rm -rf "$run_dir"' EXIT
-    cargo_home="$(realpath "${CARGO_HOME:-$HOME/.cargo}")"
-    output="^$(realpath .)/mutants\.out"
-    export CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS:-4}"
-    TMPDIR="$run_dir" sandbox-exec -f .cargo/mutants.sb \
-        -D RUN_DIR="$run_dir" -D CARGO_HOME="$cargo_home" -D OUTPUT="$output" \
-        cargo mutants "$@"
+    image=scan-to-img-mutants
+    docker build -q -t "$image" -f docker/mutants.Dockerfile docker >/dev/null
+    for volume in scan-to-img-cargo scan-to-img-work; do
+        if ! docker volume inspect "$volume" >/dev/null 2>&1; then
+            docker volume create "$volume" >/dev/null
+            docker run --rm --user 0 -v "$volume:/volume" "$image" chmod 777 /volume
+        fi
+    done
+    user="$(id -u):$(id -g)"
+    docker run --rm --user "$user" -v "$PWD:/src:ro" -v scan-to-img-cargo:/cargo -w /src \
+        "$image" cargo fetch --locked --quiet
+    mkdir -p target/mutants
+    docker run --rm --read-only --network none --cap-drop ALL \
+        --security-opt no-new-privileges --user "$user" \
+        -e HOME=/work -e TMPDIR=/work -e CARGO_NET_OFFLINE=true \
+        -v "$PWD:/src:ro" -v "$PWD/target/mutants:/out" \
+        -v scan-to-img-cargo:/cargo -v scan-to-img-work:/work -w /src \
+        "$image" cargo mutants --output /out "$@"
+
+# Run every check, then the mutation tests. Not part of the push hook.
+test-everything: check test-mutants
 
 # Build the release binary for the host.
 build:
