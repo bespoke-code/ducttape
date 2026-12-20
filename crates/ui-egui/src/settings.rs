@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui;
 use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits};
 
-use super::form_row;
+use crate::widgets::form_row;
 
 const LIMIT_CHOICES_MIB: [u64; 7] = [1024, 2048, 3072, 4096, 6144, 8192, 16_384];
 const PREVIEW_SIZE_CHOICES: [u32; 5] = [1024, 2048, 3072, 4096, 6144];

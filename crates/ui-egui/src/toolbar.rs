@@ -1,0 +1,375 @@
+//! The toolbar: the roll title with its status, the Add and main menus,
+//! the stitch pull-down button and the tool buttons.
+
+use eframe::egui;
+use stitch_domain::TonePoint;
+use stitch_ui_core::WorkbenchStatus;
+
+use crate::app::{ScanToImgApp, MACOS_WINDOW_CONTROLS_WIDTH};
+use crate::command::{shortcut_text, Command};
+use crate::icons::{self, Icon};
+use crate::inspector::Picker;
+#[cfg(target_os = "macos")]
+use crate::native;
+use crate::widgets::{plural, prominent};
+
+impl ScanToImgApp {
+    /// Subtitle under the roll name: status, or batch progress.
+    fn subtitle(&self) -> String {
+        if let Some((done, total)) = self.jobs.batch_progress() {
+            return format!("Stitching {} of {total}", (done + 1).min(total));
+        }
+        match self.workbench.status() {
+            WorkbenchStatus::Busy { .. } => "Stitching…".to_owned(),
+            WorkbenchStatus::Loading { done, total } => {
+                format!("Loading {} of {total}", (done + 1).min(*total))
+            }
+            WorkbenchStatus::Ready(message) => message.clone(),
+            WorkbenchStatus::Empty | WorkbenchStatus::Failed(_) => {
+                let view = self.workbench.roll_view();
+                let frames = self.workbench.roll().len();
+                if frames == 0 {
+                    "No photos".to_owned()
+                } else {
+                    format!(
+                        "{} panorama{} · {frames} photo{}",
+                        view.panoramas.len(),
+                        plural(view.panoramas.len()),
+                        plural(frames)
+                    )
+                }
+            }
+        }
+    }
+
+    /// Overall progress for the title bar while a stitch runs.
+    pub(crate) fn progress(&self) -> Option<f32> {
+        if let WorkbenchStatus::Loading { done, total } = self.workbench.status() {
+            return Some(*done as f32 / (*total).max(1) as f32);
+        }
+        let WorkbenchStatus::Busy { fraction, .. } = self.workbench.status() else {
+            return None;
+        };
+        let current = fraction.unwrap_or(0.0);
+        Some(match self.jobs.batch_progress() {
+            Some((done, total)) if total > 0 => (done as f32 + current) / total as f32,
+            _ => current,
+        })
+    }
+
+    /// In full screen macOS shows the title bar toolbar as an opaque bar over
+    /// the window content, so the toolbar is hidden while the window fills
+    /// the screen.
+    pub(crate) fn follow_full_screen(&mut self, ctx: &egui::Context) {
+        let full_screen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        if full_screen == self.full_screen {
+            return;
+        }
+        self.full_screen = full_screen;
+        #[cfg(target_os = "macos")]
+        native::show_title_bar_toolbar(!full_screen);
+    }
+
+    /// A unified toolbar: on macOS it shares the title bar with the window
+    /// controls and drags the window like a title bar does. Leading: sidebar
+    /// and the roll. Center: adding, stitching and the photo tools. Trailing:
+    /// Original, the inspector and the prominent Export.
+    pub(crate) fn toolbar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let background = ui.interact(
+            ui.max_rect(),
+            ui.scope_id().with("toolbar-background"),
+            egui::Sense::click_and_drag(),
+        );
+        if cfg!(target_os = "macos") {
+            if background.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if background.double_clicked() {
+                let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+        }
+
+        let mut chosen = None;
+        let full = ui.max_rect();
+        ui.horizontal_centered(|ui| {
+            if cfg!(target_os = "macos") && !self.full_screen {
+                ui.add_space(MACOS_WINDOW_CONTROLS_WIDTH);
+            }
+            if icons::toolbar_button(
+                ui,
+                Icon::Sidebar,
+                false,
+                true,
+                &self.tooltip(Command::ToggleSidebar),
+            )
+            .clicked()
+            {
+                chosen = Some(Command::ToggleSidebar);
+            }
+            ui.add_space(4.0);
+            self.roll_title(ui);
+            if let Some(progress) = self.progress() {
+                ui.add(egui::ProgressBar::new(progress).desired_width(110.0));
+            }
+            if self.jobs.is_importing() && ui.small_button("Stop").clicked() {
+                self.jobs.stop_import();
+            }
+        });
+
+        if self.crop_mode {
+            ui.put(
+                egui::Rect::from_center_size(full.center(), egui::vec2(420.0, full.height())),
+                |ui: &mut egui::Ui| self.crop_toolbar(ui),
+            );
+        } else {
+            let center =
+                egui::Rect::from_center_size(full.center(), egui::vec2(330.0, full.height()));
+            ui.put(center, |ui: &mut egui::Ui| {
+                ui.horizontal_centered(|ui| {
+                    chosen = chosen.or(self.add_menu(ui));
+                    chosen = chosen.or(self.stitch_menu(ui));
+                    ui.add_space(6.0);
+                    icons::toolbar_group(ui, |ui| {
+                        chosen = chosen.or(self.tool_buttons(ui));
+                    });
+                })
+                .response
+            });
+        }
+
+        let trailing_width = if cfg!(target_os = "macos") {
+            220.0
+        } else {
+            260.0
+        };
+        let trailing = egui::Rect::from_min_max(
+            egui::pos2(full.right() - trailing_width, full.top()),
+            full.right_bottom(),
+        );
+        ui.put(trailing, |ui: &mut egui::Ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                if !cfg!(target_os = "macos") {
+                    chosen = chosen.or(self.main_menu(ui));
+                    ui.add_space(6.0);
+                }
+                let export = prominent("Export");
+                if ui
+                    .add_enabled(self.can_run(Command::Export) && !self.crop_mode, export)
+                    .on_hover_text(self.tooltip(Command::Export))
+                    .clicked()
+                {
+                    chosen = Some(Command::Export);
+                }
+                ui.add_space(6.0);
+                icons::toolbar_group(ui, |ui| {
+                    if icons::toolbar_button(
+                        ui,
+                        Icon::Inspector,
+                        self.show_inspector,
+                        true,
+                        &self.tooltip(Command::ToggleInspector),
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(Command::ToggleInspector);
+                    }
+                    let original = !self.workbench.show_edits();
+                    if icons::toolbar_button(
+                        ui,
+                        Icon::Compare,
+                        original,
+                        self.can_run(Command::ShowOriginal),
+                        "Show Original",
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(Command::ShowOriginal);
+                    }
+                });
+            })
+            .response
+        });
+        if let Some(command) = chosen {
+            self.run_command(ctx, command);
+        }
+    }
+
+    pub(crate) fn tooltip(&self, command: Command) -> String {
+        let title = self.menu_title(command);
+        match command.shortcut() {
+            Some((modifiers, key)) => {
+                let shortcut =
+                    egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key);
+                let mac = cfg!(target_os = "macos");
+                let names = if mac {
+                    &egui::ModifierNames::SYMBOLS
+                } else {
+                    &egui::ModifierNames::NAMES
+                };
+                format!("{title}  {}", shortcut.format(names, mac))
+            }
+            None => title.to_owned(),
+        }
+    }
+
+    /// The roll name, renamed in place like a document title.
+    fn roll_title(&mut self, ui: &mut egui::Ui) {
+        let subtitle = self.subtitle();
+        let full = ui.max_rect();
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(ui.cursor().left(), full.center().y - 16.0),
+            egui::vec2(200.0, 32.0),
+        );
+        let builder = egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min));
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            match self.roll_title.as_mut() {
+                Some(draft) => {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(draft)
+                            .desired_width(180.0)
+                            .font(egui::TextStyle::Body),
+                    );
+                    response.request_focus();
+                    let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    if escape {
+                        self.roll_title = None;
+                    } else if enter || response.lost_focus() {
+                        let name = draft.clone();
+                        self.workbench.rename_roll(&name);
+                        self.roll_title = None;
+                    }
+                }
+                None => {
+                    let name = egui::RichText::new(self.workbench.roll_name()).strong();
+                    if ui
+                        .add(egui::Label::new(name).sense(egui::Sense::click()))
+                        .on_hover_text("Rename Roll")
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .clicked()
+                    {
+                        self.roll_title = Some(self.workbench.roll_name().to_owned());
+                    }
+                }
+            }
+            ui.add(egui::Label::new(egui::RichText::new(subtitle).small().weak()).truncate());
+        });
+    }
+
+    fn add_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut chosen = None;
+        let response = icons::pull_down_button(
+            ui,
+            Icon::AddPhoto,
+            self.can_run(Command::OpenFolder),
+            "Add Images or Open Folder",
+        );
+        egui::Popup::menu(&response).show(|ui| {
+            for command in [Command::AddImages, Command::OpenFolder] {
+                if ui
+                    .add_enabled(
+                        self.can_run(command),
+                        egui::Button::new(command.menu_title()),
+                    )
+                    .clicked()
+                {
+                    chosen = Some(command);
+                }
+            }
+        });
+        chosen
+    }
+
+    /// The primary menu of a Linux header bar. macOS has these commands in
+    /// the app menu.
+    fn main_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut chosen = None;
+        let response = icons::toolbar_button(ui, Icon::Menu, false, true, "Main Menu");
+        egui::Popup::menu(&response).show(|ui| {
+            for (index, command) in [Command::Settings, Command::Quit].into_iter().enumerate() {
+                if index == 1 {
+                    ui.separator();
+                }
+                let button = egui::Button::new(command.menu_title())
+                    .shortcut_text(shortcut_text(ui.ctx(), command));
+                if ui.add_enabled(self.can_run(command), button).clicked() {
+                    chosen = Some(command);
+                }
+            }
+        });
+        chosen
+    }
+
+    fn stitch_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut chosen = None;
+        let response = icons::pull_down_button(
+            ui,
+            Icon::Stitch,
+            !self.workbench.roll().is_empty(),
+            "Stitch",
+        );
+        egui::Popup::menu(&response).show(|ui| {
+            for (index, command) in [
+                Command::Stitch,
+                Command::StitchAll,
+                Command::RoughArrange,
+                Command::NewPanorama,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index == 2 || index == 3 {
+                    ui.separator();
+                }
+                let button = egui::Button::new(command.menu_title())
+                    .shortcut_text(shortcut_text(ui.ctx(), command));
+                if ui.add_enabled(self.can_run(command), button).clicked() {
+                    chosen = Some(command);
+                }
+            }
+        });
+        chosen
+    }
+
+    /// Move, the three pickers and Crop. One tool is active at a time.
+    fn tool_buttons(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let enabled = self.workbench.has_preview();
+        if icons::toolbar_button(
+            ui,
+            Icon::Hand,
+            self.picker.is_none(),
+            enabled,
+            "Move and Zoom",
+        )
+        .clicked()
+        {
+            self.picker = None;
+        }
+        for (icon, picker, tip) in [
+            (Icon::Eyedropper, Picker::FilmBase, "Pick Film Base"),
+            (
+                Icon::EyedropperBlack,
+                Picker::Tone(TonePoint::Black),
+                "Pick Black Point",
+            ),
+            (
+                Icon::EyedropperWhite,
+                Picker::Tone(TonePoint::White),
+                "Pick White Point",
+            ),
+        ] {
+            let active = self.picker == Some(picker);
+            if icons::toolbar_button(ui, icon, active, enabled, tip).clicked() {
+                self.picker = (!active).then_some(picker);
+            }
+        }
+        icons::toolbar_button(ui, Icon::Crop, false, enabled, &self.tooltip(Command::Crop))
+            .clicked()
+            .then_some(Command::Crop)
+    }
+}
