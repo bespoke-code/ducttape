@@ -351,6 +351,10 @@ const GAMMA_STEP: f64 = 0.001;
 const CROP_HANDLE_RADIUS: f32 = 7.0;
 const CROP_HANDLE_SIZE: f32 = 6.0;
 const CROP_MIN_SIZE: f32 = 12.0;
+/// The straighten slider turns the photo this far, in degrees, to each side
+/// of the nearest quarter turn.
+const STRAIGHTEN_RANGE: f32 = 45.0;
+const STRAIGHTEN_STEP: f64 = 0.1;
 
 /// A crop selection in normalized image coordinates.
 type CropDraft = egui::Rect;
@@ -548,6 +552,8 @@ pub struct ScanToImgApp {
     levels_open: bool,
     curve_drag: Option<usize>,
     crop_mode: bool,
+    /// True while the user drags the straighten slider.
+    straightening: bool,
     crop_draft: Option<CropDraft>,
     crop_drag: Option<CropDrag>,
     arrange_open: bool,
@@ -615,6 +621,7 @@ impl ScanToImgApp {
             levels_open: false,
             curve_drag: None,
             crop_mode: false,
+            straightening: false,
             crop_draft: None,
             crop_drag: None,
             arrange_open: false,
@@ -801,6 +808,7 @@ impl ScanToImgApp {
     fn toggle_crop(&mut self) {
         self.crop_mode = !self.crop_mode;
         self.crop_drag = None;
+        self.straightening = false;
         self.picker = None;
         self.crop_draft = if self.crop_mode {
             let crop = self.workbench.current_edits().crop;
@@ -1631,25 +1639,33 @@ impl ScanToImgApp {
     }
 
     /// Crop is a temporary editing state: the toolbar shows only its
-    /// controls, with Cancel and Done.
+    /// controls, with Cancel and Done. The straighten slider is below the
+    /// photo.
     fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
         ui.horizontal_centered(|ui| {
             let mut edits = self.workbench.current_edits();
             icons::toolbar_group(ui, |ui| {
                 if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
                 {
-                    edits.rotation = normalized_rotation(edits.rotation - 90.0);
-                    self.workbench.update_current_edits(edits.clone());
-                    self.crop_draft = None;
+                    self.turn_crop(edits.view_rotation() - 90.0);
                 }
                 if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
                     .clicked()
                 {
-                    edits.rotation = normalized_rotation(edits.rotation + 90.0);
-                    self.workbench.update_current_edits(edits.clone());
-                    self.crop_draft = None;
+                    self.turn_crop(edits.view_rotation() + 90.0);
+                }
+                if icons::toolbar_button(ui, Icon::FlipHorizontal, false, true, "Flip Horizontal")
+                    .clicked()
+                {
+                    self.flip_crop(stitch_domain::edit::Flip::Horizontal);
+                }
+                if icons::toolbar_button(ui, Icon::FlipVertical, false, true, "Flip Vertical")
+                    .clicked()
+                {
+                    self.flip_crop(stitch_domain::edit::Flip::Vertical);
                 }
             });
+            edits = self.workbench.current_edits();
             ui.add_space(8.0);
             if ui.button("Select All").clicked() {
                 self.crop_draft = Some(full_crop());
@@ -1659,6 +1675,7 @@ impl ScanToImgApp {
                 self.crop_mode = false;
                 self.crop_draft = None;
                 self.crop_drag = None;
+                self.straightening = false;
             }
             let done = prominent("Done");
             if ui.add(done).clicked() {
@@ -1666,6 +1683,89 @@ impl ScanToImgApp {
             }
         })
         .response
+    }
+
+    /// The straighten slider: a fine turn around the nearest quarter turn,
+    /// so the user can level the film edge against the crop grid.
+    fn straighten_bar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let view = self.workbench.current_edits().view_rotation();
+        let quarter = normalized_rotation((view / 90.0).round() * 90.0);
+        let mut fine = view - (view / 90.0).round() * 90.0;
+        let palette = style::palette(ui.visuals());
+        let builder = egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Center));
+        ui.scope_builder(builder, |ui| {
+            egui::Frame::new()
+                .fill(palette.hud)
+                .stroke(egui::Stroke::new(1.0, palette.separator))
+                .corner_radius(12)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Straighten");
+                        let slider = ui.add(
+                            egui::Slider::new(&mut fine, -STRAIGHTEN_RANGE..=STRAIGHTEN_RANGE)
+                                .step_by(STRAIGHTEN_STEP)
+                                .fixed_decimals(1)
+                                .suffix("°"),
+                        );
+                        self.straightening = slider.dragged();
+                        if slider.changed() {
+                            self.turn_crop(quarter + fine);
+                        }
+                        if ui
+                            .add_enabled(fine.abs() > 1e-3, egui::Button::new("Reset"))
+                            .clicked()
+                        {
+                            self.turn_crop(quarter);
+                        }
+                    });
+                });
+        });
+    }
+
+    /// Turns the photo in crop mode to `view_rotation` degrees as the viewer
+    /// sees it. The selection turns with the photo and stays inside it.
+    fn turn_crop(&mut self, view_rotation: f32) {
+        let mut edits = self.workbench.current_edits();
+        let before = edits.view_rotation();
+        let Some(photo_size) = self.workbench.crop_preview().map(|crop| crop.photo_size) else {
+            return;
+        };
+        edits.set_view_rotation(view_rotation);
+        let after = edits.view_rotation();
+        if before.to_bits() == after.to_bits() {
+            return;
+        }
+        self.workbench.update_current_edits(edits);
+        self.crop_draft = Some(turned_crop_draft(
+            self.crop_draft,
+            photo_size,
+            before,
+            after,
+        ));
+        self.crop_drag = None;
+    }
+
+    /// Mirrors the photo in crop mode. The selection mirrors with it.
+    fn flip_crop(&mut self, flip: stitch_domain::edit::Flip) {
+        use stitch_domain::edit::Flip;
+        let mut edits = self.workbench.current_edits();
+        let Some(size) = self.workbench.oriented_size() else {
+            return;
+        };
+        edits.toggle_flip(flip, size);
+        self.workbench.update_current_edits(edits);
+        self.crop_draft = self.crop_draft.map(|draft| match flip {
+            Flip::Horizontal => {
+                egui::Rect::from_x_y_ranges(1.0 - draft.max.x..=1.0 - draft.min.x, draft.y_range())
+            }
+            Flip::Vertical => {
+                egui::Rect::from_x_y_ranges(draft.x_range(), 1.0 - draft.max.y..=1.0 - draft.min.y)
+            }
+        });
+        self.crop_drag = None;
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
@@ -1830,25 +1930,46 @@ impl ScanToImgApp {
 
         disclosure(ui, "Geometry", false, |ui| {
             form_row(ui, "Rotate", |ui| {
+                let mut view = edits.view_rotation();
+                let mut turned = false;
                 if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
                 {
-                    edits.rotation = normalized_rotation(edits.rotation - 90.0);
-                    changed = true;
+                    view -= 90.0;
+                    turned = true;
                 }
                 if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
                     .clicked()
                 {
-                    edits.rotation = normalized_rotation(edits.rotation + 90.0);
-                    changed = true;
+                    view += 90.0;
+                    turned = true;
                 }
-                changed |= ui
+                turned |= ui
                     .add(
-                        egui::DragValue::new(&mut edits.rotation)
+                        egui::DragValue::new(&mut view)
                             .range(0.0..=359.9)
                             .speed(0.25)
                             .suffix("°"),
                     )
                     .changed();
+                if turned {
+                    edits.set_view_rotation(view);
+                    changed = true;
+                }
+            });
+            form_row(ui, "Flip", |ui| {
+                let size = self.workbench.oriented_size().unwrap_or((1, 1));
+                if icons::toolbar_button(ui, Icon::FlipHorizontal, false, true, "Flip Horizontal")
+                    .clicked()
+                {
+                    edits.toggle_flip(stitch_domain::edit::Flip::Horizontal, size);
+                    changed = true;
+                }
+                if icons::toolbar_button(ui, Icon::FlipVertical, false, true, "Flip Vertical")
+                    .clicked()
+                {
+                    edits.toggle_flip(stitch_domain::edit::Flip::Vertical, size);
+                    changed = true;
+                }
             });
             form_row(ui, "Crop", |ui| {
                 if ui.button("Crop…").clicked() {
@@ -1893,6 +2014,7 @@ impl ScanToImgApp {
         self.crop_mode = false;
         self.crop_draft = None;
         self.crop_drag = None;
+        self.straightening = false;
     }
 
     fn metadata(&mut self, ui: &mut egui::Ui) {
@@ -2610,7 +2732,13 @@ impl ScanToImgApp {
         }
 
         if self.crop_mode {
-            let pointer = ui.input(|input| input.pointer.latest_pos());
+            let straighten_rect = egui::Rect::from_center_size(
+                egui::pos2(viewport.center().x, viewport.bottom() - 84.0),
+                egui::vec2(viewport.width().min(380.0), 40.0),
+            );
+            let pointer = ui
+                .input(|input| input.pointer.latest_pos())
+                .filter(|position| !straighten_rect.contains(*position));
             if let Some(draft) = self.crop_draft {
                 if let Some(position) = pointer {
                     let screen = normalized_rect_to_screen(draft, image_rect);
@@ -2622,6 +2750,11 @@ impl ScanToImgApp {
                     }
                 }
                 let rect = normalized_rect_to_screen(draft, image_rect);
+                if self.straightening {
+                    draw_crop_grid(&painter, rect, 9);
+                } else if self.crop_drag.is_some() {
+                    draw_crop_grid(&painter, rect, 3);
+                }
                 draw_crop_rect(&painter, rect, true);
             } else if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -2657,6 +2790,7 @@ impl ScanToImgApp {
                     self.crop_drag = None;
                 }
             }
+            self.straighten_bar(ui, straighten_rect);
         } else if response.dragged() {
             self.preview.pan += response.drag_delta();
         }
@@ -3588,6 +3722,95 @@ fn full_crop() -> CropDraft {
     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
 }
 
+/// Moves a selection with the photo when it turns from `before` to `after`
+/// degrees clockwise, as the viewer sees it. The selection keeps its size in
+/// photo pixels and shrinks only to stay inside the turned photo, so it has
+/// no empty corners. No selection starts from the whole photo.
+fn turned_crop_draft(
+    draft: Option<CropDraft>,
+    (photo_width, photo_height): (u32, u32),
+    before: f32,
+    after: f32,
+) -> CropDraft {
+    let draft = draft.unwrap_or_else(full_crop);
+    let canvas = |degrees: f32| {
+        let (width, height) = RgbaImage::rotated_dimensions(photo_width, photo_height, degrees);
+        egui::vec2(width as f32, height as f32)
+    };
+    let (old_canvas, new_canvas) = (canvas(before), canvas(after));
+    let delta = (after - before).to_radians();
+    let (sin, cos) = delta.sin_cos();
+    let offset = (draft.center() - egui::pos2(0.5, 0.5)) * old_canvas;
+    let mut center = egui::vec2(
+        offset.x * cos - offset.y * sin,
+        offset.x * sin + offset.y * cos,
+    );
+    let mut size = draft.size() * old_canvas;
+    if ((after - before) / 90.0).round().rem_euclid(2.0) == 1.0 {
+        size = egui::vec2(size.y, size.x);
+    }
+
+    let (sin, cos) = after.to_radians().sin_cos();
+    let half_photo =
+        egui::vec2(photo_width as f32, photo_height as f32) / 2.0 + egui::Vec2::splat(0.5);
+    let inside = |point: egui::Vec2| {
+        let across = point.x * cos + point.y * sin;
+        let down = -point.x * sin + point.y * cos;
+        across.abs() <= half_photo.x && down.abs() <= half_photo.y
+    };
+    let corners_inside = |center: egui::Vec2, size: egui::Vec2| {
+        let half = size / 2.0;
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .into_iter()
+            .all(|(x, y)| inside(center + egui::vec2(x * half.x, y * half.y)))
+    };
+    // The turned photo is convex and holds the canvas centre, so a binary
+    // search finds the largest fitting step.
+    let largest = |fits: &dyn Fn(f32) -> bool| {
+        if fits(1.0) {
+            return 1.0;
+        }
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..24 {
+            let middle = (low + high) / 2.0;
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    };
+    center *= largest(&|step| inside(center * step));
+    size *= largest(&|step| corners_inside(center, size * step));
+
+    let min = egui::pos2(0.5, 0.5) + (center - size / 2.0) / new_canvas;
+    let max = egui::pos2(0.5, 0.5) + (center + size / 2.0) / new_canvas;
+    egui::Rect::from_min_max(
+        egui::pos2(min.x.clamp(0.0, 1.0), min.y.clamp(0.0, 1.0)),
+        egui::pos2(max.x.clamp(0.0, 1.0), max.y.clamp(0.0, 1.0)),
+    )
+}
+
+/// Thin guide lines that split the selection into `divisions` columns and
+/// rows: thirds while it moves, a fine grid while the photo turns.
+fn draw_crop_grid(painter: &egui::Painter, rect: egui::Rect, divisions: u32) {
+    let stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(90));
+    for step in 1..divisions {
+        let fraction = step as f32 / divisions as f32;
+        let x = rect.left() + rect.width() * fraction;
+        let y = rect.top() + rect.height() * fraction;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            stroke,
+        );
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            stroke,
+        );
+    }
+}
+
 fn crop_to_normalized(
     crop: stitch_domain::CropRect,
     source_width: u32,
@@ -3847,6 +4070,69 @@ fn draw_histogram(ui: &mut egui::Ui, histogram: &Histogram) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_rect_near(actual: CropDraft, expected: CropDraft) {
+        assert!(
+            (actual.min - expected.min).length() < 1e-3
+                && (actual.max - expected.max).length() < 1e-3,
+            "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_quarter_turn_moves_the_selection_with_the_photo() {
+        let left_half = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 1.0));
+        let turned = turned_crop_draft(Some(left_half), (200, 100), 0.0, 90.0);
+        let top_half = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 0.5));
+        assert_rect_near(turned, top_half);
+        assert_rect_near(
+            turned_crop_draft(None, (200, 100), 90.0, 180.0),
+            full_crop(),
+        );
+    }
+
+    #[test]
+    fn straightening_keeps_the_selection_inside_the_photo() {
+        let (width, height) = (300_u32, 200_u32);
+        for angle in [2.5_f32, 357.0, 30.0, 92.0] {
+            let draft = turned_crop_draft(None, (width, height), 0.0, angle);
+            let canvas = RgbaImage::rotated_dimensions(width, height, angle);
+            let canvas = egui::vec2(canvas.0 as f32, canvas.1 as f32);
+            assert!(
+                draft.width() > 0.3 && draft.height() > 0.3,
+                "{angle}: {draft:?}"
+            );
+            assert!(draft.width() < 1.0, "{angle}: {draft:?}");
+            let (sin, cos) = angle.to_radians().sin_cos();
+            for corner in [
+                draft.left_top(),
+                draft.right_top(),
+                draft.right_bottom(),
+                draft.left_bottom(),
+            ] {
+                let point = (corner - egui::pos2(0.5, 0.5)) * canvas;
+                let across = point.x * cos + point.y * sin;
+                let down = -point.x * sin + point.y * cos;
+                assert!(
+                    across.abs() <= width as f32 / 2.0 + 1.0,
+                    "{angle}: {corner:?}"
+                );
+                assert!(
+                    down.abs() <= height as f32 / 2.0 + 1.0,
+                    "{angle}: {corner:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_turn_keeps_a_small_selection_in_place() {
+        let draft = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), egui::vec2(0.2, 0.2));
+        let turned = turned_crop_draft(Some(draft), (400, 400), 0.0, 1.0);
+        assert!((turned.center() - draft.center()).length() < 1e-3);
+        let pixels = turned.width() * RgbaImage::rotated_dimensions(400, 400, 1.0).0 as f32;
+        assert!((pixels - 80.0).abs() < 0.5, "{pixels}");
+    }
 
     fn developed(settings: EditSettings) -> RgbaImage {
         let image = RgbaImage::from_fn(256, 1, |x, _| [x as u8, x as u8, x as u8, 255]);

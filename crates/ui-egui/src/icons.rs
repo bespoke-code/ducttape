@@ -21,6 +21,8 @@ pub(crate) enum Icon {
     Crop,
     RotateLeft,
     RotateRight,
+    FlipHorizontal,
+    FlipVertical,
     Compare,
     Check,
     Warning,
@@ -159,6 +161,8 @@ pub(crate) fn shapes(rect: Rect, icon: Icon, color: Color32) -> Vec<Shape> {
         }
         Icon::RotateLeft => rotate(&mut g, false),
         Icon::RotateRight => rotate(&mut g, true),
+        Icon::FlipHorizontal => flip(&mut g, color, |x, y| (x, y)),
+        Icon::FlipVertical => flip(&mut g, color, |x, y| (y, x)),
         Icon::Compare => {
             let r = (2.0 * g.k).round() as u8;
             let half = Rect::from_min_max(g.p(8.0, 2.5), g.p(14.5, 13.5));
@@ -220,6 +224,23 @@ fn rotate(g: &mut Grid, clockwise: bool) {
     g.out.push(Shape::line(pts, g.stroke));
     let x = if clockwise { 13.0 } else { 3.0 };
     g.line(&[(x, 2.5), (x, 6.5), (tip, 6.5)]);
+}
+
+/// Two mirrored triangles on each side of a dashed axis. `place` maps the
+/// left-to-right layout to the drawn one.
+fn flip(g: &mut Grid, color: Color32, place: impl Fn(f32, f32) -> (f32, f32)) {
+    for (start, end) in [(1.0, 3.0), (5.0, 7.0), (9.0, 11.0), (13.0, 15.0)] {
+        g.seg(place(8.0, start), place(8.0, end));
+    }
+    g.closed(&[place(1.5, 12.5), place(6.0, 3.5), place(6.0, 12.5)]);
+    let mirrored = [place(10.0, 3.5), place(14.5, 12.5), place(10.0, 12.5)]
+        .map(|(x, y)| g.p(x, y))
+        .to_vec();
+    g.out.push(Shape::convex_polygon(
+        mirrored,
+        color.gamma_multiply(0.35),
+        g.stroke,
+    ));
 }
 
 fn hand(g: &mut Grid) {
@@ -346,7 +367,7 @@ pub(crate) fn toolbar_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 18] = [
+    const ALL: &[Icon] = &[
         Icon::Sidebar,
         Icon::Inspector,
         Icon::AddPhoto,
@@ -359,6 +380,8 @@ mod tests {
         Icon::Crop,
         Icon::RotateLeft,
         Icon::RotateRight,
+        Icon::FlipHorizontal,
+        Icon::FlipVertical,
         Icon::Compare,
         Icon::Check,
         Icon::Warning,
@@ -372,7 +395,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(18.0));
         let half_stroke = Grid::new(rect, Color32::WHITE).stroke.width / 2.0;
         let bounds = rect.expand(half_stroke + 0.01);
-        for icon in ALL {
+        for &icon in ALL {
             let shapes = shapes(rect, icon, Color32::WHITE);
             assert!(!shapes.is_empty(), "{icon:?} paints nothing");
             for shape in &shapes {
