@@ -40,13 +40,13 @@ impl MenuBar {
         let separator = PredefinedMenuItem::separator;
 
         let app = Submenu::with_items(
-            "Scan to Image",
+            "ducttape",
             true,
             &[
                 &PredefinedMenuItem::about(
-                    Some("About Scan to Image"),
+                    Some("About ducttape"),
                     Some(AboutMetadata {
-                        name: Some("Scan to Image".to_owned()),
+                        name: Some("ducttape".to_owned()),
                         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                         ..Default::default()
                     }),
@@ -56,7 +56,7 @@ impl MenuBar {
                 &separator(),
                 &PredefinedMenuItem::services(None),
                 &separator(),
-                &PredefinedMenuItem::hide(Some("Hide Scan to Image")),
+                &PredefinedMenuItem::hide(Some("Hide ducttape")),
                 &PredefinedMenuItem::hide_others(None),
                 &PredefinedMenuItem::show_all(None),
                 &separator(),

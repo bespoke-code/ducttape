@@ -1,4 +1,4 @@
-//! Pure domain model for scan-to-img.
+//! Pure domain model for ducttape.
 //!
 //! This crate has no dependency on a GUI, a GPU API, a filesystem layout or any
 //! computer-vision library. It describes images, features, homographies,

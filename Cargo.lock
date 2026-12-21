@@ -818,6 +818,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "ducttape"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "env_logger",
+ "log",
+ "mimalloc",
+ "stitch-application",
+ "stitch-domain",
+ "stitch-imaging",
+ "stitch-ui-egui",
+ "stitch-vision",
+ "tempfile",
+]
+
+[[package]]
 name = "ecolor"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2943,22 +2959,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "scan-to-img"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "env_logger",
- "log",
- "mimalloc",
- "stitch-application",
- "stitch-domain",
- "stitch-imaging",
- "stitch-ui-egui",
- "stitch-vision",
- "tempfile",
 ]
 
 [[package]]

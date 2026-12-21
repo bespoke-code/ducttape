@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ducttape — stitch, invert and finish your film scans</title>
+<meta name="description" content="ducttape turns camera scans of film negatives into finished photos. Stitch, invert, adjust, crop and export a whole roll in one fast, local desktop app for macOS and Linux.">
+<meta property="og:title" content="ducttape">
+<meta property="og:description" content="From camera scans of your negatives to finished photos, in one fast desktop app.">
+<meta property="og:image" content="screenshots/ducttape-ui-medium-format-shot-stitched.jpeg">
+<link rel="icon" href="ducttape.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #111110;
+    --bg-2: #181816;
+    --bg-3: #20201d;
+    --line: #2d2c28;
+    --text: #efe9dc;
+    --muted: #a39d90;
+    --dim: #6f6a60;
+    --amber: #f0b429;
+    --amber-soft: rgba(240, 180, 41, .12);
+    --radius: 14px;
+    --max: 1160px;
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  img { display: block; max-width: 100%; height: auto; }
+  .wrap { width: min(var(--max), 100% - 48px); margin-inline: auto; }
+  .mono { font-family: var(--mono); }
+
+  /* Film-edge text, like the markings printed on a negative */
+  .edge {
+    font: 600 12px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase;
+    color: var(--amber);
+  }
+
+  /* Nav */
+  header.nav {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(17, 17, 16, .82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; text-decoration: none; letter-spacing: -.01em; }
+  .brand img { width: 30px; height: 30px; }
+  .nav nav { display: flex; gap: 24px; margin-left: auto; }
+  .nav nav a { text-decoration: none; color: var(--muted); font-size: 15px; }
+  .nav nav a:hover { color: var(--text); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 12px 20px; border-radius: 999px; font-weight: 600; font-size: 15px;
+    text-decoration: none; border: 1px solid var(--line); transition: transform .15s, background .15s, border-color .15s;
+  }
+  .btn:hover { transform: translateY(-1px); border-color: var(--dim); }
+  .btn.primary { background: var(--amber); color: #17130a; border-color: var(--amber); }
+  .btn.primary:hover { background: #f5c24d; }
+  .btn.small { padding: 8px 14px; font-size: 14px; }
+  @media (max-width: 760px) { .nav nav { display: none; } .nav .btn { margin-left: auto; } }
+
+  /* Hero */
+  .hero { padding: 88px 0 40px; text-align: center; position: relative; overflow: hidden; }
+  .hero::before {
+    content: ""; position: absolute; inset: -20% 10% auto; height: 520px; pointer-events: none;
+    background: radial-gradient(closest-side, rgba(240, 180, 41, .16), transparent);
+  }
+  .hero > * { position: relative; }
+  h1 {
+    font-size: clamp(44px, 7.4vw, 92px); line-height: .98; letter-spacing: -.045em;
+    margin: 20px auto 24px; max-width: 13ch; font-weight: 800;
+  }
+  h1 em { font-style: normal; color: var(--amber); }
+  .lede { font-size: clamp(18px, 2vw, 21px); color: var(--muted); max-width: 640px; margin: 0 auto 36px; }
+  .lede strong { color: var(--text); font-weight: 600; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .meta { margin-top: 22px; color: var(--dim); font-size: 14px; }
+
+  /* Screenshot in a strip of film */
+  .strip {
+    margin: 64px auto 0; width: min(1280px, 100% - 32px);
+    background: #0a0a09; border-radius: 10px; padding: 34px 14px;
+    position: relative; box-shadow: 0 40px 120px -40px rgba(0, 0, 0, .9), 0 0 0 1px var(--line);
+  }
+  .strip::before, .strip::after {
+    content: ""; position: absolute; left: 14px; right: 14px; height: 12px;
+    background: repeating-linear-gradient(90deg, #2a2824 0 18px, transparent 18px 34px);
+    -webkit-mask: linear-gradient(#000, #000); border-radius: 2px;
+  }
+  .strip::before { top: 11px; }
+  .strip::after { bottom: 11px; }
+  .strip .label { position: absolute; top: -1px; left: 30px; transform: translateY(-50%); background: var(--bg); padding: 0 10px; }
+  .strip .label.right { left: auto; right: 30px; }
+  .shot { cursor: zoom-in; border-radius: 6px; overflow: hidden; border: 0; padding: 0; background: none; width: 100%; }
+  .shot img { width: 100%; }
+  .caption { color: var(--dim); font-size: 14px; margin-top: 16px; text-align: center; }
+
+  /* Sections */
+  section { padding: 120px 0 0; }
+  .head { max-width: 720px; margin-bottom: 52px; }
+  h2 { font-size: clamp(32px, 4.4vw, 52px); line-height: 1.05; letter-spacing: -.035em; margin: 14px 0 18px; font-weight: 800; }
+  .head p { color: var(--muted); font-size: 19px; margin: 0; }
+
+  /* Audience */
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 820px) { .two { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 34px;
+  }
+  .card h3 { font-size: 24px; letter-spacing: -.02em; margin: 14px 0 10px; }
+  .card p { color: var(--muted); margin: 0 0 16px; }
+  .card ul { margin: 0; padding: 0; list-style: none; }
+  .card li { padding: 9px 0 9px 28px; border-top: 1px solid var(--line); position: relative; }
+  .card li::before { content: ""; position: absolute; left: 4px; top: 18px; width: 10px; height: 6px; border-radius: 2px; background: var(--amber); }
+  .card.feature { background: linear-gradient(160deg, #221d10, var(--bg-2) 60%); border-color: #3a3220; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  @media (max-width: 980px) { .steps { grid-template-columns: 1fr 1fr; } .step:last-child { grid-column: 1 / -1; } }
+  @media (max-width: 560px) { .steps { grid-template-columns: 1fr; } }
+  .step { background: var(--bg-2); padding: 28px 24px 30px; }
+  .step .n { font: 700 13px var(--mono); color: var(--amber); letter-spacing: .1em; }
+  .step h3 { margin: 18px 0 8px; font-size: 20px; letter-spacing: -.01em; }
+  .step p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  kbd, code { font-family: var(--mono); font-size: .88em; }
+  .step code, p code, li code { background: var(--bg-3); border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; }
+
+  /* Before / after */
+  .ba { display: grid; grid-template-columns: 1.1fr auto 1fr; gap: 28px; align-items: center; margin-top: 56px; }
+  @media (max-width: 900px) { .ba { grid-template-columns: 1fr; } .ba .arrow { transform: rotate(90deg); justify-self: center; } }
+  .ba figure { margin: 0; }
+  .ba img { border-radius: 10px; border: 1px solid var(--line); }
+  .ba figcaption { margin-top: 12px; color: var(--muted); font-size: 15px; }
+  .arrow { color: var(--amber); font-size: 34px; }
+
+  /* Features */
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  @media (max-width: 1000px) { .grid { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  .f { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px; }
+  .f svg { width: 26px; height: 26px; stroke: var(--amber); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .f h3 { font-size: 17px; margin: 16px 0 6px; }
+  .f p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
+
+  /* Numbers */
+  .numbers { display: grid; grid-template-columns: repeat(2, 1fr); border-block: 1px solid var(--line); margin-top: 120px; }
+  @media (max-width: 760px) { .numbers { grid-template-columns: 1fr; } }
+  .numbers div { padding: 40px 24px; text-align: center; }
+  .numbers div + div { border-left: 1px solid var(--line); }
+  @media (max-width: 760px) { .numbers div + div { border-left: 0; border-top: 1px solid var(--line); } }
+  .numbers b { display: block; font-size: 52px; letter-spacing: -.04em; line-height: 1; color: var(--amber); }
+  .numbers span { color: var(--muted); font-size: 15px; }
+
+  /* Terminal */
+  .term { background: #0b0b0a; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .term .bar { display: flex; align-items: center; gap: 7px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .term .bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3833; }
+  .term .bar span { margin-left: 10px; color: var(--dim); font: 13px var(--mono); }
+  .term .bar button { margin-left: auto; }
+  pre { margin: 0; padding: 22px 24px; overflow-x: auto; font: 14.5px/1.75 var(--mono); color: var(--text); }
+  pre .c { color: var(--dim); }
+  pre .p { color: var(--amber); user-select: none; }
+  .copy {
+    font: 600 12px var(--sans); color: var(--muted); background: var(--bg-3); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  }
+  .copy:hover { color: var(--text); }
+  .get { display: grid; grid-template-columns: 1.25fr 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 900px) { .get { grid-template-columns: 1fr; } }
+  .notes { display: grid; gap: 14px; }
+  .note { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; }
+  .note h3 { margin: 0 0 6px; font-size: 16px; }
+  .note p { margin: 0; color: var(--muted); font-size: 15px; }
+
+  /* Contribute */
+  .contrib { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 900px) { .contrib { grid-template-columns: 1fr; } }
+  .tree { font: 14px/1.9 var(--mono); }
+  .tree div { display: grid; grid-template-columns: 150px 1fr; gap: 12px; padding: 0 24px; }
+  .tree div:first-child { padding-top: 18px; }
+  .tree div:last-child { padding-bottom: 18px; }
+  .tree b { color: var(--amber); font-weight: 500; }
+  .tree span { color: var(--muted); font-family: var(--sans); font-size: 14.5px; }
+  @media (max-width: 520px) { .tree div { grid-template-columns: 1fr; gap: 0; padding-bottom: 8px; } }
+  .rules { margin: 0; padding: 0; list-style: none; }
+  .rules li { padding: 14px 0; border-top: 1px solid var(--line); color: var(--muted); }
+  .rules li b { color: var(--text); font-weight: 600; }
+
+  /* Footer */
+  .final { text-align: center; padding: 140px 0 120px; }
+  .final h2 { max-width: 16ch; margin-inline: auto; }
+  .final p { color: var(--muted); margin: 0 auto 34px; max-width: 520px; }
+  footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--dim); font-size: 14px; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+
+  /* Lightbox */
+  dialog { padding: 0; border: 0; background: transparent; max-width: 96vw; max-height: 96vh; }
+  dialog::backdrop { background: rgba(5, 5, 5, .92); }
+  dialog img { max-width: 96vw; max-height: 92vh; width: auto; border-radius: 8px; cursor: zoom-out; }
+  dialog p { color: var(--muted); text-align: center; font-size: 14px; margin: 12px 0 0; }
+
+  :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="ducttape.svg" alt="">ducttape</a>
+    <nav aria-label="Sections">
+      <a href="#who">Who it's for</a>
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#start">Get started</a>
+      <a href="#contribute">Contribute</a>
+    </nav>
+    <a class="btn small" href="https://github.com/bespoke-code/ducttape">GitHub ↗</a>
+  </div>
+</header>
+
+<main id="top">
+  <div class="hero">
+    <div class="wrap">
+      <div class="edge">▸ Film scans, finished &nbsp;·&nbsp; macOS &amp; Linux</div>
+      <h1>Your negatives, <em>taped&nbsp;together.</em></h1>
+      <p class="lede">
+        ducttape takes the camera scans of a film roll and makes finished photos.
+        <strong>Stitch, invert, adjust, crop and export</strong> in one fast desktop app.
+        Everything stays on your computer.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href="#start">Get it running</a>
+        <a class="btn" href="https://github.com/bespoke-code/ducttape">View the source</a>
+      </div>
+      <p class="meta">Free and source-available · Native Rust · No account, no cloud</p>
+    </div>
+
+    <div class="strip">
+      <span class="label edge">ducttape 400 ▸ 1A</span>
+      <span class="label right edge">FSC_001 · 2 frames · stitched</span>
+      <button class="shot" type="button" data-full aria-label="Show the screenshot at full size">
+        <img src="screenshots/ducttape-ui-medium-format-shot-stitched.jpeg" width="2882" height="1798"
+             alt="ducttape with a stitched medium-format black-and-white negative of a husky. The sidebar lists the roll's panoramas; the inspector shows film base, exposure, contrast, levels and a tone curve.">
+      </button>
+    </div>
+    <p class="caption">A medium-format frame, shot in two halves, stitched and inverted. Click to see it full size.</p>
+  </div>
+
+  <section id="who">
+    <div class="wrap">
+      <div class="head">
+        <div class="edge">01 ▸ Who it's for</div>
+        <h2>Made for film. Handy for digital.</h2>
+        <p>If you scan with a camera, a frame often does not fit in one shot. ducttape joins the parts and finishes the photo.</p>
+      </div>
+      <div class="two">
+        <div class="card feature">
+          <div class="edge">Film shooters</div>
+          <h3>From negative to positive, roll by roll.</h3>
+          <p>35&nbsp;mm, medium format, panoramic: open the folder from your SD card and work through the roll.</p>
+          <ul>
+            <li>Stitch frames that need two or more shots</li>
+            <li>Pick the film base, or let <b>Auto</b> find it</li>
+            <li>Invert colour and black-and-white negatives</li>
+            <li>Add camera, lens, film and exposure notes as EXIF</li>
+          </ul>
+        </div>
+        <div class="card">
+          <div class="edge">Digital shooters</div>
+          <h3>Overlapping photos in, one panorama out.</h3>
+          <p>Drop in a sequence of overlapping shots. ducttape finds the overlap and blends them into one wide image.</p>
+          <ul>
+            <li>2 to 16 shots per panorama, in a row or a grid</li>
+            <li>Several panoramas at once with <b>Stitch All</b></li>
+            <li>Tone, crop and straighten in the same window</li>
+            <li>JPEG, PNG, TIFF, WebP or BMP out</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <div class="head">
+        <div class="edge">02 ▸ How it works</div>
+        <h2>Five steps. One window.</h2>
+        <p>No hopping between a stitcher, an inverter and a photo editor.</p>
+      </div>
+      <div class="steps">
+        <div class="step"><div class="n">01</div><h3>Open</h3><p>Open the folder of a roll, or drag files onto the window. The roll takes the folder name.</p></div>
+        <div class="step"><div class="n">02</div><h3>Group</h3><p>In the sidebar, drag a frame onto another frame to make a panorama.</p></div>
+        <div class="step"><div class="n">03</div><h3>Stitch</h3><p>Stitch one panorama, or all of them. No match? Use <b>Rough Arrange</b> and drag the parts close.</p></div>
+        <div class="step"><div class="n">04</div><h3>Adjust</h3><p>Film base, tone range, levels and curves. Then crop, rotate and straighten.</p></div>
+        <div class="step"><div class="n">05</div><h3>Export</h3><p>One folder per roll: <code>FSC_001.jpg</code>, <code>FSC_002_Lake_at_Dusk.jpg</code>…</p></div>
+      </div>
+
+      <div class="ba">
+        <figure>
+          <img src="example-input.jpg" width="1368" height="656" loading="lazy" alt="Three overlapping scans of one frame: a sunset over mountains and water">
+          <figcaption><span class="edge">In</span> &nbsp;Three overlapping scans</figcaption>
+        </figure>
+        <div class="arrow" aria-hidden="true">→</div>
+        <figure>
+          <img src="example-output.jpg" width="1200" height="800" loading="lazy" alt="The three scans stitched into one seamless image">
+          <figcaption><span class="edge">Out</span> &nbsp;One clean photo</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <div class="head">
+        <div class="edge">03 ▸ Features</div>
+        <h2>Everything a roll needs.</h2>
+        <p>Photos and controls on screen. The rest stays out of your way.</p>
+      </div>
+      <div class="grid">
+        <div class="f"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="8" height="12" rx="1.5"/><rect x="13" y="6" width="8" height="12" rx="1.5"/><path d="M11 12h2"/></svg><h3>Automatic stitching</h3><p>Feature matching finds the overlap. Rows and grids, up to 16 shots.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5V4a1.5 1.5 0 0 1 3 0v7.5M14 11.5V6a1.5 1.5 0 0 1 3 0v8.5a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.7L3.5 14.5a1.5 1.5 0 0 1 2.5-1.7L8 15"/></svg><h3>Rough Arrange</h3><p>Plain sky or bare film grain? Drag the parts close, and the app aligns them.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" style="fill:var(--amber)"/></svg><h3>Negative inversion</h3><p>Pick the film base or use Auto. Colour and black-and-white.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><path d="M3 20C8 20 9 8 12 8s4 6 9-4"/><path d="M3 4v16h18"/></svg><h3>Levels &amp; curves</h3><p>Exposure, contrast, black and white points, per-channel levels, a tone curve.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M2 6h14a2 2 0 0 1 2 2v14"/></svg><h3>Crop &amp; straighten</h3><p>Crop, rotate, flip and straighten every photo.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="8" cy="8" r="1.5"/></svg><h3>EXIF notes</h3><p>Camera, lens, film and exposure go into your JPEG and PNG exports.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><h3>Roll export</h3><p>One folder per roll, numbered and named, panoramas first.</p></div>
+        <div class="f"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><h3>Non-destructive</h3><p>Source files are never changed. Exports are atomic. Nothing leaves your computer.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap">
+    <div class="numbers">
+      <div><b>Up to 16</b><span>shots per panorama</span></div>
+      <div><b>No cloud</b><span>or subscription needed</span></div>
+    </div>
+  </div>
+
+  <section id="start">
+    <div class="wrap">
+      <div class="head">
+        <div class="edge">04 ▸ Get started</div>
+        <h2>Running in three commands.</h2>
+        <p>You need <a href="https://rustup.rs">Rust</a> 1.95 or newer and <a href="https://github.com/casey/just">just</a>.</p>
+      </div>
+      <div class="get">
+        <div class="term">
+          <div class="bar"><i></i><i></i><i></i><span>terminal</span><button class="copy" type="button" data-copy="start">Copy</button></div>
+<pre id="start-code"><span class="p">$ </span>git clone https://github.com/bespoke-code/ducttape.git
+<span class="p">$ </span>cd ducttape
+<span class="p">$ </span>just run      <span class="c"># build and start, fast rebuilds</span>
+
+<span class="c"># Install for your user, then open scans directly</span>
+<span class="p">$ </span>just install
+<span class="p">$ </span>ducttape ~/Pictures/roll-42/*.jpg</pre>
+        </div>
+        <div class="notes">
+          <div class="note"><h3>macOS</h3><p>Uses Metal. <code>just install</code> puts <code>ducttape.app</code> in <code>~/Applications</code>.</p></div>
+          <div class="note"><h3>Linux</h3><p>Needs the X11 or Wayland development packages and a Vulkan or OpenGL driver. Adds a desktop entry.</p></div>
+          <div class="note"><h3>Installers</h3><p><code>just release</code> builds a <code>.deb</code>, an Arch package or a <code>.dmg</code> for your system.</p></div>
+          <div class="note"><h3>RAW files</h3><p>Not decoded yet. Convert them to TIFF, JPEG or PNG first.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="contribute">
+    <div class="wrap">
+      <div class="head">
+        <div class="edge">05 ▸ Contribute</div>
+        <h2>Bring your scans. Or your Rust.</h2>
+        <p>A pair of scans that will not stitch is as useful as a pull request. Engineers: the code is small, fast and split into clear crates.</p>
+      </div>
+      <div class="contrib">
+        <div class="term">
+          <div class="bar"><i></i><i></i><i></i><span>crates/</span></div>
+          <div class="tree">
+            <div><b>domain/</b><span>Roll, frame, scan, panorama, edits. No GUI, GPU or I/O.</span></div>
+            <div><b>application/</b><span>Use cases: import, stitch, library, colour.</span></div>
+            <div><b>vision/</b><span>SIFT features, matching, homographies.</span></div>
+            <div><b>imaging/</b><span>Decoding, compositing, EXIF, cache.</span></div>
+            <div><b>ui-core/</b><span>UI state and commands, toolkit-free.</span></div>
+            <div><b>renderer-wgpu/</b><span>The GPU preview shader.</span></div>
+            <div><b>ui-egui/</b><span>Toolbar, sidebar, inspector, sheets.</span></div>
+            <div><b>app/</b><span>The <code>ducttape</code> binary.</span></div>
+          </div>
+        </div>
+        <div>
+          <div class="term" style="margin-bottom:24px">
+            <div class="bar"><i></i><i></i><i></i><span>first time</span><button class="copy" type="button" data-copy="dev">Copy</button></div>
+<pre id="dev-code"><span class="p">$ </span>just install-hooks  <span class="c"># check every push</span>
+<span class="p">$ </span>just check          <span class="c"># fmt, clippy, tests, perf</span></pre>
+          </div>
+          <ul class="rules">
+            <li><b>Performance first.</b> Fast, low memory, a responsive UI.</li>
+            <li><b>Standard library first.</b> A new crate must clearly pay off.</li>
+            <li><b>Apple HIG.</b> Photos and controls only; diagnostics go to the log.</li>
+            <li><b>Behaviour tests.</b> Check state and types, never UI strings.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="final">
+    <div class="wrap">
+      <div class="edge">▸ End of roll</div>
+      <h2>Your next roll deserves one app, not three.</h2>
+      <p>Free to use for personal and commercial work. Clone it, run it, and tell us what you shot.</p>
+      <div class="cta">
+        <a class="btn primary" href="#start">Get it running</a>
+        <a class="btn" href="https://github.com/bespoke-code/ducttape/issues">Report an issue</a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Andrej Georgievski · <a href="https://github.com/bespoke-code/ducttape/blob/main/LICENSE.md">Source-available license</a></span>
+    <span class="mono">FSC_001 ▸ ducttape</span>
+  </div>
+</footer>
+
+<dialog id="lightbox" aria-label="Screenshot at full size">
+  <img src="screenshots/ducttape-ui-medium-format-shot-stitched.jpeg" alt="ducttape screenshot at full size">
+  <p>Click or press Esc to close</p>
+</dialog>
+
+<script>
+  const box = document.getElementById('lightbox');
+  document.querySelector('[data-full]').addEventListener('click', () => box.showModal());
+  box.addEventListener('click', () => box.close());
+
+  document.querySelectorAll('[data-copy]').forEach(button => {
+    button.addEventListener('click', async () => {
+      const text = document.getElementById(button.dataset.copy + '-code').innerText
+        .split('\n')
+        .filter(line => line.startsWith('$ '))
+        .map(line => line.slice(2).replace(/\s+#.*$/, ''))
+        .join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = 'Copied';
+      } catch {
+        button.textContent = 'Select to copy';
+      }
+      setTimeout(() => (button.textContent = 'Copy'), 1600);
+    });
+  });
+</script>
+</body>
+</html>

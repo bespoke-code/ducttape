@@ -40,17 +40,17 @@ test-mutants *args:
         echo "test-mutants: Docker is not running; mutation tests run only in a container" >&2
         exit 1
     fi
-    image=scan-to-img-mutants
+    image=ducttape-mutants
     checkout="$(printf %s "$PWD" | shasum | cut -c1-8)"
-    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-ui-core scan-to-img)
+    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-ui-core ducttape)
     if [ $# -gt 0 ] && [[ "$1" == -* ]]; then
         crates=(all)
     elif [ $# -gt 0 ]; then
         crates=()
         for crate in "$@"; do
             case "$crate" in
-                app) crates+=(scan-to-img) ;;
-                stitch-*|scan-to-img) crates+=("$crate") ;;
+                app) crates+=(ducttape) ;;
+                stitch-*|ducttape) crates+=("$crate") ;;
                 *) crates+=("stitch-$crate") ;;
             esac
         done
@@ -70,7 +70,7 @@ test-mutants *args:
             docker run --rm --user 0 -v "$1:/volume" "$image" chmod 777 /volume
         fi
     }
-    volume scan-to-img-cargo
+    volume ducttape-cargo
     # Every exit stops this run's containers and deletes its work volumes,
     # which hold a copy of the source and its build; the crate cache stays.
     volumes=()
@@ -92,11 +92,11 @@ test-mutants *args:
     trap cleanup EXIT
     trap 'exit 130' INT TERM
     user="$(id -u):$(id -g)"
-    docker run --rm --user "$user" -v "$PWD:/src:ro" -v scan-to-img-cargo:/cargo -w /src \
+    docker run --rm --user "$user" -v "$PWD:/src:ro" -v ducttape-cargo:/cargo -w /src \
         "$image" cargo fetch --locked --quiet
     # mutate <name> <output folder> <cargo-mutants arguments...>
     mutate() {
-        local name="$1" work="scan-to-img-work-$checkout-$1" out="$2"
+        local name="$1" work="ducttape-work-$checkout-$1" out="$2"
         shift 2
         volume "$work"
         mkdir -p "$out"
@@ -104,12 +104,12 @@ test-mutants *args:
             --security-opt no-new-privileges --user "$user" \
             -e HOME=/work -e TMPDIR=/work -e CARGO_NET_OFFLINE=true -e CARGO_BUILD_JOBS=2 \
             -v "$PWD:/src:ro" -v "$PWD/$out:/out" \
-            -v scan-to-img-cargo:/cargo -v "$work:/work" -w /src \
+            -v ducttape-cargo:/cargo -v "$work:/work" -w /src \
             "$image" cargo mutants --output /out "$@"
     }
     for crate in "${crates[@]}"; do
-        volumes+=("scan-to-img-work-$checkout-$crate")
-        volume "scan-to-img-work-$checkout-$crate"
+        volumes+=("ducttape-work-$checkout-$crate")
+        volume "ducttape-work-$checkout-$crate"
     done
     if [ "${crates[0]}" = all ]; then
         mutate all target/mutants "$@"
@@ -139,8 +139,8 @@ test-mutants *args:
 clean-mutants:
     #!/usr/bin/env bash
     docker info >/dev/null 2>&1 || exit 0
-    docker container prune -f --filter label=scan-to-img-mutants >/dev/null
-    for work in $(docker volume ls -q --filter name=scan-to-img-work); do
+    docker container prune -f --filter label=ducttape-mutants >/dev/null
+    for work in $(docker volume ls -q --filter name=ducttape-work); do
         docker volume rm "$work" >/dev/null 2>&1 || true
     done
 
@@ -149,15 +149,15 @@ test-everything: check test-mutants
 
 # Build the release binary for the host.
 build:
-    cargo build --release --locked -p scan-to-img
+    cargo build --release --locked -p ducttape
 
 # Build the release binary for an explicit Rust target triple.
 build-target target:
-    cargo build --release --locked --target {{ target }} -p scan-to-img
+    cargo build --release --locked --target {{ target }} -p ducttape
 
 # Run the application. Skips release LTO for fast rebuilds.
 run:
-    cargo run --profile fast -p scan-to-img
+    cargo run --profile fast -p ducttape
 
 # Full release pipeline: deterministic checks and host installers.
 release: fmt-check lint test package
@@ -204,15 +204,15 @@ package-deb:
     just build
     version="{{ version }}"
     arch="$(dpkg --print-architecture)"
-    root="dist/deb/scan-to-img_${version}_${arch}"
+    root="dist/deb/ducttape_${version}_${arch}"
     rm -rf "$root"
-    install -Dm755 target/release/scan-to-img "$root/usr/bin/scan-to-img"
-    mkdir -p "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/scan-to-img" "$root/DEBIAN"
-    sed 's|@EXEC@|scan-to-img|g' packaging/scan-to-img.desktop > "$root/usr/share/applications/scan-to-img.desktop"
-    install -m644 packaging/scan-to-img.svg "$root/usr/share/icons/hicolor/scalable/apps/scan-to-img.svg"
-    install -m644 LICENSE.md "$root/usr/share/doc/scan-to-img/copyright"
+    install -Dm755 target/release/ducttape "$root/usr/bin/ducttape"
+    mkdir -p "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/ducttape" "$root/DEBIAN"
+    sed 's|@EXEC@|ducttape|g' packaging/ducttape.desktop > "$root/usr/share/applications/ducttape.desktop"
+    install -m644 packaging/ducttape.svg "$root/usr/share/icons/hicolor/scalable/apps/ducttape.svg"
+    install -m644 LICENSE.md "$root/usr/share/doc/ducttape/copyright"
     sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" packaging/debian/control.in > "$root/DEBIAN/control"
-    dpkg-deb --build --root-owner-group "$root" "dist/scan-to-img_${version}_${arch}.deb"
+    dpkg-deb --build --root-owner-group "$root" "dist/ducttape_${version}_${arch}.deb"
 
 # Build an Arch/Omarchy package.
 package-arch:
@@ -224,16 +224,16 @@ package-arch:
     just build
     version="{{ version }}"
     arch="$(uname -m)"
-    work="dist/arch/scan-to-img"
+    work="dist/arch/ducttape"
     rm -rf "$work"
     mkdir -p "$work"
-    cp target/release/scan-to-img "$work/scan-to-img"
-    sed 's|@EXEC@|scan-to-img|g' packaging/scan-to-img.desktop > "$work/scan-to-img.desktop"
-    cp packaging/scan-to-img.svg "$work/scan-to-img.svg"
+    cp target/release/ducttape "$work/ducttape"
+    sed 's|@EXEC@|ducttape|g' packaging/ducttape.desktop > "$work/ducttape.desktop"
+    cp packaging/ducttape.svg "$work/ducttape.svg"
     cp LICENSE.md "$work/LICENSE.md"
     sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" packaging/arch/PKGBUILD.in > "$work/PKGBUILD"
     ( cd "$work" && makepkg --force --nodeps --noconfirm )
-    cp "$work"/scan-to-img-${version}-1-${arch}.pkg.tar.* dist/
+    cp "$work"/ducttape-${version}-1-${arch}.pkg.tar.* dist/
 
 # Build a macOS application bundle, disk image and zip archive.
 package-macos:
@@ -244,10 +244,10 @@ package-macos:
     just build
     version="{{ version }}"
     arch="$(uname -m)"
-    app="dist/macos/Scan to Image.app"
+    app="dist/macos/ducttape.app"
     rm -rf "dist/macos"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp target/release/scan-to-img "$app/Contents/MacOS/scan-to-img"
+    cp target/release/ducttape "$app/Contents/MacOS/ducttape"
     sed "s|@VERSION@|$version|g" packaging/macos/Info.plist.in > "$app/Contents/Info.plist"
     cp LICENSE.md "$app/Contents/Resources/LICENSE.md"
     if [ -n "${CODESIGN_IDENTITY:-}" ]; then
@@ -259,8 +259,8 @@ package-macos:
     mkdir -p "$staging"
     cp -R "$app" "$staging/"
     ln -s /Applications "$staging/Applications"
-    hdiutil create -volname "Scan to Image" -srcfolder "$staging" -ov -format UDZO "dist/scan-to-img-${version}-macos-${arch}.dmg"
-    ditto -c -k --keepParent "$app" "dist/scan-to-img-${version}-macos-${arch}.zip"
+    hdiutil create -volname "ducttape" -srcfolder "$staging" -ov -format UDZO "dist/ducttape-${version}-macos-${arch}.dmg"
+    ditto -c -k --keepParent "$app" "dist/ducttape-${version}-macos-${arch}.zip"
 
 # Build a portable archive with the raw binary.
 package-portable:
@@ -275,11 +275,11 @@ package-portable:
         *) os="$(uname -s | tr '[:upper:]' '[:lower:]')" ;;
     esac
     arch="$(uname -m)"
-    name="scan-to-img-${version}-${os}-${arch}"
+    name="ducttape-${version}-${os}-${arch}"
     stage="dist/portable/$name"
     rm -rf "$stage"
     mkdir -p "$stage"
-    cp target/release/scan-to-img "$stage/"
+    cp target/release/ducttape "$stage/"
     cp README.md LICENSE.md "$stage/"
     tar -C "$stage" -czf "dist/$name.tar.gz" .
 
@@ -305,27 +305,27 @@ install prefix="":
     prefix="${1:-${PREFIX:-$HOME/.local}}"
     case "$(uname -s)" in
         Darwin)
-            app="$HOME/Applications/Scan to Image.app"
-            rm -rf "$app" "$HOME/Applications/Scan to image.app"
+            app="$HOME/Applications/ducttape.app"
+            rm -rf "$app" "$HOME/Applications/Scan to Image.app"
             mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$prefix/bin"
-            cp target/release/scan-to-img "$app/Contents/MacOS/scan-to-img"
+            cp target/release/ducttape "$app/Contents/MacOS/ducttape"
             sed "s|@VERSION@|{{ version }}|g" packaging/macos/Info.plist.in > "$app/Contents/Info.plist"
             cp LICENSE.md "$app/Contents/Resources/LICENSE.md"
             codesign --force --sign - "$app"
-            ln -sf "$app/Contents/MacOS/scan-to-img" "$prefix/bin/scan-to-img"
+            ln -sf "$app/Contents/MacOS/ducttape" "$prefix/bin/ducttape"
             echo "Installed $app"
-            echo "Linked $prefix/bin/scan-to-img"
+            echo "Linked $prefix/bin/ducttape"
             ;;
         Linux)
             bin="$prefix/bin"
-            install -Dm755 target/release/scan-to-img "$bin/scan-to-img"
-            mkdir -p "$prefix/share/applications" "$prefix/share/icons/hicolor/scalable/apps" "$prefix/share/doc/scan-to-img"
-            sed "s|@EXEC@|\"$bin/scan-to-img\"|g" packaging/scan-to-img.desktop > "$prefix/share/applications/scan-to-img.desktop"
-            install -m644 packaging/scan-to-img.svg "$prefix/share/icons/hicolor/scalable/apps/scan-to-img.svg"
-            install -m644 LICENSE.md "$prefix/share/doc/scan-to-img/LICENSE.md"
+            install -Dm755 target/release/ducttape "$bin/ducttape"
+            mkdir -p "$prefix/share/applications" "$prefix/share/icons/hicolor/scalable/apps" "$prefix/share/doc/ducttape"
+            sed "s|@EXEC@|\"$bin/ducttape\"|g" packaging/ducttape.desktop > "$prefix/share/applications/ducttape.desktop"
+            install -m644 packaging/ducttape.svg "$prefix/share/icons/hicolor/scalable/apps/ducttape.svg"
+            install -m644 LICENSE.md "$prefix/share/doc/ducttape/LICENSE.md"
             command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
             command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
-            echo "Installed $bin/scan-to-img"
+            echo "Installed $bin/ducttape"
             ;;
         *)
             echo "error: unsupported host: $(uname -s)" >&2
@@ -340,15 +340,15 @@ uninstall prefix="":
     prefix="${1:-${PREFIX:-$HOME/.local}}"
     case "$(uname -s)" in
         Darwin)
-            rm -rf "$HOME/Applications/Scan to Image.app" "$HOME/Applications/Scan to image.app"
-            rm -f "$prefix/bin/scan-to-img"
+            rm -rf "$HOME/Applications/ducttape.app"
+            rm -f "$prefix/bin/ducttape"
             ;;
         Linux)
-            rm -f "$prefix/bin/scan-to-img"
-            rm -f "$prefix/share/applications/scan-to-img.desktop"
-            rm -f "$prefix/share/icons/hicolor/scalable/apps/scan-to-img.svg"
-            rm -f "$prefix/share/doc/scan-to-img/LICENSE.md"
-            rmdir "$prefix/share/doc/scan-to-img" 2>/dev/null || true
+            rm -f "$prefix/bin/ducttape"
+            rm -f "$prefix/share/applications/ducttape.desktop"
+            rm -f "$prefix/share/icons/hicolor/scalable/apps/ducttape.svg"
+            rm -f "$prefix/share/doc/ducttape/LICENSE.md"
+            rmdir "$prefix/share/doc/ducttape" 2>/dev/null || true
             ;;
         *)
             echo "error: unsupported host: $(uname -s)" >&2

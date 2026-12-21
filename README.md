@@ -1,112 +1,190 @@
-# Scan to Image
+<p align="center">
+  <img src="packaging/ducttape.svg" width="96" alt="ducttape icon">
+</p>
 
-Turn overlapping digital-camera scans of film negatives into one clean positive
-image. Everything runs locally in a single native Rust binary: no cloud service,
-no OpenCV, no Python and no web view.
+<h1 align="center">ducttape</h1>
 
-## Example
+<p align="center">
+  <strong>From camera scans of your negatives to finished photos, in one fast desktop app.</strong><br>
+  Stitch, invert, adjust, crop and export a whole film roll. Local, native, no cloud.
+</p>
 
-Three overlapping scans of one negative:
+<p align="center">
+  <a href="#get-it-running">Get it running</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#contribute">Contribute</a> ·
+  <a href="https://bespoke-code.github.io/ducttape/">Website</a>
+</p>
 
-![Input frames](docs/example-input.jpg)
+<p align="center">
+  <img alt="macOS and Linux" src="https://img.shields.io/badge/macOS%20%7C%20Linux-x86--64%20%26%20ARM-222?style=flat-square">
+  <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-b7410e?style=flat-square">
+  <img alt="Source available" src="https://img.shields.io/badge/license-source%20available-f0b429?style=flat-square">
+</p>
 
-Stitched by the app:
+<p align="center">
+  <a href="docs/screenshots/ducttape-ui-medium-format-shot-stitched.jpeg">
+    <img src="docs/screenshots/ducttape-ui-medium-format-shot-stitched.jpeg" width="100%" alt="ducttape with a stitched medium-format black-and-white negative of a husky, the roll's panoramas in the sidebar and tone controls in the inspector">
+  </a>
+  <br>
+  <sub>A medium-format frame, scanned in two halves, stitched and inverted. Click the image for full size.</sub>
+</p>
 
-![Stitched output](docs/example-output.jpg)
+---
 
-## Install and run
+## Why ducttape?
 
-### Packages
+You scan film with a digital camera. A medium-format or panoramic frame does
+not fit in one shot, so you take two, three or more overlapping shots per frame.
+Then the hard part starts: one app to stitch, another to invert, a third to fix
+levels, then rename and tag every file by hand.
 
-`just release` builds the uploadable artifacts for the host in `dist/` and
-writes `SHA256SUMS`. Run it on each system and architecture that you publish.
-Ubuntu needs `dpkg-deb`; Omarchy/Arch needs `makepkg` from `base-devel`.
+ducttape puts all of that in one place. Open the folder from your SD card,
+and the app takes the roll from scans to finished, named and tagged
+photos.
 
-| System | Artifact | Install |
-| --- | --- | --- |
-| Ubuntu/Debian | `scan-to-img_<version>_<arch>.deb` | `sudo apt install ./dist/...deb` |
-| Omarchy/Arch | `scan-to-img-<version>-1-<arch>.pkg.tar.zst` | `sudo pacman -U dist/...pkg.tar.zst` |
-| macOS | `scan-to-img-<version>-macos-<arch>.dmg` | Open, then drag to Applications |
+**Film shooters:** stitch frames of any size, invert negatives, set the film
+base, then fix levels and curves for each frame.
+**Digital shooters:** drop in overlapping photos and get a stitched panorama.
 
-The same run also writes portable `tar.gz` archives and a macOS `zip`. The
-macOS app is ad-hoc signed by default. If Gatekeeper blocks the first launch,
-right-click the app and choose Open. Set `CODESIGN_IDENTITY` to sign with a
-Developer ID.
+## What it does
 
-### From source
+|   |   |
+| --- | --- |
+| 🧩 **Stitches automatically** | 2 to 16 overlapping shots per panorama, in rows or grids. Several panoramas per roll, with **Stitch All**. |
+| ✋ **Rough Arrange when matching fails** | Featureless sky or plain film grain? Drag the parts into place, and the app does the fine alignment. |
+| 🎞 **Inverts negatives** | Pick the film base, or let **Auto** find it. Colour and black-and-white. |
+| 🎚 **Adjusts tone** | Exposure, contrast, black and white points, levels per channel and a tone curve. Live preview on the GPU. |
+| ✂️ **Crops and straightens** | Crop, rotate, flip and straighten each photo. |
+| 🏷 **Keeps your notes** | Add camera, lens, film and exposure details. JPEG and PNG exports embed them as EXIF. |
+| 📁 **Exports a roll** | One folder per roll: `FSC_001.jpg`, `FSC_002_Lake_at_Dusk.jpg` and so on. |
+| 🔒 **Never touches your scans** | Source files are read-only to the app. Exports are atomic. Nothing leaves your computer. |
 
-Rust 1.95 or newer is required. Linux needs the usual X11/Wayland development
-packages and a working Vulkan or OpenGL driver. macOS uses Metal.
+One native Rust binary: no OpenCV, no Python, no web view, no account.
+
+## How it works
+
+**In:** three overlapping scans of one frame.
+
+![Three overlapping input scans](docs/example-input.jpg)
+
+**Out:** one clean photo.
+
+![The stitched result](docs/example-output.jpg)
+
+1. **Open** the folder of a roll, or drag files onto the window. The roll
+   takes the folder name.
+2. **Group** frames in the sidebar: drag a frame onto another frame to make
+   a panorama. Drag it onto **Single Photos** to take it out.
+3. **Stitch** one panorama, or press **Stitch All**.
+4. **Adjust** in the inspector: film base, tone range, levels and curves.
+   Use **Crop** in the toolbar.
+5. **Export.** The app writes the roll into one folder, panoramas first.
+
+Every action has a menu item and the usual shortcut (⌘O, ⌘E, ⌘R; Ctrl on Linux).
+
+> RAW files are not decoded yet. Convert them to TIFF, JPEG or PNG first.
+
+## Get it running
+
+You need [Rust](https://rustup.rs) 1.95 or newer and
+[`just`](https://github.com/casey/just). On Linux, install the X11 or Wayland
+development packages and a Vulkan or OpenGL driver. macOS uses Metal.
 
 ```sh
-git clone <repository-url>
-cd scan-to-img
-just install
+git clone https://github.com/bespoke-code/ducttape.git
+cd ducttape
+just run        # build and start the app, fast rebuilds
 ```
 
-`just install` puts the binary in `~/.local/bin` and adds a desktop entry on
-Linux. On macOS it installs `Scan to Image.app` in `~/Applications` and links
-the binary into `~/.local/bin`. Pass a prefix to override the binary location:
-`just install /usr/local`.
+To install it for your user:
 
-Without [`just`](https://github.com/casey/just):
+```sh
+just install    # ~/.local/bin on Linux; ~/Applications on macOS
+```
+
+Open scans directly from a terminal:
+
+```sh
+ducttape ~/Pictures/roll-42/*.jpg
+```
+
+<details>
+<summary><strong>Without <code>just</code></strong></summary>
 
 ```sh
 cargo build --release
-./target/release/scan-to-img
+./target/release/ducttape
 ```
 
-Pass image paths to open them at launch:
+</details>
+
+<details>
+<summary><strong>Build installers (.deb, Arch package, .dmg)</strong></summary>
+
+`just release` runs all checks and writes the installers for the host into
+`dist/`, with a `SHA256SUMS` file. Run it on each system and architecture that
+you publish.
+
+| System | Artifact | Install |
+| --- | --- | --- |
+| Ubuntu/Debian | `ducttape_<version>_<arch>.deb` | `sudo apt install ./dist/...deb` |
+| Omarchy/Arch | `ducttape-<version>-1-<arch>.pkg.tar.zst` | `sudo pacman -U dist/...pkg.tar.zst` |
+| macOS | `ducttape-<version>-macos-<arch>.dmg` | Open, then drag to Applications |
+
+Ubuntu needs `dpkg-deb`. Arch needs `makepkg` from `base-devel`. The macOS app
+is ad-hoc signed: if Gatekeeper blocks the first launch, right-click the app and
+choose **Open**. Set `CODESIGN_IDENTITY` to sign with a Developer ID.
+
+</details>
+
+## Contribute
+
+Photographers and engineers are both welcome. A bug report with a pair of
+scans that do not stitch is as useful as a pull request.
+
+**Set up once:**
 
 ```sh
-scan-to-img scans/*.jpg
+just install-hooks   # checks every push, cleans up merged branches
 ```
 
-## Use
+**Daily commands:**
 
-1. Open the folder of a film roll, add images, or drag files onto the window.
-   The roll takes the folder name; click the name in the title bar to rename it.
-   Frames are numbered in import order.
-2. In the sidebar, drag a frame onto another frame to make a panorama, or onto a
-   panorama to add it. Drag it onto **Single Photos** to take it out. A panorama
-   holds up to 16 frames.
-3. Press **Stitch Panorama**, or **Stitch All** to stitch every panorama of the
-   roll. If a pair has no usable detail, choose **Rough Arrange…**, drag, rotate
-   or scale the frames, and apply.
-4. Adjust the photo in the inspector. Pinch or scroll with two fingers to zoom.
-   For full contrast, pick the black point on the darkest part of the photo and
-   the white point on the lightest part. Use **Crop** in the toolbar to crop.
-5. Existing EXIF details appear in the **Info** tab. Add camera, lens, film and
-   exposure details there. PNG and JPEG exports embed them as EXIF.
-6. Press **Export** to write the roll into a folder named after it. Files are
-   named `FSC_001.jpg`, `FSC_002_Lake_at_Dusk.jpg` and so on: panoramas first,
-   then single photos. JPEG quality is 95 unless you change it.
+| Command | What it does |
+| --- | --- |
+| `just run` | Start the app. Rebuilds in seconds. |
+| `just check` | Formatting, clippy, tests and real-time preview budgets. |
+| `just perf` | Performance tests only. |
+| `just test-mutants` | Mutation tests, isolated in Docker. |
 
-Every action is in the menu bar on macOS, with the usual shortcuts (⌘O, ⌘E,
-⌘R and so on); Linux uses the same shortcuts with Ctrl. On macOS the app
-uses the system Open and Save panels; Linux has a built-in panel laid out the
-same way.
+**Where things live:**
 
-Source files are never modified.
-
-Exports are written atomically, so an interrupted save never leaves a partial
-image. The app keeps temporary files in an app-owned directory that is removed
-when the app exits or a panic unwinds. At startup it removes only its own stale
-cache directories from earlier crashes, leaving other applications' files alone.
-
-RAW files are not decoded yet. Convert them to TIFF, JPEG or PNG before
-opening them in the app.
-
-## Development
-
-```sh
-just check    # formatting, clippy, tests and real-time preview budgets
-just perf     # performance tests only
-just package  # installers and archives in dist/
-just release  # formatting, clippy, tests and package
-just build    # release binary
-just run      # start the app; rebuilds in seconds, without LTO
+```
+crates/
+  domain/          roll, frame, scan, panorama, edits — no GUI, GPU or I/O
+  application/     use cases: import, stitch, library, colour
+  vision/          SIFT features, matching, homographies
+  imaging/         decoding, compositing, EXIF, cache
+  ui-core/         UI state and commands, independent of the toolkit
+  renderer-wgpu/   GPU preview shader
+  ui-egui/         the window: toolbar, sidebar, inspector, sheets
+  app/             the binary
 ```
 
-The workspace keeps the domain and UI-independent state free of GUI, GPU,
-filesystem and vision dependencies so the UI and renderer can be replaced.
+The domain and UI state stay free of GUI, GPU, file system and vision
+dependencies, so you can replace the UI or the renderer.
+
+**Ground rules** (full list in [AGENTS.md](AGENTS.md)):
+
+- Performance first: fast, low memory, a responsive UI.
+- Standard library first; add a crate only when it clearly pays off.
+- The UI follows the Apple Human Interface Guidelines. Photos and controls
+  only; stitching diagnostics go to the log.
+- Tests check behaviour and state, never strings in source or UI text.
+- Conventional commits. Tell us *why*.
+
+## License
+
+Source available. Free to use, change and run for personal or commercial work.
+You may not resell it or rebrand it. See [LICENSE.md](LICENSE.md).

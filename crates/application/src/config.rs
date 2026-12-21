@@ -1,7 +1,7 @@
 //! Settings that the user can change.
 //!
 //! The values come in layers: the defaults, then the config file, then the
-//! `SCAN_TO_IMG_*` environment variables. Each later layer replaces the values
+//! `DUCTTAPE_*` environment variables. Each later layer replaces the values
 //! it names. The file has one `key = value` pair on each line; `#` starts a
 //! comment.
 
@@ -11,7 +11,7 @@ use std::thread;
 use stitch_domain::CoreResult;
 
 /// Prefix of the environment variables that replace file values.
-pub const ENVIRONMENT_PREFIX: &str = "SCAN_TO_IMG_";
+pub const ENVIRONMENT_PREFIX: &str = "DUCTTAPE_";
 
 const MEBIBYTE: u64 = 1 << 20;
 
@@ -139,7 +139,7 @@ impl AppConfig {
         problems
     }
 
-    /// Applies the `SCAN_TO_IMG_<KEY>` variables of `variables` over `self`.
+    /// Applies the `DUCTTAPE_<KEY>` variables of `variables` over `self`.
     pub fn read_environment(
         &mut self,
         variables: impl IntoIterator<Item = (String, String)>,
@@ -290,9 +290,9 @@ mod tests {
         let mut config = AppConfig::default();
         config.read_file("memory_limit_mb = 2048\n");
         let problems = config.read_environment([
-            ("SCAN_TO_IMG_MEMORY_LIMIT_MB".to_owned(), "auto".to_owned()),
-            ("SCAN_TO_IMG_PREVIEW_SIZE".to_owned(), "x".to_owned()),
-            ("SCAN_TO_IMG_BUILTIN_PANELS".to_owned(), "1".to_owned()),
+            ("DUCTTAPE_MEMORY_LIMIT_MB".to_owned(), "auto".to_owned()),
+            ("DUCTTAPE_PREVIEW_SIZE".to_owned(), "x".to_owned()),
+            ("DUCTTAPE_BUILTIN_PANELS".to_owned(), "1".to_owned()),
             ("HOME".to_owned(), "/home/me".to_owned()),
         ]);
         assert_eq!(config.memory.limit, MemoryLimit::Automatic);

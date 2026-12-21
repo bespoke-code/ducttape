@@ -1,4 +1,4 @@
-//! egui adapter for the scan-to-img workbench.
+//! egui adapter for the ducttape workbench.
 //!
 //! The adapter only renders [`stitch_ui_core::Workbench`] state and forwards
 //! user intents. Background work runs in [`stitch_ui_core::Jobs`]; the GPU
@@ -26,5 +26,5 @@ mod style;
 mod toolbar;
 mod widgets;
 
-pub use app::ScanToImgApp;
+pub use app::DucttapeApp;
 pub use settings::Settings;

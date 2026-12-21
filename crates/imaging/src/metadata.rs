@@ -25,7 +25,7 @@ pub(crate) fn exif_block(metadata: &PhotoMetadata) -> Option<Vec<u8>> {
         camera.split_whitespace().next().unwrap_or_default(),
     );
     ascii(Tag::Model, camera);
-    ascii(Tag::Software, "scan-to-img");
+    ascii(Tag::Software, "ducttape");
     let datetime = exif_datetime(&metadata.date).unwrap_or_default();
     ascii(Tag::DateTime, &datetime);
     ascii(Tag::DateTimeOriginal, &datetime);

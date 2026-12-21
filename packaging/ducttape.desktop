@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Scan to Image
+Name=ducttape
 GenericName=Film Scan Stitcher
 Comment=Stitch and invert film scans
 Exec=@EXEC@ %F
-Icon=scan-to-img
+Icon=ducttape
 Terminal=false
 Categories=Graphics;Photography;
 MimeType=image/jpeg;image/png;image/tiff;image/webp;image/bmp;
 Keywords=film;negative;scan;stitch;invert;
 StartupNotify=true
-StartupWMClass=scan-to-img
+StartupWMClass=ducttape

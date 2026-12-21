@@ -5,7 +5,7 @@ use stitch_domain::{ImageId, RgbaImage};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{PreviewTarget, StitchState};
 
-use crate::app::ScanToImgApp;
+use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::crop::{
     crop_cursor, crop_hit, draft_of, draw_crop_grid, draw_crop_rect, normalized_rect_to_screen,
@@ -156,7 +156,7 @@ fn fit_size(texture: egui::Vec2, bounds: egui::Vec2) -> egui::Vec2 {
     texture * scale
 }
 
-impl ScanToImgApp {
+impl DucttapeApp {
     /// What the canvas shows when there is no photo to preview: the frames of
     /// an unstitched panorama, or several selected frames, with a card that
     /// offers the next step.

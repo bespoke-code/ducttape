@@ -4,7 +4,7 @@ use eframe::egui;
 use stitch_domain::{EditSettings, StitchOptions, TonePoint};
 use stitch_ui_core::StitchState;
 
-use crate::app::ScanToImgApp;
+use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::curve_editor::curve_editor;
 use crate::histogram::draw_histogram;
@@ -76,7 +76,7 @@ fn draw_swatch(ui: &mut egui::Ui, color: [u8; 3]) {
     ui.label(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
 }
 
-impl ScanToImgApp {
+impl DucttapeApp {
     pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         centered(ui, |ui| {
