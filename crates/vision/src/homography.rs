@@ -106,6 +106,10 @@ impl RansacHomographyEstimator {
             if inliers.len() > best_inliers.len() {
                 best_inliers = inliers;
                 best_homography = Some(homography);
+                // No later sample can beat a set that holds every point.
+                if best_inliers.len() == sample_count {
+                    break;
+                }
 
                 let ratio = best_inliers.len() as f64 / sample_count as f64;
                 if ratio > 0.05 {
@@ -606,6 +610,7 @@ mod tests {
         let options = StitchOptions {
             min_inliers: 6,
             ransac_threshold: 1.0,
+            ransac_iterations: 100,
             ..StitchOptions::default()
         };
         assert!(RansacHomographyEstimator::default()

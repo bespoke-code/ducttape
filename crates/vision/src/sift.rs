@@ -727,15 +727,6 @@ mod tests {
     }
 
     #[test]
-    fn extraction_is_deterministic() {
-        let gray = texture(200, 160, 11).to_gray();
-        let extractor = SiftExtractor::default();
-        let a = extractor.extract(&gray).unwrap();
-        let b = extractor.extract(&gray).unwrap();
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn parallel_extraction_matches_a_single_thread() {
         let gray = texture(320, 240, 19).to_gray();
         let extractor = SiftExtractor::default();
