@@ -13,7 +13,7 @@
   <a href="#get-it-running">Get it running</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#contribute">Contribute</a> ·
-  <a href="https://bespoke-code.github.io/film-digitization-stack/">Website</a>
+  <a href="https://bespoke-code.github.io/ducttape/">Website</a>
 </p>
 
 <p align="center">
@@ -92,8 +92,8 @@ You need [Rust](https://rustup.rs) 1.95 or newer and
 development packages and a Vulkan or OpenGL driver. macOS uses Metal.
 
 ```sh
-git clone https://github.com/bespoke-code/film-digitization-stack.git
-cd film-digitization-stack
+git clone https://github.com/bespoke-code/ducttape.git
+cd ducttape
 just run        # build and start the app, fast rebuilds
 ```
 
