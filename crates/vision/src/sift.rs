@@ -482,6 +482,14 @@ fn refine_extremum(
 }
 
 fn orientation_histogram(plane: &Plane, x: i32, y: i32, sigma: f32) -> Vec<f32> {
+    let mut histogram = orientation_votes(plane, x, y, sigma);
+    smooth_orientations(&mut histogram);
+    orientation_peaks(&histogram)
+}
+
+/// Gradient magnitudes around (x, y) in 36 bins of 10 degrees, weighted by a
+/// Gaussian with 1.5 times the keypoint sigma.
+fn orientation_votes(plane: &Plane, x: i32, y: i32, sigma: f32) -> [f32; 36] {
     let radius = (3.0 * 1.5 * sigma).round().max(1.0) as i32;
     let mut histogram = [0.0f32; 36];
     let gaussian_weight = 2.0 * (1.5 * sigma) * (1.5 * sigma);
@@ -501,22 +509,30 @@ fn orientation_histogram(plane: &Plane, x: i32, y: i32, sigma: f32) -> Vec<f32> 
             if magnitude <= 0.0 {
                 continue;
             }
-            let angle = gy.atan2(gx);
             let weight = (-((dx * dx + dy * dy) as f32) / gaussian_weight).exp();
-            let position = (angle + PI) / TAU * 36.0;
-            let bin = position.floor() as i32;
-            let fraction = position - bin as f32;
-            let b0 = bin.rem_euclid(36) as usize;
-            let b1 = (b0 + 1) % 36;
-            histogram[b0] += magnitude * weight * (1.0 - fraction);
-            histogram[b1] += magnitude * weight * fraction;
+            add_orientation_vote(&mut histogram, gy.atan2(gx), magnitude * weight);
         }
     }
+    histogram
+}
 
-    // Two passes of a centred binomial kernel. An off-centre kernel would
-    // shift every peak and bias the reported orientation.
+/// Splits a vote for `angle` in -PI..=PI linearly between the two nearest
+/// bins; bin `i` is centred on `i * 10` degrees from -PI.
+fn add_orientation_vote(histogram: &mut [f32; 36], angle: f32, vote: f32) {
+    let position = (angle + PI) / TAU * 36.0;
+    let bin = position.floor() as i32;
+    let fraction = position - bin as f32;
+    let b0 = bin.rem_euclid(36) as usize;
+    let b1 = (b0 + 1) % 36;
+    histogram[b0] += vote * (1.0 - fraction);
+    histogram[b1] += vote * fraction;
+}
+
+/// Two passes of a centred binomial kernel. An off-centre kernel would shift
+/// every peak and bias the reported orientation.
+fn smooth_orientations(histogram: &mut [f32; 36]) {
     for _ in 0..2 {
-        let previous = histogram;
+        let previous = *histogram;
         for i in 0..36 {
             histogram[i] = (previous[(i + 34) % 36]
                 + 4.0 * previous[(i + 35) % 36]
@@ -526,7 +542,11 @@ fn orientation_histogram(plane: &Plane, x: i32, y: i32, sigma: f32) -> Vec<f32> 
                 / 16.0;
         }
     }
+}
 
+/// Angles in -PI..PI of every local peak within 80% of the highest bin, each
+/// refined with a parabola through the peak and its neighbours.
+fn orientation_peaks(histogram: &[f32; 36]) -> Vec<f32> {
     let max = histogram.iter().copied().fold(0.0f32, f32::max);
     if max <= 0.0 {
         return Vec::new();
@@ -727,15 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn extraction_is_deterministic() {
-        let gray = texture(200, 160, 11).to_gray();
-        let extractor = SiftExtractor::default();
-        let a = extractor.extract(&gray).unwrap();
-        let b = extractor.extract(&gray).unwrap();
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn parallel_extraction_matches_a_single_thread() {
         let gray = texture(320, 240, 19).to_gray();
         let extractor = SiftExtractor::default();
@@ -879,5 +890,421 @@ mod tests {
     fn too_small_images_are_rejected() {
         let image = GrayImage::from_fn(8, 8, |_, _| 0.5);
         assert!(SiftExtractor::default().extract(&image).is_err());
+    }
+
+    fn plane_from_fn(width: usize, height: usize, f: impl Fn(f32, f32) -> f32) -> Plane {
+        Plane {
+            width,
+            height,
+            data: (0..width * height)
+                .map(|index| f((index % width) as f32, (index / width) as f32))
+                .collect(),
+        }
+    }
+
+    fn assert_histogram(actual: &[f32; 36], expected: &[f32; 36]) {
+        for (bin, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert!((a - e).abs() < 1e-5, "bin {bin}: {a} != {e}\n{actual:?}");
+        }
+    }
+
+    #[test]
+    fn orientation_votes_weight_gradients_by_distance() {
+        // Two bright pixels on a dark plane. Each gives its four neighbours a
+        // gradient of 0.5 pointing at it. The keypoint is at (12, 11) with a
+        // sigma of 2: a Gaussian weight of exp(-d² / 18) and a radius of 9.
+        let plane = plane_from_fn(24, 24, |x, y| match (x as i32, y as i32) {
+            (10, 10) | (21, 11) => 0.5,
+            _ => 0.0,
+        });
+        let mut expected = [0.0f32; 36];
+        let weight = |squared_distance: f32| 0.5 * (-squared_distance / 18.0).exp();
+        // Bins: 0 is -180 degrees, 9 is -90, 18 is 0 and 27 is 90.
+        expected[18] += weight(10.0); // (9, 10)
+        expected[0] += weight(2.0); // (11, 10)
+        expected[27] += weight(8.0); // (10, 9)
+        expected[9] += weight(4.0); // (10, 11)
+        expected[18] += weight(64.0); // (20, 11)
+        expected[27] += weight(82.0); // (21, 10)
+        expected[9] += weight(82.0); // (21, 12); (22, 11) is outside the radius
+        assert_histogram(&orientation_votes(&plane, 12, 11, 2.0), &expected);
+    }
+
+    #[test]
+    fn orientation_votes_split_between_neighbouring_bins() {
+        let mut histogram = [0.0f32; 36];
+        add_orientation_vote(&mut histogram, 9.25 / 36.0 * TAU - PI, 2.0);
+        add_orientation_vote(&mut histogram, 35.5 / 36.0 * TAU - PI, 1.0);
+        add_orientation_vote(&mut histogram, PI, 4.0);
+        let mut expected = [0.0f32; 36];
+        expected[9] = 1.5;
+        expected[10] = 0.5;
+        expected[35] = 0.5;
+        expected[0] = 0.5 + 4.0;
+        assert_histogram(&histogram, &expected);
+    }
+
+    #[test]
+    fn orientation_smoothing_is_a_centred_binomial() {
+        let mut histogram = [0.0f32; 36];
+        histogram[1] = 256.0;
+        smooth_orientations(&mut histogram);
+        let mut expected = [0.0f32; 36];
+        for (offset, value) in [1.0, 8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0, 1.0]
+            .into_iter()
+            .enumerate()
+        {
+            expected[(offset + 33) % 36] = value;
+        }
+        assert_histogram(&histogram, &expected);
+    }
+
+    fn peaks(bins: &[(usize, f32)]) -> Vec<f32> {
+        let mut histogram = [0.0f32; 36];
+        for &(bin, value) in bins {
+            histogram[bin] = value;
+        }
+        orientation_peaks(&histogram)
+            .into_iter()
+            .map(f32::to_degrees)
+            .collect()
+    }
+
+    fn assert_degrees(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?} != {expected:?}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-3, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn orientation_peaks_are_refined_with_a_parabola() {
+        assert_degrees(&peaks(&[(8, 5.0), (9, 10.0), (10, 5.0)]), &[-90.0]);
+        // Offset 0.5 * (4 - 8) / (4 - 20 + 8) = 0.25 bins.
+        assert_degrees(&peaks(&[(17, 4.0), (18, 10.0), (19, 8.0)]), &[2.5]);
+        // A plateau reports its first bin, half a bin towards the second.
+        assert_degrees(&peaks(&[(5, 10.0), (6, 10.0)]), &[-125.0]);
+        // Offset -1/6 bin from -180 degrees wraps to the positive end.
+        assert_degrees(
+            &peaks(&[(35, 6.0), (0, 10.0), (1, 2.0)]),
+            &[180.0 - 10.0 / 6.0],
+        );
+        assert!(peaks(&[]).is_empty());
+    }
+
+    #[test]
+    fn secondary_orientation_peaks_need_80_percent_of_the_highest() {
+        assert_degrees(&peaks(&[(3, 10.0), (30, 8.0)]), &[-150.0, 120.0]);
+        assert_degrees(&peaks(&[(3, 10.0), (30, 7.9)]), &[-150.0]);
+    }
+
+    /// A DoG stack of four layers that is an exact quadratic in (x, y,
+    /// layer) with its maximum of 0.05 at `peak`.
+    fn quadratic_octave(peak: (f32, f32, f32)) -> Octave {
+        let (x0, y0, s0) = peak;
+        let dog = (0..4)
+            .map(|layer| {
+                let s = layer as f32 - s0;
+                plane_from_fn(24, 24, |x, y| {
+                    let (x, y) = (x - x0, y - y0);
+                    0.05 - (0.02 * x * x + 0.03 * y * y + 0.025 * s * s + 0.01 * x * y
+                        - 0.008 * x * s
+                        + 0.006 * y * s)
+                })
+            })
+            .collect();
+        Octave {
+            gaussian: Vec::new(),
+            dog,
+            octave: 0,
+        }
+    }
+
+    #[test]
+    fn refinement_finds_the_quadratic_peak() {
+        // (peak, start pixel, start layer, found)
+        let cases = [
+            ((10.3, 9.8, 1.2), (10, 10), 1, true),
+            ((10.3, 9.8, 1.2), (12, 8), 1, true),
+            // Layers 1 and 2 have DoG layers on both sides.
+            ((10.3, 9.8, 2.2), (10, 10), 1, true),
+            ((10.3, 9.8, 0.6), (10, 10), 1, true),
+            ((10.3, 9.8, 3.4), (10, 10), 1, false),
+            ((10.3, 9.8, 0.3), (10, 10), 1, false),
+            // Pixels 1 to 22 have neighbours on both sides.
+            ((0.6, 9.8, 1.2), (2, 10), 1, true),
+            ((0.4, 9.8, 1.2), (2, 10), 1, false),
+            ((22.3, 9.8, 1.2), (21, 10), 1, true),
+            ((23.3, 9.8, 1.2), (21, 10), 1, false),
+            ((10.3, 0.6, 1.2), (10, 2), 1, true),
+            ((10.3, 0.4, 1.2), (10, 2), 1, false),
+            ((10.3, 22.3, 1.2), (10, 21), 1, true),
+            ((10.3, 23.3, 1.2), (10, 21), 1, false),
+        ];
+        for (peak, (x, y), layer, found) in cases {
+            let refined = refine_extremum(&quadratic_octave(peak), layer, x, y, 0.01);
+            match refined {
+                Some((rx, ry, rs)) if found => assert!(
+                    (rx - peak.0).abs() < 1e-3
+                        && (ry - peak.1).abs() < 1e-3
+                        && (rs - peak.2).abs() < 1e-3,
+                    "{peak:?} from ({x}, {y}, {layer}) refined to ({rx}, {ry}, {rs})"
+                ),
+                None if !found => {}
+                other => panic!("{peak:?} from ({x}, {y}, {layer}): {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn refinement_tests_the_contrast_at_the_peak() {
+        // The pixel holds 0.0473; the fitted peak holds 0.05.
+        let octave = quadratic_octave((10.3, 9.8, 1.2));
+        assert!(refine_extremum(&octave, 1, 10, 10, 0.049).is_some());
+        assert!(refine_extremum(&octave, 1, 10, 10, 0.051).is_none());
+    }
+
+    #[test]
+    fn refinement_rejects_a_flat_neighbourhood() {
+        let octave = Octave {
+            gaussian: Vec::new(),
+            dog: (0..4).map(|_| plane_from_fn(24, 24, |_, _| 0.3)).collect(),
+            octave: 0,
+        };
+        assert!(refine_extremum(&octave, 1, 10, 10, 0.01).is_none());
+    }
+
+    #[test]
+    fn images_need_16_pixels_on_each_side() {
+        let extract = |width, height| {
+            SiftExtractor::default().extract(&GrayImage::from_fn(width, height, |_, _| 0.5))
+        };
+        assert!(extract(16, 16).is_ok());
+        assert!(extract(15, 40).is_err());
+        assert!(extract(40, 15).is_err());
+    }
+
+    #[test]
+    fn blur_spreads_an_impulse_as_a_gaussian() {
+        // Sigma 1 gives a radius of 3, which stays inside the 9x9 plane.
+        let plane = plane_from_fn(9, 9, |x, y| if x == 4.0 && y == 4.0 { 1.0 } else { 0.0 });
+        let blurred = plane.gaussian_blur(1.0);
+        let sum: f32 = (-3..=3).map(|i| (-(i * i) as f32 / 2.0).exp()).sum();
+        let kernel = |i: i32| (-(i * i) as f32 / 2.0).exp() / sum;
+        for y in 0..9 {
+            for x in 0..9 {
+                let (dx, dy) = (x as i32 - 4, y as i32 - 4);
+                let expected = if dx.abs() <= 3 && dy.abs() <= 3 {
+                    kernel(dx) * kernel(dy)
+                } else {
+                    0.0
+                };
+                let actual = blurred.at(x, y);
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "({x}, {y}): {actual} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn blur_repeats_the_border_pixels() {
+        let sum: f32 = (-3..=3).map(|i| (-(i * i) as f32 / 2.0).exp()).sum();
+        let kernel = |i: i32| (-(i * i) as f32 / 2.0).exp() / sum;
+        // At the first pixel of a ramp from 0, the samples left of the border
+        // repeat 0 and the samples right of it count 1, 2 and 3.
+        let at_border: f32 = (1..=3).map(|i| kernel(i) * i as f32).sum();
+        let horizontal = plane_from_fn(8, 8, |x, _| x).gaussian_blur(1.0);
+        let vertical = plane_from_fn(8, 8, |_, y| y).gaussian_blur(1.0);
+        for i in 0..8 {
+            assert!((horizontal.at(0, i) - at_border).abs() < 1e-5);
+            assert!((vertical.at(i, 0) - at_border).abs() < 1e-5);
+            assert!((horizontal.at(7, i) - (7.0 - at_border)).abs() < 1e-5);
+            assert!((vertical.at(i, 7) - (7.0 - at_border)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn blur_keeps_tiny_sigmas_and_planes() {
+        let plane = plane_from_fn(5, 5, |x, y| x * 0.1 + y * y * 0.01);
+        assert_eq!(plane.gaussian_blur(0.05).data, plane.data);
+        let narrow = plane_from_fn(2, 5, |x, y| x * 0.1 + y * y * 0.01);
+        assert_eq!(narrow.gaussian_blur(1.0).data, narrow.data);
+        let flat = plane_from_fn(5, 2, |x, y| x * 0.1 + y * 0.01);
+        assert_eq!(flat.gaussian_blur(1.0).data, flat.data);
+    }
+
+    #[test]
+    fn downsampling_averages_2x2_blocks() {
+        let plane = plane_from_fn(5, 3, |x, y| x + 10.0 * y);
+        let half = plane.downsample();
+        assert_eq!((half.width, half.height), (2, 1));
+        assert_eq!(half.data, vec![5.5, 7.5]);
+    }
+
+    #[test]
+    fn scale_space_halves_each_octave() {
+        let image = GrayImage::from_fn(128, 32, |x, y| ((x * 7 + y * 13) % 17) as f32 / 17.0);
+        let config = SiftConfig::default();
+        let octaves = build_scale_space(&image, &config);
+        let sizes: Vec<_> = octaves
+            .iter()
+            .map(|octave| {
+                (
+                    octave.octave,
+                    octave.gaussian[0].width,
+                    octave.gaussian[0].height,
+                )
+            })
+            .collect();
+        assert_eq!(sizes, vec![(0, 128, 32), (1, 64, 16)]);
+        for octave in &octaves {
+            assert_eq!(octave.gaussian.len(), config.scales_per_octave + 3);
+            assert_eq!(octave.dog.len(), config.scales_per_octave + 2);
+            for (index, dog) in octave.dog.iter().enumerate() {
+                let expected = octave.gaussian[index].difference(&octave.gaussian[index + 1]);
+                assert_eq!(dog.data, expected.data);
+            }
+        }
+        let next_base = octaves[0].gaussian[config.scales_per_octave].downsample();
+        assert_eq!(octaves[1].gaussian[0].data, next_base.data);
+
+        let one_octave = SiftConfig {
+            max_octaves: 1,
+            ..SiftConfig::default()
+        };
+        assert_eq!(build_scale_space(&image, &one_octave).len(), 1);
+        let tall = GrayImage::from_fn(32, 128, |x, y| ((x * 7 + y * 13) % 17) as f32 / 17.0);
+        assert_eq!(build_scale_space(&tall, &config).len(), 2);
+    }
+
+    #[test]
+    fn scale_space_levels_follow_the_sigma_schedule() {
+        // An impulse blurred to sigma has a variance of sigma². The input
+        // already holds 0.5 of blur, and the 3-sigma kernels drop about 3%.
+        let image = GrayImage::from_fn(64, 64, |x, y| if x == 32 && y == 32 { 1.0 } else { 0.0 });
+        let config = SiftConfig::default();
+        let octave = &build_scale_space(&image, &config)[0];
+        for (level, plane) in octave.gaussian.iter().enumerate() {
+            let (mut total, mut variance) = (0.0f32, 0.0f32);
+            for y in 0..64 {
+                for x in 0..64 {
+                    let value = plane.at(x, y);
+                    total += value;
+                    variance += value * (x as f32 - 32.0).powi(2);
+                }
+            }
+            let sigma = 1.6 * 2.0f32.powf(level as f32 / 3.0);
+            let expected = sigma * sigma - 0.25;
+            let actual = variance / total;
+            assert!(
+                (actual / expected - 0.97).abs() < 0.03,
+                "level {level}: variance {actual}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn extrema_beat_all_26_neighbours() {
+        let planes = |center: f32, neighbour: Option<(usize, usize, usize, f32)>| {
+            let mut planes: Vec<Plane> = (0..3).map(|_| plane_from_fn(3, 3, |_, _| 0.1)).collect();
+            planes[1].data[4] = center;
+            if let Some((layer, x, y, value)) = neighbour {
+                planes[layer].data[y * 3 + x] = value;
+            }
+            planes
+        };
+        let extremum = |planes: &[Plane]| {
+            is_extremum(&planes[0], &planes[1], &planes[2], 1, 1, planes[1].data[4])
+        };
+        assert!(extremum(&planes(0.5, None)));
+        assert!(extremum(&planes(-0.5, None)));
+        assert!(!extremum(&planes(0.0, None)));
+        assert!(!extremum(&planes(0.1, None)));
+        for layer in 0..3 {
+            for (x, y) in [(0, 0), (2, 1), (1, 2)] {
+                assert!(!extremum(&planes(0.5, Some((layer, x, y, 0.5)))));
+                assert!(!extremum(&planes(-0.5, Some((layer, x, y, -0.5)))));
+                assert!(extremum(&planes(0.5, Some((layer, x, y, 0.49)))));
+            }
+        }
+        // The centres of the outer layers count too.
+        assert!(!extremum(&planes(0.5, Some((0, 1, 1, 0.6)))));
+        assert!(!extremum(&planes(0.5, Some((2, 1, 1, 0.6)))));
+    }
+
+    #[test]
+    fn edge_test_compares_the_principal_curvatures() {
+        // Hessian of -(a x² + b y² + c x y) plus a slope and an offset, which
+        // must not change the result: dxx = -2a, dyy = -2b, dxy = -c. With an
+        // edge threshold of 10 the limit of trace² / det is 12.1.
+        let edge = |a: f32, b: f32, c: f32| {
+            let plane = plane_from_fn(5, 5, |x, y| {
+                let (x, y) = (x - 2.0, y - 2.0);
+                0.5 + 0.3 * x - 0.2 * y - (a * x * x + b * y * y + c * x * y)
+            });
+            is_edge_response(&plane, 2, 2, 10.0)
+        };
+        assert!(!edge(1.0, 1.0, 0.0)); // ratio 4
+        assert!(!edge(1.0, 0.12, 0.0)); // ratio 10.45
+        assert!(edge(1.0, 0.08, 0.0)); // ratio 14.58
+        assert!(!edge(0.12, 1.0, 0.0)); // ratio 10.45
+        assert!(edge(1.0, 0.2, 0.6)); // ratio 13.09; 7.2 without the cross term
+        assert!(edge(1.0, -1.0, 0.0)); // saddle
+        assert!(edge(1.0, 0.0, 0.0)); // ridge
+        let undefined = plane_from_fn(5, 5, |_, _| f32::NAN);
+        assert!(is_edge_response(&undefined, 2, 2, 10.0));
+    }
+
+    #[test]
+    fn descriptor_bins_follow_position_and_relative_angle() {
+        // One bright pixel at (21, 19) next to a keypoint at (20, 20). With a
+        // sigma of 2/3 a cell is 2 px wide, cell centres fall on odd offsets,
+        // and the window weight is exp(-(col² + row²) / 8) in cells.
+        let plane = plane_from_fn(
+            40,
+            40,
+            |x, y| if x == 21.0 && y == 19.0 { 1.0 } else { 0.0 },
+        );
+        let index = |row: usize, col: usize, ori: usize| (row * 4 + col) * 8 + ori;
+        let near = 0.5 * (-0.25f32 / 8.0).exp();
+        let far = 0.5 * (-1.25f32 / 8.0).exp();
+
+        let mut upright = [0.0f32; 128];
+        // (20, 19): gradient towards 0 degrees.
+        upright[index(1, 1, 0)] += near;
+        upright[index(1, 2, 0)] += near;
+        // (22, 19): towards 180 degrees.
+        upright[index(1, 2, 4)] += far;
+        upright[index(1, 3, 4)] += far;
+        // (21, 18): towards 90 degrees.
+        upright[index(0, 2, 2)] += far;
+        upright[index(1, 2, 2)] += far;
+        // (21, 20): towards -90 degrees.
+        upright[index(1, 2, 6)] += near;
+        upright[index(2, 2, 6)] += near;
+
+        let mut rotated = [0.0f32; 128];
+        // Rotated by 90 degrees: columns follow y, rows follow -x, and
+        // angles count from 90 degrees.
+        rotated[index(1, 1, 6)] += near;
+        rotated[index(2, 1, 6)] += near;
+        rotated[index(0, 1, 2)] += far;
+        rotated[index(1, 1, 2)] += far;
+        rotated[index(1, 0, 0)] += far;
+        rotated[index(1, 1, 0)] += far;
+        rotated[index(1, 1, 4)] += near;
+        rotated[index(1, 2, 4)] += near;
+
+        for (orientation, expected) in [(0.0, upright), (PI / 2.0, rotated)] {
+            let actual = descriptor_histogram(&plane, 20, 20, 2.0 / 3.0, orientation).unwrap();
+            for (bin, (a, e)) in actual.iter().zip(expected).enumerate() {
+                assert!(
+                    (a - e).abs() < 1e-4,
+                    "orientation {orientation}, bin {bin}: {a} != {e}"
+                );
+            }
+        }
     }
 }
