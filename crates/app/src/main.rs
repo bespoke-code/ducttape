@@ -8,7 +8,7 @@ use std::sync::Arc;
 use config_file::ConfigFile;
 use stitch_application::{AppConfig, ConfigStore, RollService, StitchService, SystemClock};
 use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
-use stitch_ui_egui::{ScanToImgApp, Settings};
+use stitch_ui_egui::{DucttapeApp, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 /// mimalloc returns freed decode buffers to the system on request and keeps
@@ -71,8 +71,8 @@ fn main() -> eframe::Result<()> {
     );
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Scan to Image")
-        .with_app_id("scan-to-img")
+        .with_title("ducttape")
+        .with_app_id("ducttape")
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0]);
     if cfg!(target_os = "macos") {
@@ -93,10 +93,10 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Scan to Image",
+        "ducttape",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(ScanToImgApp::new(
+            Ok(Box::new(DucttapeApp::new(
                 cc,
                 roll_service,
                 stitch_service,

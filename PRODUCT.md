@@ -1,4 +1,4 @@
-# Scan to image
+# ducttape
 
 As a film photography enthusiast, 
 I want to have a software that supports me from start to finish in stitching high-quality scans of my film shots 

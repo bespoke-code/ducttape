@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, Once};
 
 /// Prefix shared by every cache directory this application creates.
-const PREFIX: &str = "scan-to-img-";
+const PREFIX: &str = "ducttape-";
 
 static CACHE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -108,7 +108,7 @@ fn cache_slot() -> MutexGuard<'static, Option<PathBuf>> {
 
 /// Removes cache directories left behind by processes that exited abruptly.
 ///
-/// Only directories named `scan-to-img-<pid>-<attempt>` are considered. A live
+/// Only directories named `ducttape-<pid>-<attempt>` are considered. A live
 /// process holds an exclusive lock on the matching `.lock` file, so its
 /// directory is left untouched.
 fn clean_stale_dirs(base: &Path) {
@@ -235,7 +235,7 @@ mod tests {
         let older = base.join(format!("{PREFIX}4294967294-1"));
         std::fs::create_dir_all(&older).unwrap();
 
-        let unrelated = base.join("scan-to-img-not-a-cache");
+        let unrelated = base.join("ducttape-not-a-cache");
         std::fs::create_dir_all(&unrelated).unwrap();
 
         // A lock that cannot be opened may belong to a running process.
@@ -277,11 +277,11 @@ mod tests {
     #[test]
     fn only_prefix_pid_and_attempt_digits_name_a_cache() {
         let names = [
-            "scan-to-img-12-3",
-            "scan-to-img--3",
-            "scan-to-img-12-",
-            "scan-to-img-x-3",
-            "scan-to-img-12-y",
+            "ducttape-12-3",
+            "ducttape--3",
+            "ducttape-12-",
+            "ducttape-x-3",
+            "ducttape-12-y",
         ];
         assert_eq!(names.map(is_cache_name), [true, false, false, false, false]);
     }

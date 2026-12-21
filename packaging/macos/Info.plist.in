@@ -5,15 +5,15 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Scan to Image</string>
+    <string>ducttape</string>
     <key>CFBundleExecutable</key>
-    <string>scan-to-img</string>
+    <string>ducttape</string>
     <key>CFBundleIdentifier</key>
-    <string>com.bespoke-code.scan-to-img</string>
+    <string>com.bespoke-code.ducttape</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Scan to Image</string>
+    <string>ducttape</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

@@ -1,15 +1,15 @@
 [package]
-name = "scan-to-img"
+name = "ducttape"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 description = "Native desktop application for stitching high-resolution film scans"
-default-run = "scan-to-img"
+default-run = "ducttape"
 
 [[bin]]
-name = "scan-to-img"
+name = "ducttape"
 path = "src/main.rs"
 
 [dependencies]

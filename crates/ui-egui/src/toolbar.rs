@@ -5,7 +5,7 @@ use eframe::egui;
 use stitch_domain::TonePoint;
 use stitch_ui_core::WorkbenchStatus;
 
-use crate::app::{ScanToImgApp, MACOS_WINDOW_CONTROLS_WIDTH};
+use crate::app::{DucttapeApp, MACOS_WINDOW_CONTROLS_WIDTH};
 use crate::command::{shortcut_text, Command};
 use crate::icons::{self, Icon};
 use crate::inspector::Picker;
@@ -13,7 +13,7 @@ use crate::inspector::Picker;
 use crate::native;
 use crate::widgets::{plural, prominent};
 
-impl ScanToImgApp {
+impl DucttapeApp {
     /// Subtitle under the roll name: status, or batch progress.
     fn subtitle(&self) -> String {
         if let Some((done, total)) = self.jobs.batch_progress() {

@@ -33,7 +33,7 @@ pub(crate) struct PendingExport {
 }
 
 /// The egui application shell.
-pub struct ScanToImgApp {
+pub struct DucttapeApp {
     pub(crate) workbench: Workbench,
     pub(crate) jobs: Jobs,
     pub(crate) dialog: FileDialog,
@@ -73,7 +73,7 @@ pub struct ScanToImgApp {
     pub(crate) full_screen: bool,
 }
 
-impl eframe::App for ScanToImgApp {
+impl eframe::App for DucttapeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
@@ -245,7 +245,7 @@ pub(crate) const MACOS_WINDOW_CONTROLS_WIDTH: f32 = 78.0;
 /// Height of the standard macOS title bar, which the toolbar fills.
 const MACOS_TITLE_BAR_HEIGHT: f32 = 52.0;
 
-impl ScanToImgApp {
+impl DucttapeApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         roll_service: RollService,
@@ -305,7 +305,7 @@ impl ScanToImgApp {
             roll_title: None,
             settings,
             settings_open: false,
-            show_stitching_details: std::env::var_os("SCAN_TO_IMG_STITCHING_DETAILS").is_some(),
+            show_stitching_details: std::env::var_os("DUCTTAPE_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
             full_screen: false,
@@ -337,10 +337,10 @@ impl ScanToImgApp {
             DialogMode::SaveFolder => (self.workbench.default_export_folder(), String::new()),
         };
         self.folder_for_export = mode == DialogMode::SaveFolder;
-        // SCAN_TO_IMG_BUILTIN_PANELS=1 shows the Linux panels on macOS, so
+        // DUCTTAPE_BUILTIN_PANELS=1 shows the Linux panels on macOS, so
         // both can be checked on one machine.
         #[cfg(target_os = "macos")]
-        if std::env::var_os("SCAN_TO_IMG_BUILTIN_PANELS").is_none() {
+        if std::env::var_os("DUCTTAPE_BUILTIN_PANELS").is_none() {
             if let Some(outcome) = native::run(mode, start, filename) {
                 self.handle_dialog_outcome(outcome);
             }

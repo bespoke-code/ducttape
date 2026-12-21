@@ -43,12 +43,12 @@ impl PreviewRenderer {
         sample_count: u32,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("scan-to-img preview shader"),
+            label: Some("ducttape preview shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("preview.wgsl").into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("scan-to-img preview bind group layout"),
+            label: Some("ducttape preview bind group layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -82,13 +82,13 @@ impl PreviewRenderer {
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("scan-to-img preview pipeline layout"),
+            label: Some("ducttape preview pipeline layout"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scan-to-img preview pipeline"),
+            label: Some("ducttape preview pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -126,7 +126,7 @@ impl PreviewRenderer {
         });
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("scan-to-img preview uniform"),
+            label: Some("ducttape preview uniform"),
             contents: bytemuck::bytes_of(&PreviewUniform {
                 rect: [-1.0, 1.0, 1.0, -1.0],
             }),
@@ -134,7 +134,7 @@ impl PreviewRenderer {
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("scan-to-img preview sampler"),
+            label: Some("ducttape preview sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -212,7 +212,7 @@ impl PreviewRenderer {
         let height = upload.height();
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("scan-to-img preview texture"),
+            label: Some("ducttape preview texture"),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -263,7 +263,7 @@ impl PreviewRenderer {
         view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scan-to-img preview bind group"),
+            label: Some("ducttape preview bind group"),
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {

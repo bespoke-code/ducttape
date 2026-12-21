@@ -3,7 +3,7 @@
 
 use eframe::egui;
 
-use crate::app::ScanToImgApp;
+use crate::app::DucttapeApp;
 use crate::dialog::DialogMode;
 use crate::inspector::InspectorTab;
 use crate::sidebar::Sidebar;
@@ -102,7 +102,7 @@ impl Command {
             Self::Export => "Export Roll…",
             Self::ExportPhoto => "Export Photo…",
             Self::Settings => "Settings…",
-            Self::Quit => "Quit Scan to Image",
+            Self::Quit => "Quit ducttape",
             Self::NewPanorama => "New Panorama from Selection",
             Self::Stitch => "Stitch Panorama",
             Self::StitchAll => "Stitch All Panoramas",
@@ -169,7 +169,7 @@ pub(crate) fn shortcut_text(ctx: &egui::Context, command: Command) -> String {
         .unwrap_or_default()
 }
 
-impl ScanToImgApp {
+impl DucttapeApp {
     pub(crate) fn can_run(&self, command: Command) -> bool {
         let workbench = &self.workbench;
         match command {

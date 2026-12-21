@@ -6,7 +6,7 @@ use stitch_domain::{
     normalized_rotation, rotation_is_identity, ImageId, RgbaImage, RoughPlacement, SourceImage,
 };
 
-use crate::app::ScanToImgApp;
+use crate::app::DucttapeApp;
 
 /// Default horizontal overlap when a rough layout starts.
 const ARRANGE_OVERLAP: f32 = 0.15;
@@ -307,7 +307,7 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
     }
 }
 
-impl ScanToImgApp {
+impl DucttapeApp {
     pub(crate) fn close_arrange(&mut self) {
         self.arrange = None;
         self.arrange_open = false;

@@ -4,7 +4,7 @@
 use eframe::egui;
 use stitch_domain::{normalized_rotation, CropSelection};
 
-use crate::app::ScanToImgApp;
+use crate::app::DucttapeApp;
 use crate::icons::{self, Icon};
 use crate::style;
 use crate::widgets::prominent;
@@ -243,7 +243,7 @@ pub(crate) fn draw_crop_rect(painter: &egui::Painter, rect: egui::Rect, active: 
     }
 }
 
-impl ScanToImgApp {
+impl DucttapeApp {
     pub(crate) fn toggle_crop(&mut self) {
         self.crop_mode = !self.crop_mode;
         self.crop_drag = None;

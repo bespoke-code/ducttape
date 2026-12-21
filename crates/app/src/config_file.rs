@@ -9,9 +9,9 @@ use stitch_domain::{CoreError, CoreResult};
 
 /// Bundle identifier of the macOS app, also the settings folder name there.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const BUNDLE_ID: &str = "com.bespoke-code.scan-to-img";
+const BUNDLE_ID: &str = "com.bespoke-code.ducttape";
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-const APP_NAME: &str = "scan-to-img";
+const APP_NAME: &str = "ducttape";
 
 pub struct ConfigFile {
     path: PathBuf,
@@ -20,7 +20,7 @@ pub struct ConfigFile {
 impl ConfigFile {
     /// The config file of this user: on macOS in
     /// `~/Library/Application Support/<bundle id>/`, elsewhere in
-    /// `$XDG_CONFIG_HOME/scan-to-img/` or `~/.config/scan-to-img/`.
+    /// `$XDG_CONFIG_HOME/ducttape/` or `~/.config/ducttape/`.
     pub fn locate() -> Option<Self> {
         Self::locate_in(
             std::env::var_os("HOME"),
@@ -108,12 +108,12 @@ mod tests {
     fn the_file_sits_in_the_settings_folder_of_the_platform() {
         if cfg!(target_os = "macos") {
             let expected =
-                "/Users/ana/Library/Application Support/com.bespoke-code.scan-to-img/config";
+                "/Users/ana/Library/Application Support/com.bespoke-code.ducttape/config";
             assert_eq!(located("/Users/ana", "/elsewhere"), Some(expected.into()));
         } else {
-            let expected = "/home/ana/.config/scan-to-img/config";
+            let expected = "/home/ana/.config/ducttape/config";
             assert_eq!(located("/home/ana", ""), Some(expected.into()));
-            let configured = "/settings/scan-to-img/config";
+            let configured = "/settings/ducttape/config";
             assert_eq!(located("", "/settings"), Some(configured.into()));
         }
         assert_eq!(located("", ""), None);
