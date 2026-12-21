@@ -150,11 +150,11 @@
   .f p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
 
   /* Numbers */
-  .numbers { display: grid; grid-template-columns: repeat(4, 1fr); border-block: 1px solid var(--line); margin-top: 120px; }
-  @media (max-width: 760px) { .numbers { grid-template-columns: 1fr 1fr; } }
+  .numbers { display: grid; grid-template-columns: repeat(2, 1fr); border-block: 1px solid var(--line); margin-top: 120px; }
+  @media (max-width: 760px) { .numbers { grid-template-columns: 1fr; } }
   .numbers div { padding: 40px 24px; text-align: center; }
   .numbers div + div { border-left: 1px solid var(--line); }
-  @media (max-width: 760px) { .numbers div:nth-child(3) { border-left: 0; } .numbers div:nth-child(n+3) { border-top: 1px solid var(--line); } }
+  @media (max-width: 760px) { .numbers div + div { border-left: 0; border-top: 1px solid var(--line); } }
   .numbers b { display: block; font-size: 52px; letter-spacing: -.04em; line-height: 1; color: var(--amber); }
   .numbers span { color: var(--muted); font-size: 15px; }
 
@@ -338,10 +338,8 @@
 
   <div class="wrap">
     <div class="numbers">
-      <div><b>1</b><span>native binary</span></div>
-      <div><b>0</b><span>cloud services</span></div>
-      <div><b>16</b><span>shots per panorama</span></div>
-      <div><b>2</b><span>systems, x86-64 &amp; ARM</span></div>
+      <div><b>Up to 16</b><span>shots per panorama</span></div>
+      <div><b>No cloud</b><span>or subscription needed</span></div>
     </div>
   </div>
 
