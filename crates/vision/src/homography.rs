@@ -110,17 +110,8 @@ impl RansacHomographyEstimator {
                 if best_inliers.len() == sample_count {
                     break;
                 }
-
-                let ratio = best_inliers.len() as f64 / sample_count as f64;
-                if ratio > 0.05 {
-                    let success = 0.999f64;
-                    let probability = ratio.powi(4);
-                    if probability < 1.0 {
-                        let estimate =
-                            ((1.0 - success).ln() / (1.0 - probability).ln()).ceil() as usize;
-                        required_iterations = required_iterations.min(estimate.max(100)).max(50);
-                    }
-                }
+                required_iterations =
+                    adaptive_iterations(required_iterations, best_inliers.len(), sample_count);
             }
         }
 
@@ -214,6 +205,22 @@ impl HomographyEstimator for RansacHomographyEstimator {
         Err(last_error
             .unwrap_or_else(|| CoreError::Homography("no transform could be estimated".to_owned())))
     }
+}
+
+/// Lowers the RANSAC iteration count to what a 99.9% chance of drawing one
+/// all-inlier sample needs at the current inlier ratio, but not below 100.
+fn adaptive_iterations(required: usize, inliers: usize, samples: usize) -> usize {
+    let ratio = inliers as f64 / samples as f64;
+    if ratio <= 0.05 {
+        return required;
+    }
+    let success = 0.999f64;
+    let probability = ratio.powi(4);
+    if probability >= 1.0 {
+        return required;
+    }
+    let estimate = ((1.0 - success).ln() / (1.0 - probability).ln()).ceil() as usize;
+    required.min(estimate.max(100)).max(50)
 }
 
 fn compute_rms(
@@ -370,10 +377,15 @@ fn is_plausible(homography: &Homography, source: &[Point], inliers: &[usize]) ->
         };
         mapped[index] = point;
     }
+    outline_is_plausible(&mapped, width, height)
+}
 
+/// Checks the mapped outline of a `width` x `height` box, its corners in the
+/// order top left, top right, bottom right, bottom left.
+fn outline_is_plausible(mapped: &[Point; 4], width: f64, height: f64) -> bool {
     // A non-positive signed area means the frame outline was mirrored by the
     // projective term.
-    let area = polygon_area(&mapped);
+    let area = polygon_area(mapped);
     if area < 1.0 {
         return false;
     }
@@ -715,5 +727,457 @@ mod tests {
             assert_eq!(sample.len(), 4);
             assert_eq!(set.len(), 4);
         }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    fn assert_same_homography(actual: &Homography, expected: &Homography) {
+        for (a, e) in actual.m.iter().zip(expected.m) {
+            assert!(
+                (a / actual.m[8] - e / expected.m[8]).abs() < 1e-6,
+                "{actual:?} != {expected:?}"
+            );
+        }
+    }
+
+    fn projective() -> Homography {
+        Homography::from_rows([
+            [1.05, -0.08, 37.0],
+            [0.06, 1.03, -19.0],
+            [0.0001, -0.00005, 1.0],
+        ])
+    }
+
+    fn grid(columns: usize, rows: usize) -> Vec<Point> {
+        (0..rows)
+            .flat_map(|y| {
+                (0..columns)
+                    .map(move |x| Point::new(40.0 + x as f64 * 30.0, 30.0 + y as f64 * 25.0))
+            })
+            .collect()
+    }
+
+    fn estimate_points(
+        source: &[Point],
+        destination: &[Point],
+        all_matches: &[FeatureMatch],
+        options: &StitchOptions,
+    ) -> CoreResult<HomographyEstimate> {
+        RansacHomographyEstimator::default().estimate(
+            &feature_set(source),
+            &feature_set(destination),
+            all_matches,
+            options,
+        )
+    }
+
+    #[test]
+    fn four_exact_correspondences_are_enough() {
+        let source = [
+            Point::new(10.0, 10.0),
+            Point::new(110.0, 10.0),
+            Point::new(110.0, 90.0),
+            Point::new(10.0, 90.0),
+        ];
+        let destination: Vec<Point> = source
+            .iter()
+            .map(|point| projective().transform(*point).unwrap())
+            .collect();
+        let options = StitchOptions {
+            min_inliers: 4,
+            ..StitchOptions::default()
+        };
+        let estimate = estimate_points(&source, &destination, &matches(4), &options).unwrap();
+        assert_eq!(estimate.inliers, vec![0, 1, 2, 3]);
+        assert_eq!(estimate.num_matches, 4);
+        assert!(estimate.rms_error < 1e-4, "rms {}", estimate.rms_error);
+        assert_same_homography(&estimate.homography, &projective());
+    }
+
+    #[test]
+    fn matches_to_missing_features_are_skipped_but_counted() {
+        let source = grid(4, 1);
+        let destination: Vec<Point> = source
+            .iter()
+            .map(|point| projective().transform(*point).unwrap())
+            .chain([Point::new(0.0, 0.0)])
+            .collect();
+        let source = [source, grid(4, 2)[4..].to_vec()].concat();
+        let options = StitchOptions {
+            min_inliers: 4,
+            ..StitchOptions::default()
+        };
+        // Index 9 exists in neither set; index 4 has no train feature.
+        let mut with_missing = matches(4);
+        with_missing.push(FeatureMatch::new(9, 9, 1.0));
+        with_missing.push(FeatureMatch::new(5, 9, 1.0));
+        let source_square = [
+            Point::new(10.0, 10.0),
+            Point::new(110.0, 10.0),
+            Point::new(110.0, 90.0),
+            Point::new(10.0, 90.0),
+        ];
+        let destination_square: Vec<Point> = source_square
+            .iter()
+            .map(|point| projective().transform(*point).unwrap())
+            .collect();
+        let estimate =
+            estimate_points(&source_square, &destination_square, &with_missing, &options).unwrap();
+        assert_eq!(estimate.inliers, vec![0, 1, 2, 3]);
+        assert_eq!(estimate.num_matches, 6);
+
+        let three_found = [matches(3), vec![FeatureMatch::new(9, 9, 1.0)]].concat();
+        assert!(estimate_points(&source, &destination, &three_found, &options).is_err());
+    }
+
+    #[test]
+    fn inlier_count_must_reach_the_minimum() {
+        let source = grid(5, 5);
+        let mut destination: Vec<Point> = source
+            .iter()
+            .map(|point| projective().transform(*point).unwrap())
+            .collect();
+        // The last five correspondences are false matches.
+        for (offset, point) in destination[20..].iter_mut().enumerate() {
+            point.x += 60.0 + offset as f64 * 17.0;
+            point.y -= 45.0 + offset as f64 * 11.0;
+        }
+        let at_minimum = StitchOptions {
+            min_inliers: 20,
+            ..StitchOptions::default()
+        };
+        let estimate = estimate_points(&source, &destination, &matches(25), &at_minimum).unwrap();
+        assert_eq!(estimate.inliers, (0..20).collect::<Vec<_>>());
+        assert_eq!(estimate.num_matches, 25);
+        assert!(estimate.rms_error < 1e-4, "rms {}", estimate.rms_error);
+
+        let above_minimum = StitchOptions {
+            min_inliers: 21,
+            ..StitchOptions::default()
+        };
+        assert!(estimate_points(&source, &destination, &matches(25), &above_minimum).is_err());
+    }
+
+    #[test]
+    fn reprojection_threshold_separates_inliers() {
+        let source = grid(5, 4);
+        let mut destination: Vec<Point> = source
+            .iter()
+            .map(|point| projective().transform(*point).unwrap())
+            .collect();
+        // With the default threshold of 4 px, 3.5 px of error is an inlier and
+        // 4.5 px is not.
+        destination[7].x += 3.5;
+        destination[12].y -= 4.5;
+        let estimate = estimate_points(
+            &source,
+            &destination,
+            &matches(20),
+            &StitchOptions::default(),
+        )
+        .unwrap();
+        let expected: Vec<usize> = (0..20).filter(|&index| index != 12).collect();
+        assert_eq!(estimate.inliers, expected);
+        assert!(estimate.rms_error > 0.1 && estimate.rms_error < 1.0);
+    }
+
+    #[test]
+    fn adaptive_iterations_follow_the_inlier_ratio() {
+        // ln(0.001) / ln(1 - 0.5^4) = 107.03
+        assert_eq!(adaptive_iterations(2500, 50, 100), 108);
+        // ln(0.001) / ln(1 - 0.3^4) = 849.9
+        assert_eq!(adaptive_iterations(2500, 30, 100), 850);
+        assert_eq!(adaptive_iterations(2500, 90, 100), 100);
+        assert_eq!(adaptive_iterations(80, 50, 100), 80);
+        assert_eq!(adaptive_iterations(2500, 5, 100), 2500);
+        assert_eq!(adaptive_iterations(2500, 100, 100), 2500);
+    }
+
+    #[test]
+    fn rms_covers_only_the_inliers() {
+        let identity = Homography::identity();
+        let source = [
+            Point::new(0.0, 0.0),
+            Point::new(1.0, 1.0),
+            Point::new(5.0, 5.0),
+        ];
+        let destination = [
+            Point::new(3.0, 0.0),
+            Point::new(1.0, 5.0),
+            Point::new(0.0, 0.0),
+        ];
+        assert!(close(
+            compute_rms(&identity, &source, &destination, &[0, 1]),
+            12.5f64.sqrt()
+        ));
+        assert!(close(
+            compute_rms(&identity, &source, &destination, &[1]),
+            4.0
+        ));
+        assert_eq!(
+            compute_rms(&identity, &source, &destination, &[]),
+            f64::INFINITY
+        );
+        let to_infinity =
+            Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]);
+        assert_eq!(
+            compute_rms(&to_infinity, &source, &destination, &[0, 1]),
+            f64::INFINITY
+        );
+    }
+
+    #[test]
+    fn fit_score_trades_inliers_against_error() {
+        assert!(close(fit_score(10, 1.0), 5.0));
+        assert!(close(fit_score(12, 0.5), 8.0));
+        assert!(close(fit_score(10, -3.0), 10.0));
+    }
+
+    #[test]
+    fn dlt_solves_four_and_more_correspondences() {
+        let transform =
+            Homography::from_rows([[1.2, 0.1, 0.3], [-0.2, 0.9, -0.4], [0.05, -0.03, 1.0]]);
+        let source = [
+            Point::new(-1.0, -1.0),
+            Point::new(1.2, -0.9),
+            Point::new(0.8, 1.1),
+            Point::new(-1.1, 0.7),
+            Point::new(0.1, 0.2),
+            Point::new(-0.4, 0.9),
+            Point::new(0.6, -0.3),
+            Point::new(1.4, 0.4),
+        ];
+        let destination: Vec<Point> = source
+            .iter()
+            .map(|point| transform.transform(*point).unwrap())
+            .collect();
+        for count in [4, 8] {
+            let solved = solve_dlt(&source[..count], &destination[..count]).unwrap();
+            assert_same_homography(&solved, &transform);
+        }
+        assert!(solve_dlt(&source[..3], &destination[..3]).is_none());
+        assert!(solve_dlt(&source[..5], &destination[..4]).is_none());
+    }
+
+    #[test]
+    fn normalization_centres_points_at_a_mean_distance_of_sqrt_2() {
+        let points = [
+            Point::new(0.0, 0.0),
+            Point::new(4.0, 0.0),
+            Point::new(0.0, 4.0),
+            Point::new(4.0, 4.0),
+        ];
+        let (normalized, transform) = normalize_points(&points);
+        let expected = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+        for (point, (x, y)) in normalized.iter().zip(expected) {
+            assert!(close(point.x, x) && close(point.y, y), "{point:?}");
+        }
+        let wanted = [0.5, 0.0, -1.0, 0.0, 0.5, -1.0, 0.0, 0.0, 1.0];
+        for (a, e) in transform.m.iter().zip(wanted) {
+            assert!(close(*a, e), "{transform:?}");
+        }
+
+        let (normalized, transform) = normalize_points(&[Point::new(3.0, -2.0); 3]);
+        assert!(normalized
+            .iter()
+            .all(|point| close(point.x, 0.0) && close(point.y, 0.0)));
+        let wanted = [1.0, 0.0, -3.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0];
+        for (a, e) in transform.m.iter().zip(wanted) {
+            assert!(close(*a, e), "{transform:?}");
+        }
+    }
+
+    #[test]
+    fn denormalization_undoes_both_normalizations() {
+        let source_norm =
+            Homography::from_rows([[2.0, 0.0, -1.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]]);
+        let destination_norm =
+            Homography::from_rows([[0.5, 0.0, 4.0], [0.0, 0.5, -2.0], [0.0, 0.0, 1.0]]);
+        let normalized =
+            Homography::from_rows([[1.0, 0.2, 0.5], [-0.1, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let homography = denormalize(&normalized, &source_norm, &destination_norm).unwrap();
+        let point = Point::new(7.0, -3.0);
+        let actual = destination_norm
+            .transform(homography.transform(point).unwrap())
+            .unwrap();
+        let expected = normalized
+            .transform(source_norm.transform(point).unwrap())
+            .unwrap();
+        assert!(
+            actual.distance(expected) < 1e-9,
+            "{actual:?} != {expected:?}"
+        );
+
+        let singular = Homography::from_rows([[0.0; 3]; 3]);
+        assert!(denormalize(&normalized, &source_norm, &singular).is_none());
+    }
+
+    #[test]
+    fn inliers_are_within_the_threshold() {
+        let identity = Homography::identity();
+        let source = [Point::new(1.0, 1.0); 6];
+        let destination = [
+            Point::new(3.0, 1.0),  // 4.00: on the threshold
+            Point::new(2.5, 1.0),  // 2.25
+            Point::new(1.0, -1.1), // 4.41
+            Point::new(2.0, 2.0),  // 2.00
+            Point::new(-0.5, 1.0), // 2.25
+            Point::new(3.0, 2.0),  // 5.00
+        ];
+        assert_eq!(
+            collect_inliers(&identity, &source, &destination, 4.0),
+            vec![0, 1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn inlier_bounds_span_only_the_inliers() {
+        let source = [
+            Point::new(3.0, 4.0),
+            Point::new(-1.0, 7.0),
+            Point::new(5.0, -2.0),
+            Point::new(100.0, 100.0),
+        ];
+        assert_eq!(
+            inlier_bounds(&source, &[0, 1, 2]),
+            Some((-1.0, 5.0, -2.0, 7.0))
+        );
+        assert_eq!(inlier_bounds(&source, &[]), None);
+        assert_eq!(inlier_bounds(&source, &[0, 4]), None);
+    }
+
+    #[test]
+    fn polygon_area_is_signed() {
+        let outline = [
+            Point::new(1.0, 1.0),
+            Point::new(5.0, 2.0),
+            Point::new(4.0, 6.0),
+            Point::new(0.0, 4.0),
+        ];
+        assert!(close(polygon_area(&outline), 15.5));
+        let reversed = [outline[3], outline[2], outline[1], outline[0]];
+        assert!(close(polygon_area(&reversed), -15.5));
+    }
+
+    fn rectangle(width: f64, height: f64) -> [Point; 4] {
+        [
+            Point::new(0.0, 0.0),
+            Point::new(width, 0.0),
+            Point::new(width, height),
+            Point::new(0.0, height),
+        ]
+    }
+
+    /// Top edge `top`, bottom edge `bottom`, both centred, 128 apart.
+    fn trapezoid(top: f64, bottom: f64) -> [Point; 4] {
+        [
+            Point::new(64.0 - top / 2.0, 0.0),
+            Point::new(64.0 + top / 2.0, 0.0),
+            Point::new(64.0 + bottom / 2.0, 128.0),
+            Point::new(64.0 - bottom / 2.0, 128.0),
+        ]
+    }
+
+    fn transposed(outline: [Point; 4]) -> [Point; 4] {
+        // Swapping x and y mirrors, so the corner order changes too.
+        let swap = |point: Point| Point::new(point.y, point.x);
+        [
+            swap(outline[0]),
+            swap(outline[3]),
+            swap(outline[2]),
+            swap(outline[1]),
+        ]
+    }
+
+    #[test]
+    fn outline_plausibility_limits() {
+        let plausible = |outline: [Point; 4]| outline_is_plausible(&outline, 128.0, 128.0);
+        assert!(plausible(rectangle(128.0, 128.0)));
+        let square = rectangle(128.0, 128.0);
+        assert!(
+            !plausible([square[0], square[3], square[2], square[1]]),
+            "mirrored"
+        );
+        // Mapped area ratio of 0.09 and 0.1024.
+        assert!(!plausible(rectangle(38.4, 38.4)));
+        assert!(plausible(rectangle(40.96, 40.96)));
+        // An edge longer than five times its source.
+        assert!(!plausible(rectangle(704.0, 256.0)));
+        assert!(plausible(rectangle(627.2, 256.0)));
+        // Anisotropy of exactly 3, of 2.5 and above 3, in both directions.
+        assert!(plausible(rectangle(384.0, 128.0)));
+        assert!(plausible(rectangle(384.0, 153.6)));
+        assert!(!plausible(rectangle(409.6, 128.0)));
+        assert!(!plausible(rectangle(128.0, 409.6)));
+        // Opposite edges at a ratio of exactly 3.5 and of 3.75, on each side.
+        for outline in [trapezoid(224.0, 64.0), trapezoid(64.0, 224.0)] {
+            assert!(plausible(outline));
+            assert!(plausible(transposed(outline)));
+        }
+        for outline in [trapezoid(240.0, 64.0), trapezoid(64.0, 240.0)] {
+            assert!(!plausible(outline));
+            assert!(!plausible(transposed(outline)));
+        }
+    }
+
+    #[test]
+    fn plausibility_uses_the_inlier_box() {
+        let source = [
+            Point::new(10.0, 20.0),
+            Point::new(110.0, 20.0),
+            Point::new(110.0, 70.0),
+            Point::new(10.0, 70.0),
+            Point::new(900.0, 900.0),
+        ];
+        let inliers = [0, 1, 2, 3];
+        let scale = |factor: f64| {
+            Homography::from_rows([[factor, 0.0, 0.0], [0.0, factor, 0.0], [0.0, 0.0, 1.0]])
+        };
+        assert!(is_plausible(&Homography::identity(), &source, &inliers));
+        // Mapped area ratio of 0.1024 and 0.09.
+        assert!(is_plausible(&scale(0.32), &source, &inliers));
+        assert!(!is_plausible(&scale(0.3), &source, &inliers));
+        assert!(!is_plausible(&Homography::identity(), &source, &[]));
+        // The bottom right corner maps to infinity.
+        let horizon = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.01, 0.0, 1.1]]);
+        assert!(!is_plausible(&horizon, &source, &inliers));
+    }
+
+    #[test]
+    fn three_collinear_points_make_a_sample_degenerate() {
+        let collinear_last = [
+            Point::new(0.0, 7.0),
+            Point::new(1.0, 1.0),
+            Point::new(2.0, 3.0),
+            Point::new(3.0, 5.0),
+        ];
+        assert!(is_degenerate(&[0, 1, 2, 3], &collinear_last));
+        assert!(is_degenerate(&[1, 2, 3], &collinear_last));
+        assert!(!is_degenerate(&[0, 1, 2], &collinear_last));
+        let general = [
+            Point::new(1.0, 1.0),
+            Point::new(5.0, 2.0),
+            Point::new(4.0, 6.0),
+            Point::new(0.0, 4.0),
+        ];
+        assert!(!is_degenerate(&[0, 1, 2, 3], &general));
+    }
+
+    #[test]
+    fn split_mix_matches_the_reference_sequence() {
+        let mut rng = SplitMix64::new(0);
+        assert_eq!(rng.next_u64(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(rng.next_u64(), 0x6E78_9E6A_A1B9_65F4);
+    }
+
+    #[test]
+    fn samples_cover_a_small_range_and_refuse_a_too_small_one() {
+        let mut rng = SplitMix64::new(11);
+        let mut sample = rng.sample_distinct(4, 4);
+        sample.sort_unstable();
+        assert_eq!(sample, vec![0, 1, 2, 3]);
+        assert!(rng.sample_distinct(5, 4).is_empty());
     }
 }
