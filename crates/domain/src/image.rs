@@ -100,14 +100,6 @@ impl RgbaImage {
         &self.pixels
     }
 
-    pub fn pixels_mut(&mut self) -> &mut [u8] {
-        &mut self.pixels
-    }
-
-    pub fn into_pixels(self) -> Vec<u8> {
-        self.pixels
-    }
-
     #[inline]
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
@@ -117,11 +109,6 @@ impl RgbaImage {
             self.pixels[i + 2],
             self.pixels[i + 3],
         ]
-    }
-
-    pub fn set_pixel(&mut self, x: u32, y: u32, color: [u8; 4]) {
-        let i = (y as usize * self.width as usize + x as usize) * 4;
-        self.pixels[i..i + 4].copy_from_slice(&color);
     }
 
     /// Converts to normalized luminance in `0..=1` (Rec. 709 weights).
@@ -178,7 +165,7 @@ impl RgbaImage {
     }
 
     /// Resizes to exactly `width` x `height` using bilinear interpolation.
-    pub fn resize_to(&self, width: u32, height: u32) -> Self {
+    pub(crate) fn resize_to(&self, width: u32, height: u32) -> Self {
         if width == self.width && height == self.height {
             return self.clone();
         }
@@ -324,7 +311,7 @@ impl RgbaImage {
         self.resized_to_fit(max_dimension)
     }
 
-    pub fn total_pixels(&self) -> usize {
+    pub(crate) fn total_pixels(&self) -> usize {
         self.width as usize * self.height as usize
     }
 }
@@ -424,46 +411,6 @@ impl GrayImage {
         }
         Some(self.at(x as u32, y as u32))
     }
-
-    pub fn mean(&self) -> f32 {
-        if self.data.is_empty() {
-            return 0.0;
-        }
-        self.data.iter().sum::<f32>() / self.data.len() as f32
-    }
-
-    pub fn variance(&self) -> f32 {
-        let mean = self.mean();
-        self.data
-            .iter()
-            .map(|v| {
-                let d = v - mean;
-                d * d
-            })
-            .sum::<f32>()
-            / self.data.len().max(1) as f32
-    }
-
-    /// Bilinear sample in pixel coordinates. Outside the image returns `None`.
-    pub fn sample(&self, x: f64, y: f64) -> Option<f32> {
-        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
-            return None;
-        }
-        let max_x = self.width as f64 - 1.0;
-        let max_y = self.height as f64 - 1.0;
-        if x > max_x || y > max_y {
-            return None;
-        }
-        let x0 = x.floor() as u32;
-        let y0 = y.floor() as u32;
-        let x1 = (x0 + 1).min(self.width - 1);
-        let y1 = (y0 + 1).min(self.height - 1);
-        let fx = (x - x0 as f64) as f32;
-        let fy = (y - y0 as f64) as f32;
-        let top = self.at(x0, y0) * (1.0 - fx) + self.at(x1, y0) * fx;
-        let bottom = self.at(x0, y1) * (1.0 - fx) + self.at(x1, y1) * fx;
-        Some(top * (1.0 - fy) + bottom * fy)
-    }
 }
 
 #[cfg(test)]
@@ -503,14 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn rgba_round_trip_pixels() {
-        let mut image = RgbaImage::filled(4, 3, [1, 2, 3, 4]);
-        image.set_pixel(2, 1, [9, 8, 7, 6]);
-        assert_eq!(image.pixel(2, 1), [9, 8, 7, 6]);
-        assert_eq!(image.pixel(0, 0), [1, 2, 3, 4]);
-    }
-
-    #[test]
     fn luma_uses_rec709() {
         let image = RgbaImage::from_fn(1, 1, |_, _| [255, 255, 255, 255]);
         assert!((image.to_gray().at(0, 0) - 1.0).abs() < 1e-6);
@@ -523,11 +462,65 @@ mod tests {
         assert_eq!((resized.width(), resized.height()), (50, 25));
     }
 
+    /// Red grows with x, green with y and blue with both, so bilinear
+    /// sampling has exact answers.
+    fn gradient(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            [(40 * x) as u8, (60 * y) as u8, (8 * x * y) as u8, 255]
+        })
+    }
+
     #[test]
-    fn bilinear_sample_out_of_bounds() {
-        let image = RgbaImage::filled(2, 2, [0, 0, 0, 255]);
-        assert!(image.sample_bilinear(-0.1, 0.0).is_none());
-        assert!(image.sample_bilinear(1.5, 0.0).is_none());
+    fn bilinear_samples_blend_the_four_nearest_pixels() {
+        let image = gradient(4, 3);
+        assert_eq!(image.sample_bilinear(1.25, 1.5), Some([50, 90, 15, 255]));
+        assert_eq!(image.sample_bilinear(0.0, 0.0), Some([0, 0, 0, 255]));
+        assert_eq!(image.sample_bilinear(3.0, 2.0), Some([120, 120, 48, 255]));
+        assert_eq!(
+            image.sample_bilinear(3.0 + 1e-10, 2.0),
+            Some([120, 120, 48, 255])
+        );
+        for (x, y) in [
+            (-0.1, 0.0),
+            (0.0, -0.1),
+            (3.01, 0.0),
+            (0.0, 2.01),
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+        ] {
+            assert_eq!(image.sample_bilinear(x, y), None, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn resizing_samples_pixel_centers() {
+        let source = gradient(4, 2);
+        let narrow = source.resize_to(2, 1);
+        assert_eq!(
+            (narrow.pixel(0, 0), narrow.pixel(1, 0)),
+            ([20, 30, 2, 255], [100, 30, 10, 255])
+        );
+        let short = source.resize_to(4, 1);
+        assert_eq!(short.pixel(3, 0), [120, 30, 12, 255]);
+        let wide = gradient(2, 1).resize_to(4, 1);
+        let reds: Vec<_> = (0..4).map(|x| wide.pixel(x, 0)[0]).collect();
+        assert_eq!(reds, [0, 10, 30, 40]);
+    }
+
+    #[test]
+    fn crops_are_clamped_to_the_image() {
+        let image = gradient(4, 3);
+        let crop = image.cropped(1, 1, 2, 5);
+        assert_eq!((crop.width(), crop.height()), (2, 2));
+        assert_eq!(
+            (crop.pixel(0, 0), crop.pixel(1, 1)),
+            (image.pixel(1, 1), image.pixel(2, 2))
+        );
+        let corner = image.cropped(10, 10, 3, 3);
+        assert_eq!(
+            (corner.width(), corner.height(), corner.pixel(0, 0)),
+            (1, 1, image.pixel(3, 2))
+        );
     }
 
     #[test]
@@ -572,11 +565,25 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_rotation_expands_the_bounds() {
-        let image = RgbaImage::filled(40, 20, [10, 20, 30, 255]);
+    fn arbitrary_rotation_turns_clockwise_into_larger_bounds() {
+        let image = RgbaImage::from_fn(40, 20, |x, y| [(4 * x) as u8, (8 * y) as u8, 0, 255]);
         let rotated = image.rotated(30.0);
-        assert!(rotated.width() > 40 && rotated.height() > 20);
-        let dimensions = RgbaImage::rotated_dimensions(40, 20, 30.0);
-        assert_eq!((rotated.width(), rotated.height()), dimensions);
+        assert_eq!((rotated.width(), rotated.height()), (44, 37));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, 30.0), (44, 37));
+        assert_eq!(rotated.pixel(32, 18), [114, 35, 0, 255]);
+        assert_eq!(rotated.pixel(22, 18), [79, 75, 0, 255]);
+        assert_eq!(rotated.pixel(0, 0), [0, 0, 0, 0], "corners are transparent");
+    }
+
+    #[test]
+    fn rotations_wrap_around_full_turns() {
+        let image = numbered_image(5, 3);
+        assert_eq!(image.rotated(360.0 - 1e-5), image);
+        assert_eq!(image.rotated(450.0), image.rotated(90.0));
+        assert_eq!(image.rotated(-90.0), image.rotated(270.0));
+        assert_eq!(image.rotated(90.00001), image.rotated(90.0));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, 90.00001), (20, 40));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, -180.0), (40, 20));
+        assert_eq!(RgbaImage::rotated_dimensions(40, 20, 270.0), (20, 40));
     }
 }

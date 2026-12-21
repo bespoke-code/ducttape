@@ -1637,6 +1637,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1848,6 +1857,12 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "naga"
@@ -2941,9 +2956,9 @@ dependencies = [
  "stitch-application",
  "stitch-domain",
  "stitch-imaging",
- "stitch-ui-core",
  "stitch-ui-egui",
  "stitch-vision",
+ "tempfile",
 ]
 
 [[package]]
@@ -3159,19 +3174,19 @@ name = "stitch-application"
 version = "0.1.0"
 dependencies = [
  "log",
+ "nalgebra",
+ "rayon",
  "stitch-domain",
- "thiserror 2.0.21",
+ "tempfile",
 ]
 
 [[package]]
 name = "stitch-contract-tests"
 version = "0.1.0"
 dependencies = [
- "nalgebra",
  "stitch-application",
  "stitch-domain",
  "stitch-imaging",
- "stitch-renderer-wgpu",
  "stitch-testkit",
  "stitch-ui-core",
  "stitch-vision",
@@ -3191,11 +3206,11 @@ name = "stitch-imaging"
 version = "0.1.0"
 dependencies = [
  "image",
+ "kamadak-exif",
  "libmimalloc-sys",
  "rayon",
  "stitch-domain",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3203,7 +3218,6 @@ name = "stitch-renderer-wgpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "log",
  "stitch-domain",
  "wgpu",
 ]
@@ -3214,7 +3228,6 @@ version = "0.1.0"
 dependencies = [
  "nalgebra",
  "stitch-domain",
- "tempfile",
 ]
 
 [[package]]
@@ -3224,8 +3237,8 @@ dependencies = [
  "log",
  "stitch-application",
  "stitch-domain",
+ "stitch-testkit",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3245,7 +3258,6 @@ dependencies = [
  "stitch-imaging",
  "stitch-renderer-wgpu",
  "stitch-ui-core",
- "tempfile",
 ]
 
 [[package]]
@@ -3255,7 +3267,6 @@ dependencies = [
  "nalgebra",
  "rayon",
  "stitch-domain",
- "thiserror 2.0.21",
 ]
 
 [[package]]

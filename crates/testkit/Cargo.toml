@@ -10,8 +10,5 @@ description = "In-memory adapters and reusable contract test suites"
 stitch-domain.workspace = true
 nalgebra.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
-
 [lints.rust]
 unsafe_code = "forbid"

@@ -12,7 +12,7 @@ use stitch_domain::{
     StitchOptions, WarpLayer, WarpOptions,
 };
 
-use crate::fixtures::{features_at_points, grid_points, textured_gray, textured_rgba};
+use crate::fixtures::{features_at_points, grid_points, textured_gray};
 
 /// Contract for [`ImageRepository`].
 pub fn image_repository_contract(
@@ -241,9 +241,4 @@ pub fn clock_contract(clock: &dyn Clock) {
     let first = clock.now_ms();
     let second = clock.now_ms();
     assert!(second >= first);
-}
-
-/// Builds a small source image for application-level tests.
-pub fn test_image(width: u32, height: u32) -> RgbaImage {
-    textured_rgba(width, height, 5)
 }

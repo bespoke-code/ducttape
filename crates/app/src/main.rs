@@ -35,9 +35,13 @@ fn main() -> eframe::Result<()> {
     };
 
     let config_file = ConfigFile::locate();
-    let config = config_file
-        .as_ref()
-        .map_or_else(AppConfig::default, ConfigFile::load);
+    let (config, warnings) = config_file.as_ref().map_or_else(
+        || (AppConfig::default(), Vec::new()),
+        |file| file.load(std::env::vars()),
+    );
+    for warning in warnings {
+        log::warn!("{warning}");
+    }
     if let Some(file) = &config_file {
         log::debug!("config file: {}", file.path().display());
     }
@@ -60,7 +64,7 @@ fn main() -> eframe::Result<()> {
 
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher::default()),
+        Arc::new(RatioMatcher),
         Arc::new(RansacHomographyEstimator::default()),
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),

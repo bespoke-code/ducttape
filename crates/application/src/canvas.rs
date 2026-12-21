@@ -2,9 +2,7 @@
 //! memory-safe canvas and a set of source->canvas homographies.
 
 use crate::stitch_service::StitchFrame;
-use stitch_domain::{
-    ColorCurve, CoreError, CoreResult, Homography, Point, StitchOptions, WarpLayer,
-};
+use stitch_domain::{ColorCurve, CoreError, CoreResult, Homography, StitchOptions, WarpLayer};
 
 /// Planned canvas geometry.
 #[derive(Clone, Debug)]
@@ -19,7 +17,7 @@ pub struct CanvasPlan {
 
 /// Computes the union of all projected frame outlines, translates it to the
 /// origin and downscales it if it exceeds the configured limits.
-pub fn plan_canvas(
+pub(crate) fn plan_canvas(
     images: &[StitchFrame],
     transforms: &[Homography],
     options: &StitchOptions,
@@ -54,12 +52,6 @@ pub fn plan_canvas(
             max_x = max_x.max(point.x);
             max_y = max_y.max(point.y);
         }
-    }
-
-    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-        return Err(CoreError::Homography(
-            "the panorama has no finite bounds".to_owned(),
-        ));
     }
 
     let span_x = (max_x - min_x).max(1.0);
@@ -116,75 +108,110 @@ pub fn plan_canvas(
     })
 }
 
-/// Convenience helper for tests and diagnostics: projects a point through a
-/// planned transform and returns `None` for points at infinity.
-pub fn project_point(transform: &Homography, point: Point) -> Option<Point> {
-    transform.transform(point)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use stitch_domain::{ImageId, RgbaImage};
+    use stitch_domain::{ImageId, Point, RgbaImage};
 
-    fn source(id: u64, width: u32, height: u32) -> StitchFrame {
+    fn frame(id: u64, width: u32, height: u32) -> StitchFrame {
         StitchFrame {
             id: ImageId(id),
-            name: format!("image-{id}"),
+            name: format!("frame-{id}"),
             image: Arc::new(RgbaImage::filled(width, height, [0, 0, 0, 255])),
         }
     }
 
+    fn limits(max_canvas_dimension: u32, max_canvas_pixels: u64) -> StitchOptions {
+        StitchOptions {
+            max_canvas_dimension,
+            max_canvas_pixels,
+            ..StitchOptions::default()
+        }
+    }
+
+    fn canvas_point(plan: &CanvasPlan, layer: usize, x: f64, y: f64) -> Point {
+        plan.layers[layer]
+            .homography
+            .transform(Point::new(x, y))
+            .unwrap()
+    }
+
     #[test]
-    fn identity_single_image_keeps_size() {
-        let images = vec![source(1, 100, 50)];
+    fn the_canvas_covers_every_frame_at_source_scale() {
+        let frames = [frame(1, 100, 50), frame(2, 100, 50)];
+        let transforms = [
+            Homography::identity(),
+            Homography::translation(-100.0, -30.0),
+        ];
+        let plan = plan_canvas(&frames, &transforms, &StitchOptions::default()).unwrap();
+        assert_eq!((plan.width, plan.height, plan.scale), (200, 80, 1.0));
+        assert_eq!(canvas_point(&plan, 0, 0.0, 0.0), Point::new(100.0, 30.0));
+        assert_eq!(canvas_point(&plan, 0, 99.0, 49.0), Point::new(199.0, 79.0));
+        assert_eq!(canvas_point(&plan, 1, 0.0, 0.0), Point::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn a_long_panorama_shrinks_to_the_size_limit() {
         let plan = plan_canvas(
-            &images,
+            &[frame(1, 4000, 1000)],
             &[Homography::identity()],
-            &StitchOptions::default(),
+            &limits(1000, u64::MAX),
         )
         .unwrap();
-        assert_eq!((plan.width, plan.height), (100, 50));
-        assert_eq!(plan.scale, 1.0);
-    }
+        assert_eq!((plan.width, plan.height), (1000, 250));
+        assert!((plan.scale - 1000.0 / 3999.0).abs() < 1e-12);
+        let far = canvas_point(&plan, 0, 3999.0, 999.0);
+        assert!((far.x - 1000.0).abs() < 1e-9 && (far.y - 999.0 * plan.scale).abs() < 1e-9);
 
-    #[test]
-    fn translation_expands_canvas() {
-        let images = vec![source(1, 100, 50), source(2, 100, 50)];
-        let transforms = [Homography::identity(), Homography::translation(100.0, 0.0)];
-        let plan = plan_canvas(&images, &transforms, &StitchOptions::default()).unwrap();
-        assert_eq!(plan.width, 200);
-        assert_eq!(plan.height, 50);
-        let p = plan.layers[1]
-            .homography
-            .transform(Point::new(0.0, 0.0))
-            .unwrap();
-        assert!((p.x - 100.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn oversized_canvas_is_scaled_down() {
-        let images = vec![source(1, 4000, 4000)];
-        let options = StitchOptions {
-            max_canvas_dimension: 1000,
-            max_canvas_pixels: 500_000,
-            ..StitchOptions::default()
-        };
-        let plan = plan_canvas(&images, &[Homography::identity()], &options).unwrap();
-        assert!(plan.width <= 1000 && plan.height <= 1000);
-        assert!(plan.width as u64 * plan.height as u64 <= 500_000);
-        assert!(plan.scale < 1.0);
-    }
-
-    #[test]
-    fn mismatched_transform_count_fails() {
-        let images = vec![source(1, 10, 10), source(2, 10, 10)];
-        assert!(plan_canvas(
-            &images,
+        let tall = plan_canvas(
+            &[frame(1, 1000, 4000)],
             &[Homography::identity()],
-            &StitchOptions::default()
+            &limits(1000, u64::MAX),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!((tall.width, tall.height), (250, 1000));
+    }
+
+    #[test]
+    fn a_large_panorama_shrinks_to_the_pixel_budget() {
+        // Rounding the scaled sides overshoots the budget by 1674 pixels; the
+        // longer side gives them back.
+        let wide = plan_canvas(
+            &[frame(1, 3000, 1000)],
+            &[Homography::identity()],
+            &limits(16_384, 1_000_000),
+        )
+        .unwrap();
+        assert_eq!((wide.width, wide.height), (1730, 578));
+        let tall = plan_canvas(
+            &[frame(1, 1000, 3000)],
+            &[Homography::identity()],
+            &limits(16_384, 1_000_000),
+        )
+        .unwrap();
+        assert_eq!((tall.width, tall.height), (578, 1730));
+        assert!((wide.scale - (1e6_f64 / (2999.0 * 999.0)).sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn plans_without_a_canvas_fail() {
+        let frames = [frame(1, 10, 10), frame(2, 10, 10)];
+        let options = StitchOptions::default();
+        assert!(matches!(
+            plan_canvas(&[], &[], &options),
+            Err(CoreError::EmptyRoll)
+        ));
+        assert!(plan_canvas(&frames, &[Homography::identity()], &options).is_err());
+        assert!(matches!(
+            plan_canvas(&frames[..1], &[Homography::identity()], &limits(0, 0)),
+            Err(CoreError::Compositing(_))
+        ));
+        let to_infinity =
+            Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.125, 0.0, -1.125]]);
+        assert!(matches!(
+            plan_canvas(&frames[..1], &[to_infinity], &options),
+            Err(CoreError::Homography(_))
+        ));
     }
 }

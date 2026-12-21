@@ -27,17 +27,18 @@ pub mod stitch;
 
 pub use edit::{
     normalized_rotation, rotation_is_identity, sample_color, suggest_film_base, ChannelLevels,
-    CropRect, CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve, TonePoint,
+    CropRect, CropSelection, CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve,
+    TonePoint, MIN_CROP_SIZE,
 };
 pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
 pub use geometry::{Homography, Point};
 pub use image::{GrayImage, RgbaImage};
 pub use metadata::PhotoMetadata;
-pub use naming::{default_name, file_stem, FILE_PREFIX, UNTITLED_ROLL};
+pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, Compositor, FeatureExtractor, FeatureMatcher, HomographyEstimator, ImageRepository,
-    LoadEstimate, LoadedImage, NoProgress, ProgressSink, Renderer, SaveOptions, SharedCompositor,
+    LoadEstimate, LoadedImage, NoProgress, ProgressSink, SaveOptions, SharedCompositor,
     SharedEstimator, SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
 };
 pub use quality::{laplacian_variance, FocusMap};
@@ -47,6 +48,7 @@ pub use roll::{
 };
 pub use scan::{fit_preview, PreviewCache, Scan};
 pub use stitch::{
-    ColorCurve, HomographyEstimate, ImagePlacement, PairDiagnostics, StitchDiagnostics,
-    StitchOptions, StitchProgress, StitchResult, StitchStage, WarpLayer, WarpOptions,
+    ColorCurve, HomographyEstimate, ImagePlacement, PairDiagnostics, RoughPlacement,
+    StitchDiagnostics, StitchOptions, StitchProgress, StitchResult, StitchStage, WarpLayer,
+    WarpOptions,
 };

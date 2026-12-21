@@ -1,0 +1,437 @@
+//! Writing photos and whole rolls.
+
+use std::path::{Component, Path, PathBuf};
+
+use stitch_application::RollService;
+use stitch_domain::{file_stem, CoreError, CoreResult, ImageLocator, RollItem, SaveOptions};
+
+use crate::view::{ExportEntry, PreviewTarget};
+use crate::workbench::Workbench;
+
+impl Workbench {
+    /// The files of the roll export, in list order.
+    pub fn export_plan(&self, extension: &str) -> Vec<ExportEntry> {
+        self.roll
+            .file_names(extension)
+            .into_iter()
+            .map(|(item, file_name)| {
+                let (ready, source) = match item {
+                    RollItem::Panorama(id) => {
+                        (self.panorama_result(id).is_some(), "Panorama".to_owned())
+                    }
+                    RollItem::Single(id) => (
+                        true,
+                        format!("Frame {}", self.roll.frame_number(id).unwrap_or_default()),
+                    ),
+                };
+                ExportEntry {
+                    item,
+                    file_name,
+                    ready,
+                    source,
+                }
+            })
+            .collect()
+    }
+
+    /// Writes every stitched panorama and every single photo into `folder`.
+    /// The caller creates the folder and confirms replacing files.
+    pub fn export_roll(
+        &self,
+        service: &RollService,
+        folder: &Path,
+        extension: &str,
+        options: &SaveOptions,
+    ) -> CoreResult<usize> {
+        if self.roll.is_empty() {
+            return Err(CoreError::EmptyRoll);
+        }
+        let plan: Vec<(ImageLocator, RollItem)> = self
+            .export_plan(extension)
+            .into_iter()
+            .filter(|entry| entry.ready)
+            .map(|entry| {
+                (
+                    ImageLocator::from(folder.join(&entry.file_name).as_path()),
+                    entry.item,
+                )
+            })
+            .collect();
+        // A refused file must not leave a partial roll behind.
+        for (locator, _) in &plan {
+            self.ensure_not_source(locator)?;
+        }
+        let mut written = 0;
+        for (locator, item) in plan {
+            let (developed, metadata) = match item {
+                RollItem::Single(id) => {
+                    let Some(image) = self.roll.get(id) else {
+                        continue;
+                    };
+                    (
+                        self.edits(id).develop(image.scan.decode()?.as_ref()),
+                        self.image_metadata(id),
+                    )
+                }
+                RollItem::Panorama(id) => {
+                    let Some(work) = self.work.get(&id) else {
+                        continue;
+                    };
+                    let Some(result) = &work.result else {
+                        continue;
+                    };
+                    (
+                        work.edits.develop(result.scan.decode()?.as_ref()),
+                        work.metadata.clone(),
+                    )
+                }
+            };
+            service.export_with_metadata_and_options(
+                &locator,
+                &developed,
+                Some(&metadata),
+                options,
+            )?;
+            written += 1;
+        }
+        log::info!(
+            "exported {written} file(s) of roll '{}' to {}",
+            self.roll.name(),
+            folder.display()
+        );
+        Ok(written)
+    }
+
+    pub fn can_export(&self) -> bool {
+        !self.is_busy() && (self.result().is_some() || self.selected.is_some())
+    }
+
+    pub fn export(&self, service: &RollService, locator: &ImageLocator) -> CoreResult<()> {
+        self.export_with_options(service, locator, &SaveOptions::default())
+    }
+
+    /// Writes the current preview with its edits to one file.
+    pub fn export_with_options(
+        &self,
+        service: &RollService,
+        locator: &ImageLocator,
+        options: &SaveOptions,
+    ) -> CoreResult<()> {
+        self.ensure_not_source(locator)?;
+        let unedited = self.full_image()?;
+        let image = self.current_edits().develop(&unedited);
+        service.export_with_metadata_and_options(
+            locator,
+            &image,
+            Some(&self.current_metadata()),
+            options,
+        )
+    }
+
+    /// Refuses a destination that is one of the loaded source files.
+    pub(crate) fn ensure_not_source(&self, locator: &ImageLocator) -> CoreResult<()> {
+        let target = comparable_path(locator.as_str());
+        if self
+            .roll
+            .images()
+            .iter()
+            .any(|image| comparable_path(image.locator.as_str()) == target)
+        {
+            return Err(CoreError::WouldOverwriteSource(locator.display_name()));
+        }
+        Ok(())
+    }
+
+    /// The file name Export Photo offers: the name the photo gets in the
+    /// roll export, or the name of the first roll item.
+    pub fn default_photo_name(&self, extension: &str) -> String {
+        let fallback = || format!("{}.{extension}", file_stem(1, None));
+        let item = match self.preview_target {
+            PreviewTarget::Image(id) => RollItem::Single(id),
+            PreviewTarget::Stitched => match self.active {
+                Some(id) => RollItem::Panorama(id),
+                None => return fallback(),
+            },
+        };
+        self.export_plan(extension)
+            .into_iter()
+            .find(|entry| entry.item == item)
+            .map_or_else(fallback, |entry| entry.file_name)
+    }
+
+    /// The folder an export starts in: the folder of the first scan.
+    pub fn default_export_folder(&self) -> Option<PathBuf> {
+        self.roll
+            .images()
+            .first()
+            .and_then(|image| Path::new(image.locator.as_str()).parent())
+            .map(Path::to_path_buf)
+    }
+
+    /// The folder a roll export writes to: one named after the roll in
+    /// `parent`.
+    pub fn export_folder(&self, parent: &Path) -> PathBuf {
+        parent.join(self.roll.folder_name())
+    }
+
+    /// Files of the roll export that already exist in `folder` and would be
+    /// replaced.
+    pub fn files_to_replace(
+        &self,
+        service: &RollService,
+        folder: &Path,
+        extension: &str,
+    ) -> Vec<String> {
+        self.export_plan(extension)
+            .into_iter()
+            .filter(|entry| {
+                entry.ready
+                    && service
+                        .repository()
+                        .exists(&ImageLocator::from(folder.join(&entry.file_name).as_path()))
+            })
+            .map(|entry| entry.file_name)
+            .collect()
+    }
+}
+
+/// Lexically normalized, case-folded path used to detect that two locators
+/// name the same file. Case folding errs toward refusing a write on
+/// case-insensitive file systems such as the macOS default.
+pub(crate) fn comparable_path(raw: &str) -> String {
+    let mut normalized = PathBuf::new();
+    for component in Path::new(raw).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push("..");
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use stitch_application::RollService;
+    use stitch_domain::{
+        CoreError, EditSettings, ImageLocator, PhotoMetadata, RgbaImage, SaveOptions,
+    };
+
+    use crate::fixtures::*;
+    use crate::*;
+    use std::path::PathBuf;
+    use stitch_domain::LoadedImage;
+
+    #[test]
+    fn export_plan_names_files_by_rank() {
+        let repo = repo_with(5);
+        let workbench = roll_with_named_panorama(&repo);
+        let plan: Vec<(String, bool, String)> = workbench
+            .export_plan("jpg")
+            .into_iter()
+            .map(|entry| (entry.file_name, entry.ready, entry.source))
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                (
+                    "FSC_001_Lake_at_Dusk.jpg".to_owned(),
+                    true,
+                    "Panorama".to_owned()
+                ),
+                ("FSC_002.jpg".to_owned(), false, "Panorama".to_owned()),
+                ("FSC_003.jpg".to_owned(), true, "Frame 5".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn roll_export_writes_only_ready_entries_at_default_quality() {
+        let repo = repo_with(5);
+        let workbench = roll_with_named_panorama(&repo);
+        let service = RollService::new(repo.clone());
+        let written = workbench
+            .export_roll(
+                &service,
+                Path::new("Roll 12"),
+                "jpg",
+                &SaveOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(written, 2);
+        let options = repo.saved_options.lock().unwrap();
+        assert_eq!(
+            *options,
+            [
+                ("Roll 12/FSC_001_Lake_at_Dusk.jpg".to_owned(), 95),
+                ("Roll 12/FSC_003.jpg".to_owned(), 95),
+            ]
+        );
+        assert!(matches!(
+            Workbench::new().export_roll(&service, Path::new("x"), "jpg", &SaveOptions::default()),
+            Err(CoreError::EmptyRoll)
+        ));
+    }
+
+    #[test]
+    fn export_refuses_to_overwrite_a_source_image() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        let service = RollService::new(repo.clone());
+        for name in ["image-0.png", "./IMAGE-0.png", "other/../image-0.png"] {
+            assert!(
+                matches!(
+                    workbench.export(&service, &ImageLocator::new(name)),
+                    Err(CoreError::WouldOverwriteSource(_))
+                ),
+                "{name} was not refused"
+            );
+        }
+        assert!(repo.saved.lock().unwrap().is_empty());
+        workbench
+            .export(&service, &ImageLocator::new("image-0-edited.png"))
+            .unwrap();
+    }
+
+    #[test]
+    fn roll_export_spares_sources_and_writes_nothing_when_refused() {
+        let repo = Arc::new(MemoryRepo::default());
+        for name in ["a/scan.png", "b/scan.png", "out/FSC_002.png"] {
+            repo.images.lock().unwrap().insert(
+                name.to_owned(),
+                LoadedImage {
+                    locator: ImageLocator::new(name),
+                    name: name.to_owned(),
+                    image: RgbaImage::filled(4, 4, [9, 9, 9, 255]),
+                    thumbnail: RgbaImage::filled(4, 4, [9, 9, 9, 255]),
+                    metadata: PhotoMetadata::default(),
+                    jpeg_quality: None,
+                },
+            );
+        }
+        let service = RollService::new(repo.clone());
+        let mut workbench = Workbench::new();
+        workbench
+            .add_images(
+                &service,
+                &[
+                    ImageLocator::new("a/scan.png"),
+                    ImageLocator::new("out/FSC_002.png"),
+                    ImageLocator::new("b/scan.png"),
+                ],
+            )
+            .unwrap();
+        assert!(matches!(
+            workbench.export_roll(&service, Path::new("out"), "png", &SaveOptions::default()),
+            Err(CoreError::WouldOverwriteSource(_))
+        ));
+        assert!(
+            repo.saved.lock().unwrap().is_empty(),
+            "a refused export must not write a partial roll"
+        );
+        assert_eq!(
+            workbench
+                .export_roll(
+                    &service,
+                    Path::new("export"),
+                    "png",
+                    &SaveOptions::default()
+                )
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn roll_export_writes_edited_single_photos() {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        workbench.update_edits(
+            workbench.selected().unwrap(),
+            EditSettings {
+                invert: true,
+                ..EditSettings::default()
+            },
+        );
+        let service = RollService::new(repo.clone());
+        let count = workbench
+            .export_roll(&service, Path::new("roll"), "png", &SaveOptions::default())
+            .unwrap();
+        assert_eq!(count, 2);
+        let saved = repo.saved.lock().unwrap();
+        assert_eq!(saved[0].0, "roll/FSC_001.png");
+        assert_eq!(saved[1].0, "roll/FSC_002.png");
+        assert_eq!(saved[0].1.pixel(0, 0)[0], 255);
+        assert_eq!(saved[1].1.pixel(0, 0)[0], 1);
+    }
+
+    #[test]
+    fn export_photo_offers_the_roll_export_name() {
+        let repo = repo_with(5);
+        let mut workbench = roll_with_named_panorama(&repo);
+        let lake = workbench.roll().panoramas()[0].id();
+        workbench.select_panorama(lake).unwrap();
+        assert_eq!(
+            workbench.default_photo_name("jpg"),
+            "FSC_001_Lake_at_Dusk.jpg"
+        );
+        let ids = frame_ids(&workbench);
+        workbench.select_image(ids[4]).unwrap();
+        assert_eq!(workbench.default_photo_name("tif"), "FSC_003.tif");
+        // A frame of a panorama is not in the roll export.
+        workbench.select_image(ids[0]).unwrap();
+        assert_eq!(workbench.default_photo_name("png"), "FSC_001.png");
+        assert_eq!(Workbench::new().default_photo_name("webp"), "FSC_001.webp");
+    }
+
+    #[test]
+    fn a_roll_exports_next_to_its_scans_into_a_folder_named_after_it() {
+        let (mut workbench, _) =
+            workbench_with_frame("/scans/2024/negative.png", RgbaImage::filled(8, 8, [1; 4]));
+        assert_eq!(
+            workbench.default_export_folder(),
+            Some(PathBuf::from("/scans/2024"))
+        );
+        assert_eq!(Workbench::new().default_export_folder(), None);
+        workbench.rename_roll("Roll 12: Lake");
+        assert_eq!(
+            workbench.export_folder(Path::new("/prints")),
+            PathBuf::from("/prints/Roll 12 Lake")
+        );
+    }
+
+    #[test]
+    fn only_ready_files_that_exist_would_be_replaced() {
+        let repo = repo_with(5);
+        let workbench = roll_with_named_panorama(&repo);
+        let service = RollService::new(repo.clone());
+        let folder = Path::new("/prints/Roll");
+        assert!(workbench
+            .files_to_replace(&service, folder, "jpg")
+            .is_empty());
+        for name in ["FSC_001_Lake_at_Dusk.jpg", "FSC_002.jpg", "FSC_003.png"] {
+            repo.saved.lock().unwrap().push((
+                format!("/prints/Roll/{name}"),
+                RgbaImage::filled(1, 1, [0; 4]),
+            ));
+        }
+        // FSC_002 is not stitched, so the export does not write it.
+        assert_eq!(
+            workbench.files_to_replace(&service, folder, "jpg"),
+            ["FSC_001_Lake_at_Dusk.jpg"]
+        );
+        assert_eq!(
+            workbench.files_to_replace(&service, folder, "png"),
+            ["FSC_003.png"]
+        );
+    }
+}

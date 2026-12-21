@@ -254,18 +254,6 @@ impl Roll {
         self.name = UNTITLED_ROLL.to_owned();
     }
 
-    /// Replaces the scan of a frame (used by tests and future crop tools).
-    pub fn replace_image(&mut self, id: ImageId, image: RgbaImage) -> CoreResult<()> {
-        let source = self
-            .frames
-            .iter_mut()
-            .find(|image| image.id == id)
-            .ok_or(CoreError::UnknownImage(id.0))?;
-        source.thumbnail = Arc::new(image.thumbnail(320));
-        source.scan = Scan::decoded(image);
-        Ok(())
-    }
-
     /// Panoramas in list order.
     pub fn panoramas(&self) -> &[Panorama] {
         &self.panoramas

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui;
 use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits};
 
-use super::form_row;
+use crate::widgets::form_row;
 
 const LIMIT_CHOICES_MIB: [u64; 7] = [1024, 2048, 3072, 4096, 6144, 8192, 16_384];
 const PREVIEW_SIZE_CHOICES: [u32; 5] = [1024, 2048, 3072, 4096, 6144];
@@ -26,7 +26,7 @@ impl Settings {
     }
 
     /// Shows the Memory section. Returns true when a value changed.
-    pub fn memory_section(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn memory_section(&mut self, ui: &mut egui::Ui) -> bool {
         let automatic_memory = self.automatic_memory;
         let memory = &mut self.config.memory;
         let before = memory.clone();

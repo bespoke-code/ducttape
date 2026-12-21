@@ -5,6 +5,8 @@
 //! `FSC_001_Lake_at_Dusk`. The rank does not depend on names, so an unnamed
 //! second item stays `FSC_002` when the first and third items have names.
 
+use std::cmp::Ordering;
+
 /// Prefix of exported photos: Film Stills Camera, after the DSC prefix of
 /// digital still cameras.
 pub const FILE_PREFIX: &str = "FSC";
@@ -13,7 +15,7 @@ pub const FILE_PREFIX: &str = "FSC";
 pub const UNTITLED_ROLL: &str = "Untitled Roll";
 
 /// `FSC_001`: the default name of the roll item at `rank`, counted from 1.
-pub fn default_name(rank: usize) -> String {
+pub(crate) fn default_name(rank: usize) -> String {
     format!("{FILE_PREFIX}_{rank:03}")
 }
 
@@ -38,6 +40,50 @@ pub fn folder_name(roll_name: &str) -> String {
     } else {
         name
     }
+}
+
+/// Orders file names as Finder does: case is ignored and digit runs
+/// compare by value, so FSC_9 comes before FSC_10. Scans import in this
+/// order, so it decides their frame numbers.
+pub fn compare_names(left: &str, right: &str) -> Ordering {
+    let mut left_chars = left.chars().flat_map(char::to_lowercase).peekable();
+    let mut right_chars = right.chars().flat_map(char::to_lowercase).peekable();
+    loop {
+        match (left_chars.peek().copied(), right_chars.peek().copied()) {
+            (None, None) => return left.cmp(right),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(l), Some(r)) if l.is_ascii_digit() && r.is_ascii_digit() => {
+                let left_number = take_digits(&mut left_chars);
+                let right_number = take_digits(&mut right_chars);
+                let left_value = left_number.trim_start_matches('0');
+                let right_value = right_number.trim_start_matches('0');
+                let order = left_value
+                    .len()
+                    .cmp(&right_value.len())
+                    .then_with(|| left_value.cmp(right_value))
+                    .then_with(|| left_number.len().cmp(&right_number.len()));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(l), Some(r)) => {
+                if l != r {
+                    return l.cmp(&r);
+                }
+                left_chars.next();
+                right_chars.next();
+            }
+        }
+    }
+}
+
+fn take_digits(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> String {
+    let mut digits = String::new();
+    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+        digits.push(digit);
+    }
+    digits
 }
 
 /// Drops characters that file systems refuse and replaces each run of white
@@ -80,5 +126,36 @@ mod tests {
         assert_eq!(file_stem(3, Some("a/b: c")), "FSC_003_a_b_c");
         assert_eq!(folder_name("Roll 12/2024"), "Roll 12 2024");
         assert_eq!(folder_name(" .. "), UNTITLED_ROLL);
+    }
+
+    #[test]
+    fn frame_names_sort_by_number() {
+        let mut names = [
+            "FSC_10.jpg",
+            "fsc_9.jpg",
+            "FSC_009.jpg",
+            "Frame 2",
+            "frame 1",
+        ];
+        names.sort_by(|left, right| compare_names(left, right));
+        assert_eq!(
+            names,
+            [
+                "frame 1",
+                "Frame 2",
+                "fsc_9.jpg",
+                "FSC_009.jpg",
+                "FSC_10.jpg"
+            ]
+        );
+        assert_eq!(compare_names("Roll", "roll"), Ordering::Less);
+        assert_eq!(compare_names("roll", "Roll"), Ordering::Greater);
+        assert_eq!(compare_names("scan", "scan"), Ordering::Equal);
+        assert_eq!(compare_names("scan", "scan 2"), Ordering::Less);
+        assert_eq!(compare_names("scan 2", "scan"), Ordering::Greater);
+        assert_eq!(compare_names("a", "B"), Ordering::Less);
+        assert_eq!(compare_names("frame 12b", "frame 12a"), Ordering::Greater);
+        assert_eq!(compare_names("frame 100", "frame 99"), Ordering::Greater);
+        assert_eq!(compare_names("frame 0", "frame 00"), Ordering::Less);
     }
 }

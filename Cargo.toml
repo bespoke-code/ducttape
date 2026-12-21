@@ -55,6 +55,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
 wgpu = "30.0"
 bytemuck = { version = "1.23", features = ["derive"] }
 tempfile = "3"
+kamadak-exif = "0.6"
 mimalloc = "0.1.52"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 
@@ -65,6 +66,17 @@ opt-level = 1
 opt-level = 2
 
 [profile.test]
+opt-level = 2
+
+# Mutation testing rebuilds the mutated crate for every mutant: compile the
+# workspace crates fast and keep dependencies optimized for the tests.
+[profile.mutants]
+inherits = "test"
+opt-level = 0
+debug = "none"
+incremental = false
+
+[profile.mutants.package."*"]
 opt-level = 2
 
 [profile.release]

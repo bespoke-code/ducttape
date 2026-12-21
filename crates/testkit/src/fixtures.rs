@@ -57,10 +57,6 @@ pub fn textured_gray(width: u32, height: u32, seed: u64) -> GrayImage {
     textured_rgba(width, height, seed).to_gray()
 }
 
-pub fn solid_rgba(width: u32, height: u32, color: [u8; 4]) -> RgbaImage {
-    RgbaImage::filled(width, height, color)
-}
-
 /// Warps `input` into a new `width`x`height` image through `homography`
 /// (source -> output). Uncovered pixels use `background`.
 pub fn warp_rgba(

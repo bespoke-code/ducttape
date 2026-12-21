@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # `git pull --rebase` ends here instead of in post-merge.
 [ "${1:-}" = rebase ] && [[ "${GIT_REFLOG_ACTION:-}" == pull* ]] || exit 0
-cd "$(git rev-parse --show-toplevel)" && just clean-merged || true
+cd "$(git rev-parse --show-toplevel)" && { just clean-merged; just clean-mutants; } || true

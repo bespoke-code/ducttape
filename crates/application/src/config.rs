@@ -108,7 +108,7 @@ impl MemoryConfig {
 
 impl MemoryLimits {
     /// The limits of the default settings with `total` bytes of memory.
-    pub fn with_total(total: u64) -> Self {
+    pub(crate) fn with_total(total: u64) -> Self {
         MemoryConfig::default().limits(total)
     }
 }

@@ -43,7 +43,7 @@ fn in_memory_extractor_satisfies_contract() {
 
 #[test]
 fn ratio_matcher_satisfies_contract() {
-    feature_matcher_contract(&RatioMatcher::default());
+    feature_matcher_contract(&RatioMatcher);
 }
 
 #[test]

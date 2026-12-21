@@ -432,6 +432,155 @@ impl CropRect {
     }
 }
 
+/// A crop as the user draws it: each edge is a fraction of the rotated
+/// photo, from 0 at the left or top to 1 at the right or bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropSelection {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// Smallest crop side in pixels. A smaller selection keeps the old crop.
+pub const MIN_CROP_SIZE: u32 = 8;
+
+impl CropSelection {
+    /// The whole photo.
+    pub const FULL: Self = Self {
+        left: 0.0,
+        top: 0.0,
+        right: 1.0,
+        bottom: 1.0,
+    };
+
+    /// The selection of `crop` in a rotated photo of `size` pixels.
+    pub fn of_crop(crop: CropRect, (width, height): (u32, u32)) -> Self {
+        let width = width.max(1) as f32;
+        let height = height.max(1) as f32;
+        Self {
+            left: crop.x as f32 / width,
+            top: crop.y as f32 / height,
+            right: (crop.x + crop.width) as f32 / width,
+            bottom: (crop.y + crop.height) as f32 / height,
+        }
+    }
+
+    /// The crop in pixels of a rotated photo of `size` pixels, or `None`
+    /// when a side is shorter than [`MIN_CROP_SIZE`].
+    pub fn to_crop(self, (source_width, source_height): (u32, u32)) -> Option<CropRect> {
+        let width = source_width.max(1) as f32;
+        let height = source_height.max(1) as f32;
+        let left = (self.left.clamp(0.0, 1.0) * width).round() as u32;
+        let top = (self.top.clamp(0.0, 1.0) * height).round() as u32;
+        let right = (self.right.clamp(0.0, 1.0) * width).round() as u32;
+        let bottom = (self.bottom.clamp(0.0, 1.0) * height).round() as u32;
+        let x = left.min(source_width.saturating_sub(1));
+        let y = top.min(source_height.saturating_sub(1));
+        let width = right.saturating_sub(x);
+        let height = bottom.saturating_sub(y);
+        (width >= MIN_CROP_SIZE && height >= MIN_CROP_SIZE).then_some(CropRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// The selection after the photo mirrors on `flip`.
+    pub fn flipped(self, flip: Flip) -> Self {
+        match flip {
+            Flip::Horizontal => Self {
+                left: 1.0 - self.right,
+                right: 1.0 - self.left,
+                ..self
+            },
+            Flip::Vertical => Self {
+                top: 1.0 - self.bottom,
+                bottom: 1.0 - self.top,
+                ..self
+            },
+        }
+    }
+
+    /// The selection after the photo turns from `before` to `after` degrees
+    /// clockwise, as the viewer sees it. `photo_size` is the size before
+    /// any rotation. The selection keeps its size in photo pixels and
+    /// shrinks only to stay inside the turned photo, so it has no empty
+    /// corners.
+    pub fn turned(self, (photo_width, photo_height): (u32, u32), before: f32, after: f32) -> Self {
+        let canvas = |degrees: f32| {
+            let (width, height) = RgbaImage::rotated_dimensions(photo_width, photo_height, degrees);
+            (width as f32, height as f32)
+        };
+        let (old_canvas, new_canvas) = (canvas(before), canvas(after));
+        let delta = (after - before).to_radians();
+        let (sin, cos) = delta.sin_cos();
+        let offset = (
+            ((self.left + self.right) * 0.5 - 0.5) * old_canvas.0,
+            ((self.top + self.bottom) * 0.5 - 0.5) * old_canvas.1,
+        );
+        let mut center = (
+            offset.0 * cos - offset.1 * sin,
+            offset.0 * sin + offset.1 * cos,
+        );
+        let mut size = (
+            (self.right - self.left) * old_canvas.0,
+            (self.bottom - self.top) * old_canvas.1,
+        );
+        if ((after - before) / 90.0).round().rem_euclid(2.0) == 1.0 {
+            size = (size.1, size.0);
+        }
+
+        let (sin, cos) = after.to_radians().sin_cos();
+        let half_photo = (
+            photo_width as f32 / 2.0 + 0.5,
+            photo_height as f32 / 2.0 + 0.5,
+        );
+        let inside = |(x, y): (f32, f32)| {
+            let across = x * cos + y * sin;
+            let down = -x * sin + y * cos;
+            across.abs() <= half_photo.0 && down.abs() <= half_photo.1
+        };
+        let corners_inside = |center: (f32, f32), size: (f32, f32)| {
+            let half = (size.0 / 2.0, size.1 / 2.0);
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .into_iter()
+                .all(|(x, y)| inside((center.0 + x * half.0, center.1 + y * half.1)))
+        };
+        // The turned photo is convex and holds the canvas centre, so a binary
+        // search finds the largest fitting step.
+        let largest = |fits: &dyn Fn(f32) -> bool| {
+            if fits(1.0) {
+                return 1.0;
+            }
+            let (mut low, mut high) = (0.0_f32, 1.0_f32);
+            for _ in 0..24 {
+                let middle = (low + high) / 2.0;
+                if fits(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        let step = largest(&|step| inside((center.0 * step, center.1 * step)));
+        center = (center.0 * step, center.1 * step);
+        let step = largest(&|step| corners_inside(center, (size.0 * step, size.1 * step)));
+        size = (size.0 * step, size.1 * step);
+
+        let edge =
+            |center: f32, half: f32, canvas: f32| (0.5 + (center + half) / canvas).clamp(0.0, 1.0);
+        Self {
+            left: edge(center.0, -size.0 / 2.0, new_canvas.0),
+            top: edge(center.1, -size.1 / 2.0, new_canvas.1),
+            right: edge(center.0, size.0 / 2.0, new_canvas.0),
+            bottom: edge(center.1, size.1 / 2.0, new_canvas.1),
+        }
+    }
+}
+
 /// Normalizes a clockwise angle into `0..360`.
 pub fn normalized_rotation(degrees: f32) -> f32 {
     if !degrees.is_finite() {
@@ -517,7 +666,7 @@ impl EditSettings {
     }
 
     /// True when rotation and flips leave the photo as it is.
-    pub fn orientation_is_identity(&self) -> bool {
+    pub(crate) fn orientation_is_identity(&self) -> bool {
         rotation_is_identity(self.rotation) && !self.flip_horizontal && !self.flip_vertical
     }
 
@@ -663,21 +812,6 @@ impl EditSettings {
     /// for display. Rotation and cropping are ignored.
     pub fn develop_tone(&self, image: &RgbaImage) -> RgbaImage {
         self.develop_exact(image)
-    }
-
-    /// Applies all adjustments and limits the longest side for display.
-    pub fn develop_preview(&self, image: &RgbaImage, max_dimension: u32) -> RgbaImage {
-        let prepared = self.prepared(image);
-        let max_side = prepared.as_ref().width().max(prepared.as_ref().height());
-        let fitted = if max_dimension > 0 && max_side > max_dimension {
-            Cow::Owned(prepared.as_ref().resized_to_fit(max_dimension))
-        } else {
-            prepared
-        };
-        if self.is_identity() {
-            return fitted.into_owned();
-        }
-        self.develop_exact(fitted.as_ref())
     }
 
     /// The source image after rotation and flips, without the crop.
@@ -1095,7 +1229,7 @@ mod tests {
         let image = patterned_image(3072, 2048);
         let settings = representative_settings(0.3, 0.35);
         let best = best_of(6, || {
-            black_box(settings.develop_preview(&image, 3072));
+            black_box(settings.develop(&image));
         });
         assert!(
             best < FRAME_BUDGET,
@@ -1374,6 +1508,13 @@ mod tests {
         );
         let corner = sample_color(&image, 0, 0, 0);
         assert_eq!(corner, None);
+        let beyond = sample_color(&image, 9, 9, 1).expect("clamped to the last pixel");
+        assert_eq!(beyond, [90.0 / (4.0 * 255.0); 3]);
+        let tinted = RgbaImage::from_fn(4, 1, |x, _| [10 * x as u8, 51, 255, 255]);
+        assert_eq!(
+            sample_color(&tinted, 0, 0, 1),
+            Some([5.0 / 255.0, 0.2, 1.0])
+        );
     }
 
     #[test]
@@ -1521,17 +1662,28 @@ mod tests {
     }
 
     #[test]
-    fn suggested_film_base_follows_the_bright_border() {
+    fn suggested_film_base_is_the_bright_end_of_the_border() {
+        // A 100 x 80 scan has a border band two pixels wide. Every band pixel
+        // has its own color; the inside and one hidden corner pixel are white
+        // and must not count.
         let image = RgbaImage::from_fn(100, 80, |x, y| {
-            if x < 8 || y < 8 || x >= 92 || y >= 72 {
-                [190, 120, 60, 255]
-            } else {
-                [30, 20, 10, 255]
+            let in_band = x < 2 || y < 2 || x + 2 >= 100 || y + 2 >= 80;
+            match (x, y) {
+                (0, 0) => [255, 255, 255, 0],
+                _ if in_band => [
+                    ((x * 7 + y * 13) % 251) as u8,
+                    ((x * 3 + y * 5) % 251) as u8,
+                    ((x * 11 + y * 2) % 251) as u8,
+                    255,
+                ],
+                _ => [255, 255, 255, 255],
             }
         });
-        let base = suggest_film_base(&image);
-        assert!(base[0] > base[1] && base[1] > base[2]);
-        assert!(base[0] >= 180);
+        assert_eq!(suggest_film_base(&image), [220, 217, 217]);
+        assert_eq!(
+            suggest_film_base(&RgbaImage::filled(4, 4, [9, 9, 9, 0])),
+            [0, 0, 0]
+        );
     }
 
     #[test]
@@ -1554,42 +1706,86 @@ mod tests {
         }
     }
 
-    #[test]
-    fn curve_inverts_values() {
+    fn curve(points: &[(f32, f32)]) -> ToneCurve {
         let mut curve = ToneCurve::default();
-        curve.set_points(vec![
-            CurvePoint { x: 0.0, y: 1.0 },
-            CurvePoint { x: 1.0, y: 0.0 },
-        ]);
-        assert!((curve.evaluate(0.0) - 1.0).abs() < 1e-5);
-        assert!((curve.evaluate(1.0) - 0.0).abs() < 1e-5);
-        assert!((curve.evaluate(0.5) - 0.5).abs() < 1e-5);
+        curve.set_points(points.iter().map(|&(x, y)| CurvePoint { x, y }).collect());
+        curve
+    }
+
+    fn assert_all_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
     }
 
     #[test]
-    fn curve_midpoint_lifts_the_midtones() {
-        let mut curve = ToneCurve::default();
-        curve.set_points(vec![
-            CurvePoint { x: 0.0, y: 0.0 },
-            CurvePoint { x: 0.5, y: 0.75 },
-            CurvePoint { x: 1.0, y: 1.0 },
-        ]);
-        assert!((curve.evaluate(0.5) - 0.75).abs() < 1e-5);
-        assert!(curve.evaluate(0.25) > 0.25 && curve.evaluate(0.25) < 0.75);
+    fn tangents_average_the_secants_and_stay_monotone() {
+        assert_all_close(
+            &curve(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]).tangents(),
+            &[0.5, 1.0, 1.5],
+        );
+        assert_all_close(
+            &curve(&[(0.0, 0.0), (0.5, 0.6), (1.0, 0.4)]).tangents(),
+            &[1.2, 0.0, -0.4],
+        );
+        let plateau = curve(&[(0.0, 0.0), (0.5, 0.5), (0.75, 0.5), (1.0, 1.0)]);
+        assert_all_close(&plateau.tangents(), &[1.0, 0.0, 0.0, 2.0]);
+        let steep = curve(&[(0.0, 0.0), (0.1, 0.9), (1.0, 1.0)]);
+        assert_all_close(&steep.tangents(), &[9.0, 0.333_234_2, 0.008_127_66]);
     }
 
     #[test]
-    fn curve_points_are_sorted_and_clamped() {
-        let mut curve = ToneCurve::default();
-        curve.set_points(vec![
-            CurvePoint { x: 2.0, y: -1.0 },
-            CurvePoint { x: -1.0, y: 2.0 },
-            CurvePoint { x: 0.5, y: 0.5 },
-        ]);
-        let points = curve.points();
-        assert!(points.windows(2).all(|pair| pair[0].x <= pair[1].x));
-        assert!(points.iter().all(|point| (0.0..=1.0).contains(&point.x)));
-        assert!(points.iter().all(|point| (0.0..=1.0).contains(&point.y)));
+    fn curves_interpolate_with_cubic_hermite_segments() {
+        let rising = curve(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]);
+        let values: Vec<f32> = [-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0]
+            .map(|x| rising.evaluate(x))
+            .to_vec();
+        assert_all_close(&values, &[0.0, 0.0, 0.093_75, 0.25, 0.593_75, 1.0, 1.0]);
+        let inverted = curve(&[(0.0, 1.0), (1.0, 0.0)]);
+        assert_all_close(
+            &[0.0, 0.5, 1.0].map(|x| inverted.evaluate(x)),
+            &[1.0, 0.5, 0.0],
+        );
+        let inset = curve(&[(0.2, 0.3), (0.8, 0.6)]);
+        assert_all_close(
+            &[0.1, 0.2, 0.5, 0.8, 0.9].map(|x| inset.evaluate(x)),
+            &[0.3, 0.3, 0.45, 0.6, 0.6],
+        );
+    }
+
+    #[test]
+    fn curve_points_are_clamped_sorted_and_merged() {
+        let points = |curve: &ToneCurve| {
+            curve
+                .points()
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>()
+        };
+        let messy = curve(&[(2.0, -1.0), (-1.0, 2.0), (0.5, 0.5), (0.50005, 0.9)]);
+        assert_eq!(points(&messy), [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)]);
+        assert_eq!(
+            points(&curve(&[(0.3, 0.3), (0.30001, 0.9)])),
+            [(0.0, 0.0), (1.0, 1.0)]
+        );
+        let mut edited = messy.clone();
+        edited.reset();
+        assert!(edited.is_identity() && !messy.is_identity());
+    }
+
+    #[test]
+    fn only_the_straight_diagonal_is_an_identity_curve() {
+        assert!(curve(&[(0.00005, 0.0), (1.0, 0.99995)]).is_identity());
+        for bent in [
+            [(0.001, 0.0), (1.0, 1.0)],
+            [(0.0, 0.001), (1.0, 1.0)],
+            [(0.0, 0.0), (0.999, 1.0)],
+            [(0.0, 0.0), (1.0, 0.999)],
+        ] {
+            assert!(!curve(&bent).is_identity(), "{bent:?}");
+        }
+        assert!(!curve(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]).is_identity());
     }
 
     #[test]
@@ -1779,5 +1975,178 @@ mod tests {
             let label = if monochrome { "monochrome" } else { "color" };
             assert_histograms_close(&sequential, &parallel, label);
         }
+    }
+}
+#[cfg(test)]
+mod crop_selection_tests {
+    use super::*;
+
+    fn selection(left: f32, top: f32, right: f32, bottom: f32) -> CropSelection {
+        CropSelection {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[track_caller]
+    fn assert_near(actual: CropSelection, expected: CropSelection) {
+        let edges = |s: CropSelection| [s.left, s.top, s.right, s.bottom];
+        for (a, e) in edges(actual).into_iter().zip(edges(expected)) {
+            assert!((a - e).abs() < 1e-6, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn a_quarter_turn_moves_the_selection_with_the_photo() {
+        let left_half = selection(0.0, 0.0, 0.5, 1.0);
+        assert_near(
+            left_half.turned((200, 100), 0.0, 90.0),
+            selection(0.0, 0.0, 1.0, 0.5),
+        );
+        let part = selection(0.1, 0.25, 0.7, 0.75);
+        assert_near(
+            part.turned((200, 100), 0.0, 270.0),
+            selection(0.25, 0.3, 0.75, 0.9),
+        );
+        assert_near(
+            part.turned((200, 100), 90.0, 0.0),
+            selection(0.25, 0.3, 0.75, 0.9),
+        );
+        assert_eq!(
+            CropSelection::FULL.turned((200, 100), 90.0, 180.0),
+            CropSelection::FULL
+        );
+    }
+
+    #[test]
+    fn straightening_shrinks_the_selection_to_the_turned_photo() {
+        let turned = |angle| CropSelection::FULL.turned((300, 200), 0.0, angle);
+        assert_near(
+            turned(2.5),
+            selection(0.040198684, 0.05674866, 0.9598013, 0.9432514),
+        );
+        assert_near(
+            turned(357.0),
+            selection(0.048532903, 0.066031635, 0.9514671, 0.93396837),
+        );
+        assert_near(
+            turned(30.0),
+            selection(0.2401548, 0.3074625, 0.7598452, 0.6925375),
+        );
+        assert_near(
+            turned(92.0),
+            selection(0.044971734, 0.033114314, 0.9550283, 0.9668857),
+        );
+    }
+
+    #[test]
+    fn a_small_turn_keeps_a_small_selection_in_place() {
+        let centre = selection(0.4, 0.4, 0.6, 0.6);
+        // 80 of 407 canvas pixels, the same 80 photo pixels as before.
+        assert_near(
+            centre.turned((400, 400), 0.0, 1.0),
+            selection(0.4017199, 0.4017199, 0.59828013, 0.59828013),
+        );
+    }
+
+    #[test]
+    fn an_off_centre_selection_turns_around_the_photo_centre() {
+        let corner = selection(0.1, 0.2, 0.3, 0.5);
+        assert_near(
+            corner.turned((400, 300), 0.0, 5.0),
+            selection(0.13383207, 0.19973817, 0.32206738, 0.46919924),
+        );
+        assert_near(
+            selection(0.6, 0.1, 0.9, 0.3).turned((400, 300), 0.0, 350.0),
+            selection(0.5512386, 0.127404, 0.8202969, 0.29178756),
+        );
+        // A quarter turn from a straightened photo swaps the sides too.
+        assert_near(
+            corner.turned((400, 300), 10.0, 100.0),
+            selection(0.5, 0.099999994, 0.8000001, 0.3),
+        );
+        assert_near(
+            corner.turned((400, 300), 30.0, 120.0),
+            selection(0.57786804, 0.151912, 0.72213197, 0.24808797),
+        );
+    }
+
+    #[test]
+    fn a_selection_that_leaves_the_turned_photo_moves_back_in() {
+        assert_near(
+            selection(0.0, 0.0, 0.2, 0.2).turned((400, 300), 0.0, 45.0),
+            selection(0.40551502, 0.050227016, 0.48020512, 0.1498138),
+        );
+    }
+
+    #[test]
+    fn a_flip_mirrors_the_selection() {
+        let part = selection(0.1, 0.2, 0.4, 0.9);
+        assert_near(
+            part.flipped(Flip::Horizontal),
+            selection(0.6, 0.2, 0.9, 0.9),
+        );
+        assert_near(part.flipped(Flip::Vertical), selection(0.1, 0.1, 0.4, 0.8));
+    }
+
+    #[test]
+    fn a_selection_becomes_whole_pixels() {
+        let crop = CropRect {
+            x: 100,
+            y: 50,
+            width: 400,
+            height: 300,
+        };
+        let part = CropSelection::of_crop(crop, (1000, 600));
+        assert_near(part, selection(0.1, 0.083333336, 0.5, 0.5833333));
+        assert_eq!(part.to_crop((1000, 600)), Some(crop));
+        assert_eq!(
+            selection(0.1, 0.2, 0.4, 0.9).to_crop((1001, 333)),
+            Some(CropRect {
+                x: 100,
+                y: 67,
+                width: 300,
+                height: 233,
+            })
+        );
+        assert_near(
+            CropSelection::of_crop(
+                CropRect {
+                    x: 0,
+                    y: 0,
+                    width: 3,
+                    height: 3,
+                },
+                (0, 0),
+            ),
+            selection(0.0, 0.0, 3.0, 3.0),
+        );
+    }
+
+    #[test]
+    fn a_selection_stays_in_the_photo_and_keeps_a_minimum_size() {
+        assert_eq!(
+            selection(-0.5, 0.0, 1.5, 1.0).to_crop((1000, 1000)),
+            Some(CropRect {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 1000,
+            })
+        );
+        assert_eq!(selection(-0.5, 0.2, 1.5, 0.205).to_crop((1000, 1000)), None);
+        assert_eq!(
+            selection(0.0, 0.0, 0.008, 0.008).to_crop((1000, 1000)),
+            Some(CropRect {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+            })
+        );
+        assert_eq!(selection(0.0, 0.0, 0.007, 1.0).to_crop((1000, 1000)), None);
+        assert_eq!(selection(0.995, 0.0, 1.0, 1.0).to_crop((1000, 1000)), None);
     }
 }

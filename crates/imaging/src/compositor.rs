@@ -104,7 +104,7 @@ impl PreparedLayer {
         if self.crop <= 0.0 {
             return 0.0;
         }
-        let Some((x, y)) = inverse_point(&self.inverse, canvas_x, canvas_y) else {
+        let Some(Point { x, y }) = self.inverse.transform(Point::new(canvas_x, canvas_y)) else {
             return 0.0;
         };
         let width = self.image.width() as f64;
@@ -159,8 +159,10 @@ impl Compositor for BilinearCompositor {
                     touched_start = touched_start.min(start_x as usize);
                     touched_end = touched_end.max(end_x as usize + 1);
                     for x in start_x..=end_x {
-                        let Some((sample_x, sample_y)) =
-                            inverse_point(&layer.inverse, x as f64, y as f64)
+                        let Some(Point {
+                            x: sample_x,
+                            y: sample_y,
+                        }) = layer.inverse.transform(Point::new(x as f64, y as f64))
                         else {
                             continue;
                         };
@@ -328,21 +330,6 @@ fn convex_outline(
     (positive || negative).then_some(*corners)
 }
 
-fn inverse_point(inverse: &Homography, x: f64, y: f64) -> Option<(f64, f64)> {
-    let m = &inverse.m;
-    let w = m[6] * x + m[7] * y + m[8];
-    if !w.is_finite() || w.abs() < 1e-12 {
-        return None;
-    }
-    let sx = (m[0] * x + m[1] * y + m[2]) / w;
-    let sy = (m[3] * x + m[4] * y + m[5]) / w;
-    if sx.is_finite() && sy.is_finite() {
-        Some((sx, sy))
-    } else {
-        None
-    }
-}
-
 /// A tiny floor keeps the outermost valid pixels from disappearing entirely
 /// while retaining a smooth transition toward the image boundary.
 fn feather_weight(distance: f64, feather: f64) -> f32 {
@@ -352,12 +339,6 @@ fn feather_weight(distance: f64, feather: f64) -> f32 {
     let t = (distance / feather).clamp(0.0, 1.0);
     let smooth = t * t * (3.0 - 2.0 * t);
     (0.02 + 0.98 * smooth) as f32
-}
-
-/// Maps a canvas point back into a source image. Exposed for tests of the
-/// compositor geometry.
-pub fn canvas_to_source(homography: &Homography, canvas: Point) -> Option<Point> {
-    homography.inverse()?.transform(canvas)
 }
 
 #[cfg(test)]
@@ -566,6 +547,78 @@ mod tests {
             (actual - sharp_value).abs() < (actual - soft_value).abs() * 0.5,
             "output {actual:.1} should follow sharp {sharp_value:.1}, not soft {soft_value:.1}"
         );
+    }
+
+    fn prepared(image: RgbaImage, transform: Homography, canvas: (u32, u32)) -> PreparedLayer {
+        let options = options(canvas.0, canvas.1);
+        prepare_layers(&[layer(image, transform)], &options)
+            .unwrap()
+            .remove(0)
+    }
+
+    #[test]
+    fn rows_span_the_columns_between_the_outline_edges() {
+        // A sheared 11 x 11 frame has the corners (10, 5), (20, 5), (25, 15)
+        // and (15, 15). Spans widen by a pixel and stay inside the bounds.
+        let shear = Homography::from_rows([[1.0, 0.5, 10.0], [0.0, 1.0, 5.0], [0.0, 0.0, 1.0]]);
+        let layer = prepared(RgbaImage::filled(11, 11, [9; 4]), shear, (40, 30));
+        let spans: Vec<_> = [4, 5, 10, 15, 16].map(|row| layer.row_span(row)).to_vec();
+        assert_eq!(
+            spans,
+            [None, Some((10, 21)), Some((11, 24)), Some((14, 25)), None]
+        );
+        let unclipped = PreparedLayer {
+            outline: None,
+            ..layer
+        };
+        assert_eq!(unclipped.row_span(10), Some((10, 25)));
+    }
+
+    #[test]
+    fn only_outlines_that_stay_in_front_of_the_camera_are_convex() {
+        let corners = [Point::new(0.0, 0.0); 4];
+        let outline =
+            |m: [[f64; 3]; 3]| convex_outline(&Homography::from_rows(m), &corners, 11, 11);
+        assert!(outline([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).is_some());
+        assert!(outline([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]).is_some());
+        assert!(outline([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.2, 0.0, -1.0]]).is_none());
+        assert!(outline([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -0.2, 1.0]]).is_none());
+    }
+
+    #[test]
+    fn coverage_ramps_up_over_one_crop_band_inside_the_edge() {
+        // A 101 x 101 frame has a crop band of 2.02 pixels.
+        let image = RgbaImage::filled(101, 101, [9, 9, 9, 255]);
+        let layer = prepared(image, Homography::identity(), (101, 101));
+        let coverage = |x, y| layer.coverage(x, y);
+        for (x, y, expected) in [
+            (50.0, 50.0, 1.0),
+            (0.0, 50.0, 0.0),
+            (3.03, 50.0, 0.5),
+            (50.0, 3.03, 0.5),
+            (96.97, 50.0, 0.5),
+            (50.0, 96.97, 0.5),
+            (-1.0, 50.0, 0.0),
+            (50.0, 100.5, 0.0),
+        ] {
+            assert!(
+                (coverage(x, y) - expected).abs() < 1e-9,
+                "({x}, {y}) -> {}",
+                coverage(x, y)
+            );
+        }
+        let hole = RgbaImage::from_fn(101, 101, |x, _| [9, 9, 9, if x == 50 { 0 } else { 255 }]);
+        assert_eq!(
+            prepared(hole, Homography::identity(), (101, 101)).coverage(50.0, 50.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn feathering_rises_smoothly_from_a_small_floor() {
+        let weights = [-1.0, 0.0, 5.0, 10.0, 20.0].map(|distance| feather_weight(distance, 10.0));
+        assert_eq!(weights, [0.02, 0.02, 0.51, 1.0, 1.0]);
+        assert_eq!(feather_weight(0.0, 0.5), 1.0);
     }
 
     #[test]

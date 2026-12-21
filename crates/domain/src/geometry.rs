@@ -76,10 +76,6 @@ impl Homography {
         }
     }
 
-    pub fn from_slice(values: &[f64; 9]) -> Self {
-        Self { m: *values }
-    }
-
     pub fn determinant(&self) -> f64 {
         let m = &self.m;
         m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
@@ -130,6 +126,7 @@ impl Homography {
 
     /// Applies the transform. Returns `None` if the point maps to or near the
     /// line at infinity.
+    #[inline]
     pub fn transform(&self, point: Point) -> Option<Point> {
         let m = &self.m;
         let w = m[6] * point.x + m[7] * point.y + m[8];
@@ -155,21 +152,6 @@ impl Homography {
             self.transform(Point::new(w, h))?,
             self.transform(Point::new(0.0, h))?,
         ])
-    }
-
-    /// Rescales the matrix so that the bottom-right element is 1 when possible.
-    /// Useful for diagnostics and stable comparisons; does not change the map.
-    pub fn normalized(&self) -> Self {
-        let s = self.m[8];
-        if s.is_finite() && s.abs() > 1e-12 {
-            let mut m = self.m;
-            for value in &mut m {
-                *value /= s;
-            }
-            Self { m }
-        } else {
-            *self
-        }
     }
 
     pub fn is_finite(&self) -> bool {
@@ -230,5 +212,59 @@ mod tests {
     fn singular_matrix_has_no_inverse() {
         let h = Homography::from_rows([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]);
         assert!(h.inverse().is_none());
+        assert_eq!(h.determinant(), 0.0);
+    }
+
+    #[test]
+    fn a_dense_matrix_times_its_inverse_is_the_identity() {
+        let h = Homography::from_rows([[2.0, 1.0, 5.0], [0.5, 3.0, -2.0], [0.25, 0.5, 1.0]]);
+        for product in [h.then(&h.inverse().unwrap()), h.inverse().unwrap().then(&h)] {
+            for (actual, expected) in product.m.iter().zip(Homography::identity().m) {
+                assert!((actual - expected).abs() < 1e-12, "{product:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn determinants_scale_areas() {
+        let h = Homography::from_rows([[2.0, 1.0, 5.0], [0.5, 3.0, -2.0], [0.25, 0.5, 1.0]]);
+        assert_eq!(h.determinant(), 4.5);
+        assert_eq!(
+            Homography::scale(2.0, 3.0)
+                .then(&Homography::rotation(30.0))
+                .determinant()
+                .round(),
+            6.0
+        );
+    }
+
+    #[test]
+    fn points_and_transforms_know_when_they_are_finite() {
+        assert_eq!(Point::new(1.0, 2.0).distance(Point::new(4.0, -2.0)), 5.0);
+        assert!(Point::new(1.0, -2.0).is_finite());
+        assert!(
+            !Point::new(f64::NAN, 0.0).is_finite() && !Point::new(0.0, f64::INFINITY).is_finite()
+        );
+        assert!(Homography::rotation(10.0).is_finite());
+        let mut broken = Homography::identity();
+        broken.m[7] = f64::NAN;
+        assert!(!broken.is_finite());
+
+        let horizon = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, -1.0]]);
+        assert_eq!(horizon.transform(Point::new(1.0, 5.0)), None);
+        assert_eq!(horizon.transform(Point::new(1.0 + 1e-13, 5.0)), None);
+        assert_eq!(horizon.transform(Point::new(f64::NAN, 5.0)), None);
+        assert_eq!(
+            horizon.transform(Point::new(2.0, 5.0)),
+            Some(Point::new(2.0, 5.0))
+        );
+        let huge = Homography::scale(1e300, 1.0).then(&Homography::scale(1e300, 1.0));
+        assert_eq!(huge.transform(Point::new(1.0, 1.0)), None);
+        assert_eq!(
+            Homography::scale(1.0, 1e300)
+                .then(&Homography::scale(1.0, 1e300))
+                .transform(Point::new(1.0, 1.0)),
+            None
+        );
     }
 }

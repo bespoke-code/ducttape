@@ -6,7 +6,9 @@ use std::collections::HashSet;
 
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use stitch_domain::ImageId;
-use stitch_ui_core::{FrameRow, PanoramaId, PanoramaRow, RollView, StitchState};
+use stitch_ui_core::{
+    DropEffect, DropTarget, FrameRow, PanoramaId, PanoramaRow, RollView, StitchState,
+};
 
 const FRAME_ROW_HEIGHT: f32 = 44.0;
 const PANORAMA_ROW_HEIGHT: f32 = 46.0;
@@ -32,6 +34,8 @@ pub(crate) enum SidebarAction {
     RoughArrange(PanoramaId),
     SetMonochrome(Vec<ImageId>, bool),
     Remove(Vec<ImageId>),
+    /// Frames dropped on a target; the workbench decides what that does.
+    Drop(DropTarget, Vec<ImageId>),
 }
 
 pub(crate) struct Sidebar {
@@ -160,12 +164,12 @@ impl Sidebar {
             }
         }
         if !self.selection.is_empty() {
-            self.selection.retain(|id| find_frame(view, *id).is_some());
+            self.selection.retain(|id| view.frame(*id).is_some());
         }
         if self
             .renaming
             .as_ref()
-            .is_some_and(|rename| panorama(view, rename.id).is_none())
+            .is_some_and(|rename| view.panorama(rename.id).is_none())
         {
             self.renaming = None;
         }
@@ -560,12 +564,12 @@ impl Sidebar {
         let in_panoramas: Vec<ImageId> = frames
             .iter()
             .copied()
-            .filter(|id| panorama_of(view, *id).is_some())
+            .filter(|id| view.panorama_of(*id).is_some())
             .collect();
         let destinations = view
             .panoramas
             .iter()
-            .filter(|row| !contains_all(row, frames))
+            .filter(|row| !row.contains_all(frames))
             .count();
         let mut expand = None;
         ui.add_enabled_ui(!pass.busy, |ui| {
@@ -578,7 +582,7 @@ impl Sidebar {
                     for row in view
                         .panoramas
                         .iter()
-                        .filter(|row| !contains_all(row, frames))
+                        .filter(|row| !row.contains_all(frames))
                     {
                         if ui.button(row.name.as_str()).clicked() {
                             actions.push(SidebarAction::AddToPanorama(frames.clone(), row.id));
@@ -601,7 +605,7 @@ impl Sidebar {
         let monochrome = !frames.is_empty()
             && frames
                 .iter()
-                .all(|id| find_frame(view, *id).is_some_and(|frame| frame.monochrome));
+                .all(|id| view.frame(*id).is_some_and(|frame| frame.monochrome));
         let label = if monochrome {
             "Mark as Color"
         } else {
@@ -644,64 +648,27 @@ impl Sidebar {
         if !ui.rect_contains_pointer(rect) {
             return None;
         }
-        let action = drop_action(pass.view, target, dragged)?;
+        let effect = pass.view.drop_effect(target, dragged)?;
         if pass.released {
             egui::DragAndDrop::clear_payload(ui.ctx());
-            if let SidebarAction::AddToPanorama(_, id) = &action {
+            if let DropEffect::AddToPanorama(_, id) = &effect {
                 self.expanded.insert(*id);
             }
-            actions.push(action);
+            actions.push(SidebarAction::Drop(target, dragged.to_vec()));
             None
         } else {
-            drop_label(pass.view, &action)
+            drop_label(pass.view, &effect)
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DropTarget {
-    Single(ImageId),
-    FrameIn(ImageId, PanoramaId),
-    Panorama(PanoramaId),
-    Singles,
-}
-
-fn drop_action(view: &RollView, target: DropTarget, dragged: &[ImageId]) -> Option<SidebarAction> {
-    if dragged.is_empty() {
-        return None;
-    }
-    match target {
-        DropTarget::Single(id) | DropTarget::FrameIn(id, _) if dragged.contains(&id) => None,
-        DropTarget::Single(id) => {
-            let mut frames = Vec::with_capacity(dragged.len() + 1);
-            frames.push(id);
-            frames.extend_from_slice(dragged);
-            Some(SidebarAction::Group(frames))
+fn drop_label(view: &RollView, effect: &DropEffect) -> Option<String> {
+    match effect {
+        DropEffect::NewPanorama(_) => Some("New Panorama".to_owned()),
+        DropEffect::AddToPanorama(_, id) => {
+            view.panorama(*id).map(|row| format!("Add to {}", row.name))
         }
-        DropTarget::FrameIn(_, id) | DropTarget::Panorama(id) => {
-            let row = panorama(view, id)?;
-            (!contains_all(row, dragged))
-                .then(|| SidebarAction::AddToPanorama(dragged.to_vec(), id))
-        }
-        DropTarget::Singles => {
-            let frames: Vec<ImageId> = dragged
-                .iter()
-                .copied()
-                .filter(|id| panorama_of(view, *id).is_some())
-                .collect();
-            (!frames.is_empty()).then_some(SidebarAction::MakeSingle(frames))
-        }
-    }
-}
-
-fn drop_label(view: &RollView, action: &SidebarAction) -> Option<String> {
-    match action {
-        SidebarAction::Group(_) => Some("New Panorama".to_owned()),
-        SidebarAction::AddToPanorama(_, id) => {
-            panorama(view, *id).map(|row| format!("Add to {}", row.name))
-        }
-        SidebarAction::MakeSingle(_) => Some("Make Single Photo".to_owned()),
-        _ => None,
+        DropEffect::MakeSingle(_) => Some("Make Single Photo".to_owned()),
     }
 }
 
@@ -775,31 +742,6 @@ fn status_line(row: &PanoramaRow) -> String {
         StitchState::Failed(_) => "Needs arranging",
     };
     format!("{} frames · {state}", row.frames.len())
-}
-
-fn panorama(view: &RollView, id: PanoramaId) -> Option<&PanoramaRow> {
-    view.panoramas.iter().find(|row| row.id == id)
-}
-
-fn panorama_of(view: &RollView, frame: ImageId) -> Option<PanoramaId> {
-    view.panoramas
-        .iter()
-        .find(|row| row.frames.iter().any(|f| f.id == frame))
-        .map(|row| row.id)
-}
-
-fn find_frame(view: &RollView, id: ImageId) -> Option<&FrameRow> {
-    view.panoramas
-        .iter()
-        .flat_map(|row| row.frames.iter())
-        .chain(view.singles.iter())
-        .find(|frame| frame.id == id)
-}
-
-fn contains_all(row: &PanoramaRow, frames: &[ImageId]) -> bool {
-    frames
-        .iter()
-        .all(|id| row.frames.iter().any(|f| f.id == *id))
 }
 
 fn row_colors(visuals: &egui::Visuals, selected: bool) -> (Color32, Color32) {
@@ -951,78 +893,6 @@ mod tests {
 
     fn ids(values: &[u64]) -> Vec<ImageId> {
         values.iter().map(|v| ImageId(*v)).collect()
-    }
-
-    #[test]
-    fn drop_on_single_photo_makes_new_panorama_with_target_first() {
-        let action = drop_action(&view(), DropTarget::Single(ImageId(3)), &ids(&[4]));
-        assert_eq!(action, Some(SidebarAction::Group(ids(&[3, 4]))));
-        assert_eq!(
-            drop_label(&view(), action.as_ref().unwrap()).as_deref(),
-            Some("New Panorama")
-        );
-    }
-
-    #[test]
-    fn drop_on_itself_does_nothing() {
-        assert_eq!(
-            drop_action(&view(), DropTarget::Single(ImageId(3)), &ids(&[3, 4])),
-            None
-        );
-        assert_eq!(
-            drop_action(
-                &view(),
-                DropTarget::FrameIn(ImageId(1), PanoramaId(1)),
-                &ids(&[1])
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn drop_on_panorama_or_its_frame_adds_to_it() {
-        let expected = Some(SidebarAction::AddToPanorama(ids(&[3]), PanoramaId(1)));
-        assert_eq!(
-            drop_action(&view(), DropTarget::Panorama(PanoramaId(1)), &ids(&[3])),
-            expected
-        );
-        assert_eq!(
-            drop_action(
-                &view(),
-                DropTarget::FrameIn(ImageId(2), PanoramaId(1)),
-                &ids(&[3])
-            ),
-            expected
-        );
-        assert_eq!(
-            drop_label(&view(), expected.as_ref().unwrap()).as_deref(),
-            Some("Add to FSC_001")
-        );
-    }
-
-    #[test]
-    fn drop_on_own_panorama_does_nothing() {
-        assert_eq!(
-            drop_action(&view(), DropTarget::Panorama(PanoramaId(1)), &ids(&[1, 2])),
-            None
-        );
-    }
-
-    #[test]
-    fn drop_on_single_photos_takes_only_panorama_frames_out() {
-        assert_eq!(
-            drop_action(&view(), DropTarget::Singles, &ids(&[2, 3])),
-            Some(SidebarAction::MakeSingle(ids(&[2])))
-        );
-        assert_eq!(drop_action(&view(), DropTarget::Singles, &ids(&[3])), None);
-    }
-
-    #[test]
-    fn empty_drag_does_nothing() {
-        assert_eq!(
-            drop_action(&view(), DropTarget::Single(ImageId(3)), &[]),
-            None
-        );
     }
 
     #[test]

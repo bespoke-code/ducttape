@@ -9,20 +9,10 @@ use stitch_domain::{FeatureMatch, FeatureMatcher, FeatureSet};
 /// the second-best distance. The inner loop abandons a candidate as soon as a
 /// block of its partial squared distance cannot beat the current runner-up,
 /// which keeps brute force practical for a handful of multi-megapixel scans.
-#[derive(Clone, Debug, Default)]
-pub struct RatioMatcher {
-    /// Reject matches whose absolute distance is larger than this (L2 in
-    /// descriptor space). `None` disables the check.
-    pub max_distance: Option<f32>,
-}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RatioMatcher;
 
-impl RatioMatcher {
-    pub fn with_max_distance(max_distance: f32) -> Self {
-        Self {
-            max_distance: Some(max_distance),
-        }
-    }
-}
+impl RatioMatcher {}
 
 /// Squared distances to the nearest and second-nearest train descriptors.
 struct Neighbours {
@@ -108,7 +98,6 @@ impl FeatureMatcher for RatioMatcher {
         if query.is_empty() || train.len() < 2 {
             return vec![Vec::new(); ratios.len()];
         }
-        let max_squared = self.max_distance.map(|d| d * d);
         let neighbours = Self::neighbours(query, train);
         ratios
             .iter()
@@ -119,9 +108,6 @@ impl FeatureMatcher for RatioMatcher {
                     .enumerate()
                     .filter_map(|(query_index, found)| {
                         let found = found.as_ref()?;
-                        if max_squared.is_some_and(|limit| found.best > limit) {
-                            return None;
-                        }
                         let distance = found.best.sqrt();
                         (distance < ratio * found.second.sqrt())
                             .then(|| FeatureMatch::new(query_index, found.best_index, distance))
@@ -154,7 +140,7 @@ mod tests {
     fn identical_sets_match_one_to_one() {
         let a = FeatureSet::new((0..10).map(|i| feature(i as f32, i)).collect());
         let b = FeatureSet::new((0..10).map(|i| feature(i as f32, i)).collect());
-        let matches = RatioMatcher::default().match_features(&a, &b, 0.8);
+        let matches = RatioMatcher.match_features(&a, &b, 0.8);
         assert_eq!(matches.len(), 10);
         for m in &matches {
             assert_eq!(m.query_index, m.train_index);
@@ -165,17 +151,7 @@ mod tests {
     fn ambiguous_descriptors_are_rejected() {
         let a = FeatureSet::new(vec![feature(1.0, 0)]);
         let b = FeatureSet::new(vec![feature(1.0, 0), feature(1.0, 1)]);
-        assert!(RatioMatcher::default()
-            .match_features(&a, &b, 0.8)
-            .is_empty());
-    }
-
-    #[test]
-    fn max_distance_filters_far_matches() {
-        let a = FeatureSet::new(vec![feature(0.0, 0)]);
-        let b = FeatureSet::new(vec![feature(1.0, 0), feature(2.0, 1)]);
-        let matcher = RatioMatcher::with_max_distance(1.0);
-        assert!(matcher.match_features(&a, &b, 0.99).is_empty());
+        assert!(RatioMatcher.match_features(&a, &b, 0.8).is_empty());
     }
 
     #[test]
@@ -186,7 +162,7 @@ mod tests {
                 .map(|i| feature(i as f32 * 0.31 + 0.05, i))
                 .collect(),
         );
-        let matcher = RatioMatcher::default();
+        let matcher = RatioMatcher;
         let together = matcher.match_features_with_ratios(&a, &b, &[0.5, 0.9]);
         assert_eq!(together[0], matcher.match_features(&a, &b, 0.5));
         assert_eq!(together[1], matcher.match_features(&a, &b, 0.9));
@@ -196,8 +172,6 @@ mod tests {
     #[test]
     fn empty_sets_are_safe() {
         let empty = FeatureSet::default();
-        assert!(RatioMatcher::default()
-            .match_features(&empty, &empty, 0.8)
-            .is_empty());
+        assert!(RatioMatcher.match_features(&empty, &empty, 0.8).is_empty());
     }
 }
