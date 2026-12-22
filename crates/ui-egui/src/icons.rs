@@ -35,7 +35,8 @@ pub(crate) enum Icon {
 const BUTTON_SIZE: Vec2 = vec2(32.0, 28.0);
 const PULL_DOWN_WIDTH: f32 = 42.0;
 const GLYPH_SIZE: f32 = 18.0;
-const BUTTON_RADIUS: u8 = 7;
+/// Toolbar buttons are capsules.
+const BUTTON_RADIUS: u8 = 14;
 
 pub(crate) fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     painter.extend(shapes(rect, icon, color));

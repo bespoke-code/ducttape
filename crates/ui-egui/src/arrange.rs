@@ -7,6 +7,7 @@ use stitch_domain::{
 };
 
 use crate::app::DucttapeApp;
+use crate::sheet;
 
 /// Default horizontal overlap when a rough layout starts.
 const ARRANGE_OVERLAP: f32 = 0.15;
@@ -419,11 +420,11 @@ impl DucttapeApp {
         }
         let mut open = true;
         let mut action = ArrangeAction::default();
-        egui::Window::new("Rough Arrange")
-            .open(&mut open)
+        sheet::window(ctx, "Rough Arrange")
             .default_size(egui::vec2(860.0, 620.0))
             .resizable(true)
             .show(ctx, |ui| {
+                open = !sheet::window_title(ui, "Rough Arrange");
                 ui.weak("Drag the frames until they overlap. The first frame stays in place.");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Row").clicked() {

@@ -189,7 +189,7 @@ impl Sidebar {
         ui.horizontal(|ui| {
             ui.set_min_height(HEADER_HEIGHT + 8.0);
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("PANORAMAS").size(11.0).strong().weak());
+            ui.label(egui::RichText::new("Panoramas").size(11.0).strong().weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 let stitchable = pass.view.panoramas.iter().any(|row| {
@@ -234,7 +234,7 @@ impl Sidebar {
         let title = painter.text(
             egui::pos2(rect.left() + 6.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "SINGLE PHOTOS",
+            "Single Photos",
             FontId::proportional(11.0),
             visuals.weak_text_color(),
         );
@@ -371,36 +371,38 @@ impl Sidebar {
             paint_drop_hint(ui, rect, label);
         }
 
-        response.context_menu(|ui| {
-            let running = matches!(row.state, StitchState::Queued | StitchState::Stitching);
-            if !running
-                && ui
-                    .add_enabled(!pass.busy, egui::Button::new("Stitch Panorama"))
+        egui::Popup::context_menu(&response)
+            .style(crate::style::menu)
+            .show(|ui| {
+                let running = matches!(row.state, StitchState::Queued | StitchState::Stitching);
+                if !running
+                    && ui
+                        .add_enabled(!pass.busy, egui::Button::new("Stitch Panorama"))
+                        .clicked()
+                {
+                    actions.push(SidebarAction::Stitch(row.id));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!pass.busy && !running, egui::Button::new("Rough Arrange…"))
                     .clicked()
-            {
-                actions.push(SidebarAction::Stitch(row.id));
-                ui.close();
-            }
-            if ui
-                .add_enabled(!pass.busy && !running, egui::Button::new("Rough Arrange…"))
-                .clicked()
-            {
-                actions.push(SidebarAction::RoughArrange(row.id));
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Rename").clicked() {
-                self.rename(row.id, if row.named { &row.name } else { "" });
-                ui.close();
-            }
-            if ui
-                .add_enabled(!pass.busy, egui::Button::new("Ungroup"))
-                .clicked()
-            {
-                actions.push(SidebarAction::Ungroup(row.id));
-                ui.close();
-            }
-        });
+                {
+                    actions.push(SidebarAction::RoughArrange(row.id));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Rename").clicked() {
+                    self.rename(row.id, if row.named { &row.name } else { "" });
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!pass.busy, egui::Button::new("Ungroup"))
+                    .clicked()
+                {
+                    actions.push(SidebarAction::Ungroup(row.id));
+                    ui.close();
+                }
+            });
     }
 
     fn rename_field(
@@ -555,7 +557,9 @@ impl Sidebar {
             paint_drop_hint(ui, rect, label);
         }
 
-        response.context_menu(|ui| self.frame_menu(ui, pass, actions));
+        egui::Popup::context_menu(&response)
+            .style(crate::style::menu)
+            .show(|ui| self.frame_menu(ui, pass, actions));
     }
 
     fn frame_menu(&mut self, ui: &mut egui::Ui, pass: &Pass, actions: &mut Vec<SidebarAction>) {

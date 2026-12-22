@@ -15,7 +15,7 @@ pub(crate) fn plural(count: usize) -> &'static str {
 pub(crate) fn prominent(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE))
         .fill(style::ACCENT)
-        .corner_radius(7)
+        .corner_radius(14)
         .min_size(egui::vec2(0.0, 28.0))
 }
 

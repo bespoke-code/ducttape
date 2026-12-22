@@ -25,6 +25,7 @@ use crate::menu;
 #[cfg(target_os = "macos")]
 use crate::native;
 use crate::settings::Settings;
+use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
 
@@ -523,12 +524,11 @@ impl DucttapeApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
+        sheet::window(ctx, "Settings")
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
+                open = !sheet::window_title(ui, "Settings");
                 if self.settings.memory_section(ui) {
                     self.apply_settings();
                 }
@@ -553,17 +553,17 @@ impl DucttapeApp {
         let WorkbenchStatus::Failed(message) = self.workbench.status().clone() else {
             return;
         };
-        let modal = egui::Modal::new(egui::Id::unique("error-alert")).show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.strong("Something went wrong");
+        let modal = sheet::sheet(ctx, "error-alert", 288.0, |ui| {
+            sheet::title(ui, "Something went wrong");
             ui.label(message);
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.button("OK").clicked()
+                ui.add(sheet::default_button("OK")).clicked()
             })
             .inner
         });
-        if modal.inner || modal.should_close() {
+        let enter = modal.is_top_modal && ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        if modal.inner || enter || modal.should_close() {
             self.workbench.acknowledge_error();
         }
     }
