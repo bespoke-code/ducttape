@@ -3,7 +3,8 @@
 //! The values come in layers: the defaults, then the config file, then the
 //! `DUCTTAPE_*` environment variables. Each later layer replaces the values
 //! it names. The file has one `key = value` pair on each line; `#` starts a
-//! comment.
+//! comment. The keys for agents are in the section `[agents]`; their variables
+//! start with `DUCTTAPE_AGENTS_`.
 
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
@@ -26,7 +27,7 @@ pub struct AppConfig {
 }
 
 /// What agents on this computer may do, and what they get.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgentConfig {
     /// Agents may work on the open roll.
     pub allowed: bool,
@@ -168,15 +169,29 @@ impl AppConfig {
     /// message for each line that cannot be used; those lines change nothing.
     pub fn read_file(&mut self, text: &str) -> Vec<String> {
         let mut problems = Vec::new();
+        let mut section = String::new();
         for (number, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap_or_default().trim();
             if line.is_empty() {
                 continue;
             }
-            let result = line
-                .split_once('=')
-                .ok_or_else(|| "expected key = value".to_owned())
-                .and_then(|(key, value)| self.set(key.trim(), value.trim()));
+            let header = line
+                .strip_prefix('[')
+                .and_then(|line| line.strip_suffix(']'));
+            let result = if let Some(name) = header {
+                section = name.trim().to_owned();
+                if KEYS.iter().any(|(known, _)| *known == section) {
+                    Ok(())
+                } else {
+                    Err(format!("unknown section {section}"))
+                }
+            } else {
+                line.split_once('=')
+                    .ok_or_else(|| "expected key = value".to_owned())
+                    .and_then(|(key, value)| {
+                        self.set(&full_key(&section, key.trim()), value.trim())
+                    })
+            };
             if let Err(problem) = result {
                 problems.push(format!("line {}: {problem}", number + 1));
             }
@@ -195,7 +210,10 @@ impl AppConfig {
                 continue;
             };
             let key = key.to_ascii_lowercase();
-            if !KEYS.contains(&key.as_str()) {
+            let known = |(section, keys): &(&str, &[&str])| {
+                keys.iter().any(|name| full_key(section, name) == key)
+            };
+            if !KEYS.iter().any(known) {
                 continue;
             }
             if let Err(problem) = self.set(&key, value.trim()) {
@@ -208,8 +226,13 @@ impl AppConfig {
     /// The settings as the text of a config file.
     pub fn to_file(&self) -> String {
         let mut text = String::new();
-        for key in KEYS {
-            let _ = writeln!(text, "{key} = {}", self.get(key));
+        for (section, keys) in KEYS {
+            if !section.is_empty() {
+                let _ = writeln!(text, "\n[{section}]");
+            }
+            for key in keys {
+                let _ = writeln!(text, "{key} = {}", self.get(&full_key(section, key)));
+            }
         }
         text
     }
@@ -232,13 +255,13 @@ impl AppConfig {
                 .max_size
                 .map_or_else(|| NONE.to_owned(), |size| size.to_string()),
             "thumbnail_size" => self.scan.thumbnail_size.to_string(),
-            "allow_agents" => agents.allowed.to_string(),
-            "agent_picture_size" => agents.picture_size.to_string(),
-            "agent_picture_quality" => agents.picture_quality.to_string(),
-            "agent_sheet_frames" => agents.sheet_frames.to_string(),
-            "agent_histogram_steps" => agents.histogram_steps.to_string(),
-            "agent_work_seconds" => agents.work_time.as_secs().to_string(),
-            "agent_answer_seconds" => agents.answer_time.as_secs().to_string(),
+            "agents_allowed" => agents.allowed.to_string(),
+            "agents_picture_size" => agents.picture_size.to_string(),
+            "agents_picture_quality" => agents.picture_quality.to_string(),
+            "agents_sheet_frames" => agents.sheet_frames.to_string(),
+            "agents_histogram_steps" => agents.histogram_steps.to_string(),
+            "agents_work_seconds" => agents.work_time.as_secs().to_string(),
+            "agents_answer_seconds" => agents.answer_time.as_secs().to_string(),
             _ => unreachable!("unknown key {key}"),
         }
     }
@@ -273,27 +296,29 @@ impl AppConfig {
                 };
             }
             "thumbnail_size" => self.scan.thumbnail_size = number(value, 64..=1024)?,
-            "allow_agents" => {
+            "agents_allowed" => {
                 self.agents.allowed = value
                     .to_ascii_lowercase()
                     .parse()
                     .map_err(|_| format!("{value:?} is not true or false"))?;
             }
-            "agent_picture_size" => {
+            "agents_picture_size" => {
                 self.agents.picture_size = number(value, AgentConfig::PICTURE_SIZES)?;
             }
-            "agent_picture_quality" => self.agents.picture_quality = number(value, JPEG_QUALITIES)?,
-            "agent_sheet_frames" => {
+            "agents_picture_quality" => {
+                self.agents.picture_quality = number(value, JPEG_QUALITIES)?
+            }
+            "agents_sheet_frames" => {
                 self.agents.sheet_frames = number(value, AgentConfig::SHEET_FRAMES)?;
             }
-            "agent_histogram_steps" => {
+            "agents_histogram_steps" => {
                 self.agents.histogram_steps = number(value, AgentConfig::HISTOGRAM_STEPS)?;
             }
-            "agent_work_seconds" => {
+            "agents_work_seconds" => {
                 let seconds = number(value, AgentConfig::WORK_SECONDS)?;
                 self.agents.work_time = Duration::from_secs(seconds);
             }
-            "agent_answer_seconds" => {
+            "agents_answer_seconds" => {
                 let seconds = number(value, AgentConfig::ANSWER_SECONDS)?;
                 self.agents.answer_time = Duration::from_secs(seconds);
             }
@@ -303,21 +328,42 @@ impl AppConfig {
     }
 }
 
-const KEYS: [&str; 13] = [
-    "memory_limit_mb",
-    "preview_size",
-    "preview_share_percent",
-    "parallel_imports",
-    "scan_max_size",
-    "thumbnail_size",
-    "allow_agents",
-    "agent_picture_size",
-    "agent_picture_quality",
-    "agent_sheet_frames",
-    "agent_histogram_steps",
-    "agent_work_seconds",
-    "agent_answer_seconds",
+/// The keys of each section. Those without a section come first in the file.
+const KEYS: [(&str, &[&str]); 2] = [
+    (
+        "",
+        &[
+            "memory_limit_mb",
+            "preview_size",
+            "preview_share_percent",
+            "parallel_imports",
+            "scan_max_size",
+            "thumbnail_size",
+        ],
+    ),
+    (
+        "agents",
+        &[
+            "allowed",
+            "picture_size",
+            "picture_quality",
+            "sheet_frames",
+            "histogram_steps",
+            "work_seconds",
+            "answer_seconds",
+        ],
+    ),
 ];
+
+/// The key with its section, as in the environment variables.
+fn full_key(section: &str, key: &str) -> String {
+    if section.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{section}_{key}")
+    }
+}
+
 const AUTOMATIC: &str = "auto";
 const NONE: &str = "none";
 
@@ -376,6 +422,24 @@ mod tests {
         assert_eq!(config.memory.preview_size, 2048);
         assert_eq!(problems.len(), 3);
         assert!(problems[0].starts_with("line 3:"));
+    }
+
+    #[test]
+    fn agents_have_their_own_section() {
+        let mut config = AppConfig::default();
+        let problems = config.read_file(
+            "preview_size = 2048\n[agents]\nallowed = false\npicture_size = 512\n\
+             preview_size = 4096\n[agent]\nallowed = true\n",
+        );
+        assert_eq!(config.memory.preview_size, 2048);
+        assert!(!config.agents.allowed);
+        assert_eq!(config.agents.picture_size, 512);
+        // A key of another section, an unknown section and its key.
+        assert_eq!(problems.len(), 3);
+
+        let variable = ("DUCTTAPE_AGENTS_PICTURE_SIZE".to_owned(), "640".to_owned());
+        assert!(config.read_environment([variable]).is_empty());
+        assert_eq!(config.agents.picture_size, 640);
     }
 
     #[test]

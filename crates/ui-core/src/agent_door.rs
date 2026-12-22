@@ -46,18 +46,36 @@ impl Call {
     }
 }
 
+/// The settings, which the window can change while calls run.
+#[derive(Clone)]
+pub(crate) struct SharedConfig(Arc<Mutex<AgentConfig>>);
+
+impl SharedConfig {
+    pub(crate) fn new(config: AgentConfig) -> Self {
+        Self(Arc::new(Mutex::new(config)))
+    }
+
+    pub(crate) fn get(&self) -> AgentConfig {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set(&self, config: AgentConfig) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = config;
+    }
+}
+
 pub struct AgentDoor {
     calls: Sender<Call>,
     wake: Wake,
     encoder: Arc<dyn PhotoEncoder>,
     /// One picture at a time, because each can need a full scan in memory.
     drawing: Mutex<()>,
-    pub(crate) config: AgentConfig,
+    config: SharedConfig,
 }
 
 impl AgentDoor {
     pub(crate) fn new(
-        config: AgentConfig,
+        config: SharedConfig,
         calls: Sender<Call>,
         wake: Wake,
         encoder: Arc<dyn PhotoEncoder>,
@@ -81,7 +99,7 @@ impl AgentDoor {
         };
         self.calls.send(call).map_err(|_| Refusal::Closed)?;
         (self.wake)();
-        match answer.recv_timeout(self.config.answer_time) {
+        match answer.recv_timeout(self.config.get().answer_time) {
             Ok(answer) => answer,
             Err(RecvTimeoutError::Disconnected) => Err(Refusal::Closed),
             Err(RecvTimeoutError::Timeout) if decided.swap(true, Ordering::AcqRel) => {
@@ -94,7 +112,7 @@ impl AgentDoor {
 
     /// Asks again until no work runs, or returns the state it has then.
     fn wait(&self, mut answer: Answer) -> Result<Answer, Refusal> {
-        let end = Instant::now() + self.config.work_time;
+        let end = Instant::now() + self.config.get().work_time;
         while let Answer::Reply(RollReply::State(state)) = &answer {
             if state.work.is_none() || Instant::now() >= end {
                 break;
@@ -120,16 +138,17 @@ impl RollApi for AgentDoor {
         if waits {
             answer = self.wait(answer)?;
         }
+        let config = self.config.get();
         let draw = || self.drawing.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(match answer {
             Answer::Reply(reply) => reply,
             Answer::View(job) => {
                 let _one = draw();
-                RollReply::View(Box::new(job.run(&self.config, self.encoder.as_ref())?))
+                RollReply::View(Box::new(job.run(&config, self.encoder.as_ref())?))
             }
             Answer::Sheet(job) => {
                 let _one = draw();
-                RollReply::ContactSheet(job.run(self.encoder.as_ref())?)
+                RollReply::ContactSheet(job.run(&config, self.encoder.as_ref())?)
             }
         })
     }
@@ -173,7 +192,7 @@ impl ViewJob {
                 .histogram(&fitted)
                 .tone_range(Histogram::DUST_SHARE),
             edits: self.edits,
-            picture: encode(encoder, &picture)?,
+            picture: encode(encoder, &picture, config.picture_quality)?,
         })
     }
 }
@@ -184,7 +203,7 @@ pub(crate) struct SheetJob {
 }
 
 impl SheetJob {
-    fn run(self, encoder: &dyn PhotoEncoder) -> CoreResult<ContactSheet> {
+    fn run(self, config: &AgentConfig, encoder: &dyn PhotoEncoder) -> CoreResult<ContactSheet> {
         let columns = self.numbers.len().clamp(1, MAX_COLUMNS);
         let rows = self.numbers.len().div_ceil(columns);
         let cells: Vec<Arc<RgbaImage>> = self
@@ -212,7 +231,7 @@ impl SheetJob {
             },
         );
         Ok(ContactSheet {
-            picture: encode(encoder, &sheet)?,
+            picture: encode(encoder, &sheet, config.picture_quality)?,
             rows: self
                 .numbers
                 .chunks(columns)
@@ -222,9 +241,9 @@ impl SheetJob {
     }
 }
 
-fn encode(encoder: &dyn PhotoEncoder, picture: &RgbaImage) -> CoreResult<Picture> {
+fn encode(encoder: &dyn PhotoEncoder, picture: &RgbaImage, quality: u8) -> CoreResult<Picture> {
     Ok(Picture {
-        jpeg: encoder.encode(picture)?,
+        jpeg: encoder.encode(picture, quality)?,
         size: (picture.width(), picture.height()),
     })
 }

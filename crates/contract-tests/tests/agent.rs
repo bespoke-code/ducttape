@@ -156,10 +156,8 @@ fn an_agent_takes_negatives_to_finished_photos() {
     );
     let mut workbench = Workbench::new();
     let config = AgentConfig::default();
-    let pictures = JpegPictures {
-        quality: config.picture_quality,
-    };
-    let (mut agents, door) = agent_channel(config, wake, Arc::new(pictures));
+
+    let (mut agents, door) = agent_channel(config, wake, Arc::new(JpegPictures));
     let socket = AgentSocket::at(folder.path().join("agent.sock"));
     let open = socket.open().unwrap();
     stitch_agent::serve(open.listener.try_clone().unwrap(), Arc::new(door));

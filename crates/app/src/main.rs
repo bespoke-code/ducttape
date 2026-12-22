@@ -118,7 +118,7 @@ fn main() -> ExitCode {
             .inspect_err(|error| log::warn!("agents cannot reach this window: {error}"))
             .ok()
     });
-    let agent_config = settings.config.agents.clone();
+    let agent_config = settings.config.agents;
     let agent_listener = open_socket
         .as_ref()
         .and_then(|socket| socket.listener.try_clone().ok());
@@ -128,13 +128,11 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
-            let pictures = JpegPictures {
-                quality: agent_config.picture_quality,
-            };
+
             let (agent, door) = agent_channel(
                 agent_config,
                 Arc::new(move || ctx.request_repaint()),
-                Arc::new(pictures),
+                Arc::new(JpegPictures),
             );
             if let Some(listener) = agent_listener {
                 stitch_agent::serve(listener, Arc::new(door));

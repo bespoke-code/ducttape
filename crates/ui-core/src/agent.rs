@@ -20,7 +20,7 @@ use stitch_domain::{
     JPEG_QUALITIES, MIN_CROP_SIZE,
 };
 
-use crate::agent_door::{AgentDoor, Answer, Call, SheetJob, ViewJob};
+use crate::agent_door::{AgentDoor, Answer, Call, SharedConfig, SheetJob, ViewJob};
 use crate::jobs::{Jobs, Polled, Wake};
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
@@ -55,7 +55,7 @@ pub struct AgentNews {
 /// The agents of one window.
 pub struct Agent {
     calls: Receiver<Call>,
-    config: AgentConfig,
+    config: SharedConfig,
     paused: bool,
     actions: VecDeque<String>,
     last_call: Option<Instant>,
@@ -73,6 +73,7 @@ pub fn agent_channel(
     encoder: Arc<dyn PhotoEncoder>,
 ) -> (Agent, AgentDoor) {
     let (sender, calls) = mpsc::channel();
+    let config = SharedConfig::new(config);
     let agent = Agent {
         calls,
         config: config.clone(),
@@ -87,8 +88,9 @@ pub fn agent_channel(
 }
 
 impl Agent {
-    pub fn set_allowed(&mut self, allowed: bool) {
-        self.config.allowed = allowed;
+    /// Applies from the next call of an agent.
+    pub fn configure(&self, config: AgentConfig) {
+        self.config.set(config);
     }
 
     pub fn is_paused(&self) -> bool {
@@ -221,7 +223,7 @@ struct Desk<'a> {
 
 impl Desk<'_> {
     fn handle(&mut self, request: RollRequest) -> Result<Answer, Refusal> {
-        if !self.agent.config.allowed {
+        if !self.agent.config.get().allowed {
             return Err(Refusal::NotAllowed);
         }
         match request {
@@ -574,7 +576,7 @@ impl Desk<'_> {
         if numbers.is_empty() {
             return Err(CoreError::EmptyRoll.into());
         }
-        let most = self.agent.config.sheet_frames;
+        let most = self.agent.config.get().sheet_frames;
         if numbers.len() > most {
             return Err(Refusal::Invalid(format!(
                 "A contact sheet shows at most {most} frames. The roll has {}. \
@@ -729,7 +731,7 @@ mod tests {
     struct Pictures(Mutex<Vec<RgbaImage>>);
 
     impl PhotoEncoder for Pictures {
-        fn encode(&self, picture: &RgbaImage) -> CoreResult<Vec<u8>> {
+        fn encode(&self, picture: &RgbaImage, _: u8) -> CoreResult<Vec<u8>> {
             self.0.lock().unwrap().push(picture.clone());
             Ok(vec![1, 2, 3])
         }
@@ -1042,6 +1044,24 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_setting_applies_to_the_next_call() {
+        let mut window = window(3);
+        let request = || view(PhotoRef::Frame(1));
+        assert_eq!(window.view(request()).picture.size, (40, 30));
+        window.agent.configure(AgentConfig {
+            picture_size: 20,
+            histogram_steps: 4,
+            sheet_frames: 2,
+            ..AgentConfig::default()
+        });
+        let view = window.view(request());
+        assert_eq!(view.picture.size, (20, 15));
+        assert_eq!(view.histogram[0].len(), 4);
+        let sheet = window.call(RollRequest::ContactSheet { frames: vec![] });
+        assert!(matches!(sheet, Err(Refusal::Invalid(_))));
+    }
+
+    #[test]
     fn a_contact_sheet_lists_the_frames_row_by_row() {
         let mut window = window(8);
         let mut sheet = |frames: &[usize]| {
@@ -1072,7 +1092,10 @@ mod tests {
         window.agent.set_paused(false);
         assert!(window.call(group(&[1, 2])).is_ok());
 
-        window.agent.set_allowed(false);
+        window.agent.configure(AgentConfig {
+            allowed: false,
+            ..AgentConfig::default()
+        });
         assert_eq!(window.call(LOOK), Err(Refusal::NotAllowed));
     }
 
@@ -1123,7 +1146,10 @@ mod tests {
     #[test]
     fn a_change_is_refused_while_a_question_is_open() {
         let mut window = window(2);
-        window.door.config.work_time = Duration::ZERO;
+        window.agent.configure(AgentConfig {
+            work_time: Duration::ZERO,
+            ..AgentConfig::default()
+        });
         let state = window.state(RollRequest::NewRoll { name: None });
         assert_eq!(state.work, Some(Work::WaitingForUser));
         assert_eq!(
@@ -1135,7 +1161,10 @@ mod tests {
     #[test]
     fn a_call_that_gave_up_changes_nothing_later() {
         let mut window = window(2);
-        window.door.config.answer_time = Duration::from_millis(5);
+        window.agent.configure(AgentConfig {
+            answer_time: Duration::from_millis(5),
+            ..AgentConfig::default()
+        });
         assert_eq!(window.door.call(group(&[1, 2])), Err(Refusal::NoAnswer));
         window
             .agent

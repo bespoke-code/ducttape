@@ -136,7 +136,8 @@ pub trait ImageRepository: Send + Sync {
 
 /// Turns a picture into the bytes of a JPEG file, without a file.
 pub trait PhotoEncoder: Send + Sync {
-    fn encode(&self, picture: &RgbaImage) -> CoreResult<Vec<u8>>;
+    /// `quality` is one of [`JPEG_QUALITIES`].
+    fn encode(&self, picture: &RgbaImage, quality: u8) -> CoreResult<Vec<u8>>;
 }
 
 /// Keeps full-size panoramas out of memory.

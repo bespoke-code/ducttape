@@ -16,8 +16,6 @@ use crate::sheet::{self, sheet};
 const SHEET_WIDTH: f32 = 430.0;
 const LABEL_WIDTH: f32 = 64.0;
 const FILE_LIST_HEIGHT: f32 = 150.0;
-pub(crate) const BUTTON_SIZE: egui::Vec2 = vec2(84.0, 24.0);
-pub(crate) const ALERT_WIDTH: f32 = 300.0;
 
 pub(crate) const FORMATS: [SaveFormat; 3] = [SaveFormat::Jpeg, SaveFormat::Tiff, SaveFormat::Png];
 

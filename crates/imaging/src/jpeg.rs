@@ -8,12 +8,10 @@ use stitch_domain::{CoreError, CoreResult, PhotoEncoder, RgbaImage, JPEG_QUALITI
 /// Encodes pictures for the screen of someone else, small and without
 /// metadata.
 #[derive(Clone, Copy, Debug)]
-pub struct JpegPictures {
-    pub quality: u8,
-}
+pub struct JpegPictures;
 
 impl PhotoEncoder for JpegPictures {
-    fn encode(&self, picture: &RgbaImage) -> CoreResult<Vec<u8>> {
+    fn encode(&self, picture: &RgbaImage, quality: u8) -> CoreResult<Vec<u8>> {
         let rgb: Vec<u8> = picture
             .pixels()
             .as_chunks::<4>()
@@ -22,7 +20,7 @@ impl PhotoEncoder for JpegPictures {
             .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
             .collect();
         let mut bytes = Vec::new();
-        JpegEncoder::new_with_quality(&mut bytes, self.quality)
+        JpegEncoder::new_with_quality(&mut bytes, quality)
             .encode(
                 &rgb,
                 picture.width(),
@@ -169,7 +167,7 @@ mod tests {
     #[test]
     fn a_picture_encodes_to_a_jpeg_of_its_size() {
         let picture = RgbaImage::filled(60, 40, [200, 100, 50, 255]);
-        let bytes = JpegPictures { quality: 90 }.encode(&picture).unwrap();
+        let bytes = JpegPictures.encode(&picture, 90).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
         assert_eq!(decoded.dimensions(), (60, 40));
         let pixel = decoded.get_pixel(30, 20).0;

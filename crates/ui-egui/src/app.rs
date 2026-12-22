@@ -552,13 +552,9 @@ impl DucttapeApp {
                     self.apply_settings();
                 }
                 ui.add_space(8.0);
-                ui.strong("Agents");
-                let allow = &mut self.settings.config.agents.allowed;
-                if ui
-                    .checkbox(allow, "Allow agents")
-                    .on_hover_text("Agents on this computer can work on the open roll")
-                    .changed()
-                {
+
+                if self.settings.agents_section(ui) {
+                    self.agent.configure(self.settings.config.agents);
                     self.settings.save();
                 }
                 ui.add_space(8.0);
@@ -582,7 +578,7 @@ impl DucttapeApp {
         let WorkbenchStatus::Failed(message) = self.workbench.status().clone() else {
             return;
         };
-        let modal = sheet::sheet(ctx, "error-alert", 288.0, |ui| {
+        let modal = sheet::sheet(ctx, "error-alert", sheet::ALERT_WIDTH, |ui| {
             sheet::title(ui, "Something went wrong");
             ui.label(message);
             ui.add_space(10.0);
