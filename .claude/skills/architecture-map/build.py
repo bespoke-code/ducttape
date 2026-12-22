@@ -357,15 +357,40 @@ def lines(f):
     return [total, 0] if is_test_file(f) else [total - test, test]
 
 
+def describe_file(f):
+    code, tests = lines(f)
+    return {'id': f, 'crate': crate(f), 'name': stem(f), 'description': config['files'][short(f)],
+            'lines': code, 'testLines': tests, 'externalCrates': sorted(ext[f]),
+            'matrixOrder': order.index(f), 'test': is_test_file(f)}
+
+
+def describe_import(s, t, test):
+    kind = None if test else {'bad': 'rule', 'exc': 'exception'}.get(dev.get((s, t)))
+    return {'from': s, 'to': t, 'test': test, **({'deviation': kind} if kind else {}),
+            'names': edges[s, t, test]}
+
+
 data = {
-    'nodes': [{'id': f, 'crate': crate(f), 'name': stem(f), 'loc': lines(f), 'ext': sorted(ext[f]),
-               'd': config['files'][short(f)], 'ord': order.index(f), 'test': is_test_file(f)}
-              for f in drawn],
-    'edges': [{'s': s, 't': t, 'test': test, 'syms': names,
-               **({'dev': dev[s, t]} if not test and (s, t) in dev else {})}
-              for (s, t, test), names in edges.items()],
-    'scc': scc, 'crates': config['crates'], 'findings': findings,
+    'files': [describe_file(f) for f in drawn],
+    'imports': [describe_import(*e) for e in edges],
+    'cycles': scc, 'crates': config['crates'], 'findings': findings,
 }
+
+
+def pretty(tables):
+    """JSON with one entry on each line."""
+    compact = lambda v: json.dumps(v, ensure_ascii=False)
+    out = []
+    for name, table in tables.items():
+        if isinstance(table, dict):
+            rows, ends = [f'{compact(k)}: {compact(v)}' for k, v in table.items()], '{}'
+        else:
+            rows, ends = map(compact, table), '[]'
+        body = ',\n'.join(f'        {row}' for row in rows)
+        out.append(f'      {compact(name)}: {ends[0]}\n{body}\n      {ends[1]}')
+    return '    {\n' + ',\n'.join(out) + '\n    }'
+
+
 bad = sum(d == 'bad' for d in dev.values())
 number = NUMBERS[bad] if bad < len(NUMBERS) else str(bad)
 imports = sum(not test for _, _, test in edges)
@@ -378,7 +403,7 @@ for key, value in {
                  'the hexagon’s dependency rule' if bad else 'No import breaks the hexagon’s dependency rule',
     '__COMMIT__': commit, '__FILES__': str(len(drawn)), '__IMPORTS__': str(imports),
     '__TESTS__': str(len(edges) - imports), '__LEFT_OUT__': str(left_out),
-    '__DATA__': json.dumps(data, separators=(',', ':')).replace('<', '\\u003c'),
+    '__DATA__': pretty(data).replace('<', '\\u003c'),
 }.items():
     page = page.replace(key, value)
 out.parent.mkdir(parents=True, exist_ok=True)
