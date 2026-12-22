@@ -87,6 +87,17 @@ pub(crate) fn window(ctx: &Context, name: &str) -> Window<'static> {
         .default_pos(ctx.content_rect().center())
 }
 
+/// A window whose height follows its pane. The top edge stays in place, so
+/// that the pane control is under the pointer after a switch.
+pub(crate) fn pane_window(ctx: &Context, name: &str, width: f32) -> Window<'static> {
+    let content = ctx.content_rect();
+    window(ctx, name)
+        .pivot(Align2::CENTER_TOP)
+        .default_pos(content.center_top() + vec2(0.0, content.height() * 0.1))
+        .default_width(width)
+        .resizable(false)
+}
+
 /// The title with the close button on its leading side. True when closed.
 pub(crate) fn window_title(ui: &mut Ui, title: &str) -> bool {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
@@ -117,6 +128,34 @@ pub(crate) fn window_title(ui: &mut Ui, title: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_with_panes_keeps_its_top_edge_when_the_pane_changes() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 600.0));
+        let shown = |height: f32| {
+            // The window has its new size after a few frames.
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..egui::RawInput::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    pane_window(ui.ctx(), "Panes", 360.0).show(ui.ctx(), |ui| {
+                        window_title(ui, "Panes");
+                        ui.allocate_space(vec2(200.0, height));
+                    });
+                });
+                output.textures_delta.clear();
+            }
+            ctx.memory(|memory| memory.area_rect(Id::unique("Panes")))
+                .unwrap()
+        };
+        let (tall, short) = (shown(440.0), shown(150.0));
+        assert!(tall.height() > short.height() + 200.0);
+        assert_eq!(tall.left_top(), short.left_top());
+        assert_eq!(shown(440.0), tall);
+    }
 
     #[test]
     fn the_curve_grows_with_the_window_and_stays_clear_of_the_text() {

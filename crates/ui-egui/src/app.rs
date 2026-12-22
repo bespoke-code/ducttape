@@ -556,37 +556,34 @@ impl DucttapeApp {
             return;
         }
         let mut open = true;
-        sheet::window(ctx, "Settings")
-            .resizable(false)
-            .default_width(360.0)
-            .show(ctx, |ui| {
-                open = !sheet::window_title(ui, "Settings");
-                let panes = [
-                    (SettingsPane::General, "General"),
-                    (SettingsPane::Agents, "Agents"),
-                ];
-                if segmented(ui, &mut self.settings_pane, &panes) {
-                    self.agent_setup.check();
-                }
-                ui.add_space(8.0);
-                match self.settings_pane {
-                    SettingsPane::General => {
-                        if self.settings.memory_section(ui) {
-                            self.apply_settings();
-                        }
-                        ui.add_space(8.0);
-                        ui.strong("Advanced");
-                        ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
-                            .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
+        sheet::pane_window(ctx, "Settings", 360.0).show(ctx, |ui| {
+            open = !sheet::window_title(ui, "Settings");
+            let panes = [
+                (SettingsPane::General, "General"),
+                (SettingsPane::Agents, "Agents"),
+            ];
+            if segmented(ui, &mut self.settings_pane, &panes) {
+                self.agent_setup.check();
+            }
+            ui.add_space(8.0);
+            match self.settings_pane {
+                SettingsPane::General => {
+                    if self.settings.memory_section(ui) {
+                        self.apply_settings();
                     }
-                    SettingsPane::Agents => {
-                        setup_sections(ui, &mut self.agent_setup);
-                        if self.settings.agents_section(ui) {
-                            self.apply_agent_settings();
-                        }
+                    ui.add_space(8.0);
+                    ui.strong("Advanced");
+                    ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
+                        .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
+                }
+                SettingsPane::Agents => {
+                    setup_sections(ui, &mut self.agent_setup);
+                    if self.settings.agents_section(ui) {
+                        self.apply_agent_settings();
                     }
                 }
-            });
+            }
+        });
         self.settings_open = open;
     }
 
