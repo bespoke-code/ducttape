@@ -73,10 +73,11 @@ fn main() -> eframe::Result<()> {
         Arc::new(SystemClock),
     );
 
+    let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
     let services = Services {
         roll: roll_service,
         stitch: stitch_service,
-        files: FileService::new(Arc::new(LocalFileRepository::of_this_user())),
+        files,
         release_memory: Arc::new(release_free_memory),
     };
     let SystemFonts { interface, symbols } = SystemFonts::load();
