@@ -24,11 +24,10 @@ use crate::inspector::{InspectorTab, LevelChannel, Picker};
 use crate::menu;
 #[cfg(target_os = "macos")]
 use crate::native;
-use crate::settings::{setup_sections, Settings, SettingsPane};
+use crate::settings::{advanced_section, pane_list, setup_sections, Settings, SettingsPane};
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
-use crate::widgets::segmented;
 
 /// A roll export that may need the user to confirm replacing files.
 pub(crate) struct PendingExport {
@@ -360,7 +359,7 @@ impl DucttapeApp {
             roll_title: None,
             settings,
             settings_open: false,
-            settings_pane: SettingsPane::General,
+            settings_pane: SettingsPane::Memory,
             show_stitching_details: std::env::var_os("DUCTTAPE_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
@@ -555,36 +554,49 @@ impl DucttapeApp {
         if !self.settings_open {
             return;
         }
-        let mut open = true;
-        sheet::pane_window(ctx, "Settings", 360.0).show(ctx, |ui| {
-            open = !sheet::window_title(ui, "Settings");
-            let panes = [
-                (SettingsPane::General, "General"),
-                (SettingsPane::Agents, "Agents"),
-            ];
-            if segmented(ui, &mut self.settings_pane, &panes) {
-                self.agent_setup.check();
-            }
-            ui.add_space(8.0);
-            match self.settings_pane {
-                SettingsPane::General => {
-                    if self.settings.memory_section(ui) {
-                        self.apply_settings();
-                    }
-                    ui.add_space(8.0);
-                    ui.strong("Advanced");
-                    ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
-                        .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
-                }
-                SettingsPane::Agents => {
-                    setup_sections(ui, &mut self.agent_setup);
-                    if self.settings.agents_section(ui) {
-                        self.apply_agent_settings();
-                    }
-                }
-            }
-        });
-        self.settings_open = open;
+        let mut shown = self.settings_pane;
+        let mut chosen = false;
+        let closed = sheet::split_window(
+            ctx,
+            "Settings",
+            egui::vec2(640.0, 520.0),
+            180.0,
+            |ui| chosen = pane_list(ui, &mut shown),
+            |ui| self.settings_pane(ui),
+        );
+        self.settings_open = !closed;
+        if chosen {
+            self.open_settings(shown);
+        }
+    }
+
+    fn settings_pane(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(20, 12))
+            .show(ui, |ui| ui.heading(self.settings_pane.title()));
+        egui::ScrollArea::vertical()
+            .id_salt(self.settings_pane.title())
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(20, 4))
+                    .show(ui, |ui| match self.settings_pane {
+                        SettingsPane::Memory => {
+                            if self.settings.memory_section(ui) {
+                                self.apply_settings();
+                            }
+                        }
+                        SettingsPane::Agents => {
+                            setup_sections(ui, &mut self.agent_setup);
+                            if self.settings.agents_section(ui) {
+                                self.apply_agent_settings();
+                            }
+                        }
+                        SettingsPane::Advanced => {
+                            advanced_section(ui, &mut self.show_stitching_details);
+                        }
+                    });
+            });
     }
 
     /// Hands changed settings to the services and saves them.

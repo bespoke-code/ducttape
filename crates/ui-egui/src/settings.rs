@@ -1,14 +1,16 @@
-//! The Memory and Agents sections of the Settings window. A change applies at once and
+//! The categories and settings of the Settings window. A change applies at once and
 //! is saved to the config file, as in macOS settings windows.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui;
+use eframe::egui::{self, Color32};
 use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits, Registration};
 use stitch_ui_core::{AgentSetup, ConfigSaver};
 
-use crate::widgets::{form_row, plural};
+use crate::icons::{self, Icon};
+use crate::style;
+use crate::widgets::{plural, setting_group, setting_row, switch};
 
 const LIMIT_CHOICES_MIB: [u64; 7] = [1024, 2048, 3072, 4096, 6144, 8192, 16_384];
 const PREVIEW_SIZE_CHOICES: [u32; 5] = [1024, 2048, 3072, 4096, 6144];
@@ -34,9 +36,75 @@ const ANSWER_TIME_CHOICES: [Duration; 4] = [
 /// The panes of the Settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPane {
-    General,
+    Memory,
     Agents,
+    Advanced,
 }
+
+impl SettingsPane {
+    const ALL: [Self; 3] = [Self::Memory, Self::Agents, Self::Advanced];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Memory => "Memory",
+            Self::Agents => "Agents",
+            Self::Advanced => "Advanced",
+        }
+    }
+
+    fn icon(self) -> (Icon, Color32) {
+        match self {
+            Self::Memory => (Icon::Memory, Color32::from_rgb(52, 168, 83)),
+            Self::Agents => (Icon::Agent, Color32::from_rgb(175, 82, 222)),
+            Self::Advanced => (Icon::Gear, Color32::from_rgb(142, 142, 147)),
+        }
+    }
+}
+
+/// The categories in the sidebar. True when the user chose another one.
+pub(crate) fn pane_list(ui: &mut egui::Ui, shown: &mut SettingsPane) -> bool {
+    let before = *shown;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for pane in SettingsPane::ALL {
+        let size = egui::vec2(ui.available_width(), 32.0);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if response.clicked() {
+            *shown = pane;
+        }
+        let selected = *shown == pane;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, selected, pane.title())
+        });
+        let palette = style::palette(ui.visuals());
+        let (fill, text) = if selected {
+            (style::ACCENT, Color32::WHITE)
+        } else if response.hovered() || response.has_focus() {
+            (palette.control, palette.text)
+        } else {
+            (Color32::TRANSPARENT, palette.text)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 8, fill);
+        let center = rect.left_center() + egui::vec2(18.0, 0.0);
+        let tile = egui::Rect::from_center_size(center, egui::Vec2::splat(20.0));
+        let (icon, color) = pane.icon();
+        painter.rect_filled(tile, 5, color);
+        icons::paint(painter, tile.shrink(3.0), icon, Color32::WHITE);
+        painter.text(
+            rect.left_center() + egui::vec2(36.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            pane.title(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            text,
+        );
+    }
+    *shown != before
+}
+
+const ALLOW: &str = "Allow agents";
+const ABOUT_ALLOW: &str = "Agents on this computer can work on the open roll";
+const FOLLOW: &str = "Follow agent";
+const ABOUT_FOLLOW: &str = "Show each photo that an agent works on. If off, your photo stays.";
 
 /// The settings that the Settings window edits, and where they are saved.
 pub struct Settings {
@@ -77,44 +145,51 @@ impl Settings {
         let automatic_memory = self.automatic_memory;
         let memory = &mut self.config.memory;
         let before = memory.clone();
-        ui.strong("Memory");
-        form_row(ui, "Memory limit", |ui| {
-            egui::ComboBox::from_id_salt("memory-limit")
-                .selected_text(limit_label(memory.limit, automatic_memory))
-                .show_ui(ui, |ui| {
-                    let automatic = MemoryLimit::Automatic;
-                    ui.selectable_value(
-                        &mut memory.limit,
-                        automatic,
-                        limit_label(automatic, automatic_memory),
-                    );
-                    for choice in with_current(&LIMIT_CHOICES_MIB, fixed_limit(memory.limit)) {
-                        let fixed = MemoryLimit::Fixed(choice);
-                        ui.selectable_value(&mut memory.limit, fixed, limit_label(fixed, 0));
-                    }
-                });
-        });
-        choice_row(
-            ui,
-            "Preview size",
-            "Longest side of the previews in memory",
-            &mut memory.preview_size,
-            &PREVIEW_SIZE_CHOICES,
-            |size| format!("{size} px"),
-        );
-        form_row(ui, "Imports", |ui| {
-            egui::ComboBox::from_id_salt("parallel-imports")
-                .selected_text(imports_label(memory.parallel_imports))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut memory.parallel_imports, None, imports_label(None));
-                    for choice in with_current(&PARALLEL_IMPORT_CHOICES, memory.parallel_imports) {
+        setting_group(ui, None, |ui| {
+            setting_row(ui, "Memory limit", |ui| {
+                egui::ComboBox::from_id_salt("memory-limit")
+                    .selected_text(limit_label(memory.limit, automatic_memory))
+                    .show_ui(ui, |ui| {
+                        let automatic = MemoryLimit::Automatic;
+                        ui.selectable_value(
+                            &mut memory.limit,
+                            automatic,
+                            limit_label(automatic, automatic_memory),
+                        );
+                        for choice in with_current(&LIMIT_CHOICES_MIB, fixed_limit(memory.limit)) {
+                            let fixed = MemoryLimit::Fixed(choice);
+                            ui.selectable_value(&mut memory.limit, fixed, limit_label(fixed, 0));
+                        }
+                    });
+            });
+            choice_row(
+                ui,
+                "Preview size",
+                "Longest side of the previews in memory",
+                &mut memory.preview_size,
+                &PREVIEW_SIZE_CHOICES,
+                |size| format!("{size} px"),
+            );
+            setting_row(ui, "Imports", |ui| {
+                egui::ComboBox::from_id_salt("parallel-imports")
+                    .selected_text(imports_label(memory.parallel_imports))
+                    .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut memory.parallel_imports,
-                            Some(choice),
-                            imports_label(Some(choice)),
+                            None,
+                            imports_label(None),
                         );
-                    }
-                });
+                        for choice in
+                            with_current(&PARALLEL_IMPORT_CHOICES, memory.parallel_imports)
+                        {
+                            ui.selectable_value(
+                                &mut memory.parallel_imports,
+                                Some(choice),
+                                imports_label(Some(choice)),
+                            );
+                        }
+                    });
+            });
         });
         *memory != before
     }
@@ -123,10 +198,16 @@ impl Settings {
     pub(crate) fn agents_section(&mut self, ui: &mut egui::Ui) -> bool {
         let agents = &mut self.config.agents;
         let before = *agents;
-        ui.strong("All Agents");
-        allow_checkbox(ui, &mut agents.allowed);
-        ui.add_enabled_ui(agents.allowed, |ui| {
-            follow_checkbox(ui, &mut agents.follow);
+        setting_group(ui, Some("All Agents"), |ui| {
+            setting_row(ui, ALLOW, |ui| {
+                switch(ui, &mut agents.allowed, ALLOW).on_hover_text(ABOUT_ALLOW);
+            });
+            if !agents.allowed {
+                ui.disable();
+            }
+            setting_row(ui, FOLLOW, |ui| {
+                switch(ui, &mut agents.follow, FOLLOW).on_hover_text(ABOUT_FOLLOW);
+            });
             choice_row(
                 ui,
                 "Picture size",
@@ -188,49 +269,56 @@ pub(crate) fn setup_sections(ui: &mut egui::Ui, setup: &mut AgentSetup) {
     }
     let mut chosen = None;
     for agent in setup.agents() {
-        ui.strong(agent.name);
-        form_row(ui, "MCP server", |ui| {
-            let (action, about) = match &agent.registration {
-                Ok(Registration::NotInstalled) => {
-                    ui.weak("Not installed");
-                    return;
+        setting_group(ui, Some(agent.name), |ui| {
+            setting_row(ui, "MCP server", |ui| {
+                let (action, about) = match &agent.registration {
+                    Ok(Registration::NotInstalled) => {
+                        ui.weak("Not installed");
+                        return;
+                    }
+                    Ok(Registration::UpToDate) => {
+                        ui.label("Ready")
+                            .on_hover_text("New sessions of this agent can work on the open roll");
+                        return;
+                    }
+                    Ok(Registration::Outdated(old)) => {
+                        ("Update", format!("Replaces {}", old.join(" ")))
+                    }
+                    Ok(Registration::Missing) => {
+                        ("Set Up", format!("Adds ducttape to {}", agent.name))
+                    }
+                    Err(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, "Failed")
+                            .on_hover_text(error);
+                        ("Try Again", error.clone())
+                    }
+                };
+                let button = ui.add_enabled(!busy, egui::Button::new(action));
+                if button.on_hover_text(about).clicked() {
+                    chosen = Some(agent.name);
                 }
-                Ok(Registration::UpToDate) => {
-                    ui.label("Ready")
-                        .on_hover_text("New sessions of this agent can work on the open roll");
-                    return;
-                }
-                Ok(Registration::Outdated(old)) => {
-                    ("Update", format!("Replaces {}", old.join(" ")))
-                }
-                Ok(Registration::Missing) => ("Set Up", format!("Adds ducttape to {}", agent.name)),
-                Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, "Failed")
-                        .on_hover_text(error);
-                    ("Try Again", error.clone())
-                }
-            };
-            let button = ui.add_enabled(!busy, egui::Button::new(action));
-            if button.on_hover_text(about).clicked() {
-                chosen = Some(agent.name);
-            }
+            })
         });
-        ui.add_space(8.0);
     }
     if let Some(name) = chosen {
         setup.set_up(name);
     }
 }
 
-/// The same option in Settings and in the agent menu of the toolbar.
-pub(crate) fn allow_checkbox(ui: &mut egui::Ui, allowed: &mut bool) -> egui::Response {
-    ui.checkbox(allowed, "Allow agents")
-        .on_hover_text("Agents on this computer can work on the open roll")
+/// The Advanced pane.
+pub(crate) fn advanced_section(ui: &mut egui::Ui, stitching_details: &mut bool) {
+    const DETAILS: &str = "Show stitching details";
+    setting_group(ui, None, |ui| {
+        setting_row(ui, DETAILS, |ui| {
+            switch(ui, stitching_details, DETAILS)
+                .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
+        });
+    });
 }
 
-fn follow_checkbox(ui: &mut egui::Ui, follow: &mut bool) -> egui::Response {
-    ui.checkbox(follow, "Follow agent")
-        .on_hover_text("Show each photo that an agent works on. If off, your photo stays.")
+/// The option of the Agents pane in the agent menu of the toolbar.
+pub(crate) fn allow_checkbox(ui: &mut egui::Ui, allowed: &mut bool) -> egui::Response {
+    ui.checkbox(allowed, ALLOW).on_hover_text(ABOUT_ALLOW)
 }
 
 /// A pull-down menu with `choices` and the current value.
@@ -242,7 +330,7 @@ fn choice_row<T: Copy + Ord>(
     choices: &[T],
     text: impl Fn(T) -> String,
 ) {
-    form_row(ui, label, |ui| {
+    setting_row(ui, label, |ui| {
         egui::ComboBox::from_id_salt(label)
             .selected_text(text(*value))
             .show_ui(ui, |ui| {

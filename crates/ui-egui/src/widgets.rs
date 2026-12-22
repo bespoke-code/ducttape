@@ -80,6 +80,66 @@ pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egu
     });
 }
 
+/// Rows of [`setting_row`] on one card, as in System Settings.
+pub(crate) fn setting_group(
+    ui: &mut egui::Ui,
+    title: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    if let Some(title) = title {
+        ui.strong(title);
+    }
+    egui::Frame::new()
+        .fill(style::palette(ui.visuals()).group)
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(12, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui);
+        });
+    ui.add_space(12.0);
+}
+
+/// The name of a setting on the left, its control on the right.
+pub(crate) fn setting_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if ui.min_rect().height() > 0.0 {
+        rule(ui, 0.0);
+    }
+    let size = egui::vec2(ui.available_width(), 38.0);
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, row, |ui| {
+        ui.set_min_size(size);
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+    });
+}
+
+/// A macOS switch. `label` is its name for screen readers.
+pub(crate) fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(36.0, 20.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let (enabled, value) = (ui.is_enabled(), *on);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, value, label));
+    let slide = ui.ctx().animate_bool_responsive(response.id, *on);
+    let off = style::palette(ui.visuals()).control_active;
+    let radius = rect.height() / 2.0;
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, off.lerp_to_gamma(style::ACCENT, slide));
+    let ends = rect.shrink(radius).left()..=rect.shrink(radius).right();
+    let knob = egui::pos2(egui::lerp(ends, slide), rect.center().y);
+    painter.circle_filled(knob, radius - 2.0, egui::Color32::WHITE);
+    if response.has_focus() {
+        let ring = egui::Stroke::new(2.0, style::palette(ui.visuals()).selection);
+        painter.rect_stroke(rect, radius, ring, egui::StrokeKind::Outside);
+    }
+    response
+}
+
 const FORM_LABEL_WIDTH: f32 = 84.0;
 
 /// A labelled slider as in the mockup: the name and value on one line, the
