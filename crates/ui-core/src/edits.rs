@@ -3,7 +3,7 @@
 use stitch_domain::edit::Flip;
 use stitch_domain::{CropSelection, EditSettings, ImageId};
 
-use crate::view::{PreviewTarget, WorkbenchStatus};
+use crate::view::PreviewTarget;
 use crate::workbench::{plural, Workbench};
 
 impl Workbench {
@@ -129,12 +129,12 @@ impl Workbench {
                 1 => " and 1 panorama".to_owned(),
                 count => format!(" and {count} panoramas"),
             };
-            self.set_status(WorkbenchStatus::Ready(format!(
+            self.notify(format!(
                 "Applied adjustments to {} photo{}{}.",
                 self.roll.len(),
                 plural(self.roll.len()),
                 panoramas
-            )));
+            ));
         }
     }
 

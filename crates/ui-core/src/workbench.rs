@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use stitch_application::MemoryConfig;
 use stitch_domain::{
     CoreError, CoreResult, EditSettings, Histogram, Homography, ImageId, PanoramaId, PhotoMetadata,
-    Roll, StitchOptions,
+    Roll, RollItem, StitchOptions,
 };
 
 use crate::import::Import;
@@ -44,8 +44,8 @@ pub struct Workbench {
     pub(crate) histogram_cache: RefCell<Option<(u64, Histogram)>>,
     /// Longest side of the image shown on the canvas.
     pub(crate) preview_size: u32,
-    /// Frames and preview sizes a worker could not decode.
-    pub(crate) unreadable_previews: std::collections::HashSet<(ImageId, u32)>,
+    /// Photos and preview sizes a worker could not decode.
+    pub(crate) unreadable_previews: std::collections::HashSet<(RollItem, u32)>,
 }
 
 impl Default for Workbench {

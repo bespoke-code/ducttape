@@ -6,15 +6,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui;
-use stitch_application::{RollService, StitchService};
-use stitch_domain::{ImageId, SaveOptions, SourceImage, StitchOptions};
+use stitch_application::{FileService, RollService, StitchService};
+use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions};
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{DropEffect, Jobs, PreviewTarget, Workbench, WorkbenchStatus};
+use stitch_ui_core::{
+    DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake, Workbench,
+    WorkbenchStatus,
+};
 
 use crate::arrange::ArrangeState;
 use crate::canvas::PreviewState;
 use crate::crop::{CropDraft, CropDrag};
-use crate::dialog::{DialogMode, DialogOutcome, FileDialog, SaveFormat};
+use crate::dialog::FileDialog;
 use crate::export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
 use crate::inspector::{InspectorTab, LevelChannel, Picker};
 #[cfg(target_os = "macos")]
@@ -23,9 +26,9 @@ use crate::menu;
 use crate::native;
 use crate::settings::Settings;
 use crate::sidebar::{Sidebar, SidebarAction};
-use crate::style;
+use crate::style::{self, Fonts};
 
-/// A roll export that waits for the user to confirm replacing files.
+/// A roll export that may need the user to confirm replacing files.
 pub(crate) struct PendingExport {
     pub(crate) folder: PathBuf,
     pub(crate) format: SaveFormat,
@@ -59,6 +62,8 @@ pub struct DucttapeApp {
     pub(crate) show_inspector: bool,
     pub(crate) inspector_tab: InspectorTab,
     pub(crate) export_sheet: ExportSheet,
+    /// The running roll export, until its files are known to be new.
+    pub(crate) pending_export: Option<PendingExport>,
     pub(crate) replace_alert: Option<(ReplaceAlert, PendingExport)>,
     pub(crate) photo_format: SaveFormat,
     pub(crate) roll_title: Option<String>,
@@ -74,11 +79,25 @@ pub struct DucttapeApp {
 }
 
 impl eframe::App for DucttapeApp {
+    fn on_exit(&mut self) {
+        self.jobs.finish_export();
+        self.settings.finish_saving();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
-        if self.jobs.poll(&mut self.workbench).import_started {
+        let polled = self.jobs.poll(&mut self.workbench);
+        if polled.import_started {
             self.close_arrange();
+        }
+        if let Some(export) = self
+            .pending_export
+            .take_if(|_| !polled.files_to_replace.is_empty())
+        {
+            let alert =
+                ReplaceAlert::new(self.workbench.roll_folder_name(), polled.files_to_replace);
+            self.replace_alert = Some((alert, export));
         }
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
@@ -89,7 +108,7 @@ impl eframe::App for DucttapeApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.add_paths(dropped);
+            self.jobs.add(dropped);
         }
 
         for command in self.pending_commands(&ctx) {
@@ -104,8 +123,8 @@ impl eframe::App for DucttapeApp {
             self.menu = Some(menu);
         }
 
-        if let Some(outcome) = self.dialog.show(&ctx) {
-            self.handle_dialog_outcome(outcome);
+        if let Some(choice) = self.dialog.show(&ctx) {
+            self.take_choice(choice);
         }
         self.arrange_window(&ctx);
         self.settings_window(&ctx);
@@ -114,31 +133,36 @@ impl eframe::App for DucttapeApp {
         let roll_name = self.workbench.roll_name().to_owned();
         let folder_name = self.workbench.roll_folder_name();
         let workbench = &self.workbench;
-        let action = self
-            .export_sheet
-            .show(&ctx, &roll_name, &folder_name, &|extension| {
-                workbench.export_plan(extension)
-            });
+        let action = self.export_sheet.show(
+            &ctx,
+            &roll_name,
+            &folder_name,
+            !workbench.is_busy(),
+            &|extension| workbench.export_plan(extension),
+        );
         match action {
-            Some(ExportSheetAction::ChooseFolder) => self.request_file(DialogMode::SaveFolder),
+            Some(ExportSheetAction::ChooseFolder) => self.request_file(FilePanelMode::SaveFolder),
             Some(ExportSheetAction::Export {
                 parent,
                 format,
                 quality,
             }) => {
                 let folder = self.workbench.export_folder(&parent);
-                self.begin_roll_export(PendingExport {
-                    folder,
-                    format,
-                    quality,
-                });
+                self.export_roll(
+                    PendingExport {
+                        folder,
+                        format,
+                        quality,
+                    },
+                    false,
+                );
             }
             None => {}
         }
         if let Some((mut alert, export)) = self.replace_alert.take() {
             match alert.show(&ctx) {
-                Some(true) => self.export_roll(export),
-                Some(false) => self.export_sheet.open(),
+                Some(true) if !self.workbench.is_busy() => self.export_roll(export, true),
+                Some(_) => self.export_sheet.open(),
                 None => self.replace_alert = Some((alert, export)),
             }
         }
@@ -250,7 +274,9 @@ impl DucttapeApp {
         cc: &eframe::CreationContext<'_>,
         roll_service: RollService,
         stitch_service: StitchService,
+        files: FileService,
         settings: Settings,
+        fonts: Fonts,
         pending_paths: Vec<PathBuf>,
     ) -> Self {
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
@@ -262,24 +288,26 @@ impl DucttapeApp {
             false
         };
 
-        style::apply(&cc.egui_ctx);
+        style::apply(&cc.egui_ctx, fonts);
         #[cfg(target_os = "macos")]
         native::unify_title_bar();
         let options = StitchOptions::default();
         let mut workbench = Workbench::new();
         workbench.set_preview_size(roll_service.limits().preview_size);
         let ctx = cc.egui_ctx.clone();
+        let wake: Wake = Arc::new(move || ctx.request_repaint());
         let mut jobs = Jobs::new(
             roll_service,
             stitch_service,
-            Arc::new(move || ctx.request_repaint()),
+            wake.clone(),
             Arc::new(stitch_imaging::release_free_memory),
         );
-        jobs.add(&mut workbench, pending_paths);
+        jobs.add(pending_paths);
+        let export_sheet = ExportSheet::new(files.home());
         Self {
             workbench,
             jobs,
-            dialog: FileDialog::default(),
+            dialog: FileDialog::new(FilePanel::new(files, wake)),
             folder_for_export: false,
             thumbnails: HashMap::new(),
             options,
@@ -299,7 +327,8 @@ impl DucttapeApp {
             show_sidebar: true,
             show_inspector: true,
             inspector_tab: InspectorTab::Adjust,
-            export_sheet: ExportSheet::new(),
+            export_sheet,
+            pending_export: None,
             replace_alert: None,
             photo_format: SaveFormat::Jpeg,
             roll_title: None,
@@ -326,35 +355,27 @@ impl DucttapeApp {
 
     /// Opens the Open or Save panel for `mode`: the system panel on macOS,
     /// the matching in-app panel elsewhere.
-    pub(crate) fn request_file(&mut self, mode: DialogMode) {
+    pub(crate) fn request_file(&mut self, mode: FilePanelMode) {
         let (start, filename) = match mode {
-            DialogMode::AddImages | DialogMode::OpenFolder => (None, String::new()),
-            DialogMode::SaveImage => (
+            FilePanelMode::AddImages | FilePanelMode::OpenFolder => (None, String::new()),
+            FilePanelMode::SaveImage => (
                 self.workbench.default_export_folder(),
                 self.workbench
                     .default_photo_name(self.photo_format.extension()),
             ),
-            DialogMode::SaveFolder => (self.workbench.default_export_folder(), String::new()),
+            FilePanelMode::SaveFolder => (self.workbench.default_export_folder(), String::new()),
         };
-        self.folder_for_export = mode == DialogMode::SaveFolder;
+        self.folder_for_export = mode == FilePanelMode::SaveFolder;
         // DUCTTAPE_BUILTIN_PANELS=1 shows the Linux panels on macOS, so
         // both can be checked on one machine.
         #[cfg(target_os = "macos")]
         if std::env::var_os("DUCTTAPE_BUILTIN_PANELS").is_none() {
-            if let Some(outcome) = native::run(mode, start, filename) {
-                self.handle_dialog_outcome(outcome);
+            if let Some(choice) = native::run(mode, start, filename) {
+                self.take_choice(choice);
             }
             return;
         }
-        self.dialog.open_in(mode, start, filename);
-    }
-
-    /// Adds scans and folders to the roll; Rough Arrange closes when the
-    /// import starts.
-    fn add_paths(&mut self, paths: Vec<PathBuf>) {
-        if self.jobs.add(&mut self.workbench, paths) {
-            self.close_arrange();
-        }
+        self.dialog.open(mode, start, filename);
     }
 
     pub(crate) fn remove(&mut self, frames: Vec<ImageId>) {
@@ -441,24 +462,18 @@ impl DucttapeApp {
         }
     }
 
-    fn handle_dialog_outcome(&mut self, outcome: DialogOutcome) {
-        match outcome {
-            DialogOutcome::AddImages(paths) => self.add_paths(paths),
-            DialogOutcome::OpenFolder(folder) => {
-                if self.jobs.open_folder(&mut self.workbench, &folder) {
-                    self.close_arrange();
+    fn take_choice(&mut self, choice: FileChoice) {
+        match choice {
+            FileChoice::AddImages(paths) => self.jobs.add(paths),
+            FileChoice::OpenFolder(folder) => self.jobs.open_folder(&folder),
+            FileChoice::SaveImage(path) => {
+                if let Some(format) = SaveFormat::from_path(&path) {
+                    self.photo_format = format;
                 }
-            }
-            DialogOutcome::SaveImage(mut path) => {
-                match SaveFormat::from_path(&path) {
-                    Some(format) => self.photo_format = format,
-                    None => {
-                        path.set_extension(self.photo_format.extension());
-                    }
-                }
+                let path = self.photo_format.path(path);
                 self.jobs.export_photo(&mut self.workbench, &path);
             }
-            DialogOutcome::SaveFolder(folder) => {
+            FileChoice::SaveFolder(folder) => {
                 if self.folder_for_export {
                     self.export_sheet.set_folder(folder);
                     self.export_sheet.open();
@@ -467,20 +482,9 @@ impl DucttapeApp {
         }
     }
 
-    /// Checks for files the export would replace and asks first.
-    fn begin_roll_export(&mut self, export: PendingExport) {
-        let existing =
-            self.jobs
-                .files_to_replace(&self.workbench, &export.folder, export.format.extension());
-        if existing.is_empty() {
-            self.export_roll(export);
-        } else {
-            let alert = ReplaceAlert::new(self.workbench.roll_folder_name(), existing);
-            self.replace_alert = Some((alert, export));
-        }
-    }
-
-    fn export_roll(&mut self, export: PendingExport) {
+    /// Exports the roll in the background. Without `replace`, an alert asks
+    /// before files are replaced.
+    fn export_roll(&mut self, export: PendingExport, replace: bool) {
         let options = SaveOptions {
             jpeg_quality: export.quality,
         };
@@ -488,8 +492,10 @@ impl DucttapeApp {
             &mut self.workbench,
             &export.folder,
             export.format.extension(),
-            &options,
+            options,
+            replace,
         );
+        self.pending_export = Some(export);
     }
 
     pub(crate) fn thumbnail(

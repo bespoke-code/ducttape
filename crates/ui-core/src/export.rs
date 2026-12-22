@@ -3,10 +3,65 @@
 use std::path::{Component, Path, PathBuf};
 
 use stitch_application::RollService;
-use stitch_domain::{file_stem, CoreError, CoreResult, ImageLocator, RollItem, SaveOptions};
+use stitch_domain::{
+    file_stem, CoreError, CoreResult, EditSettings, ImageLocator, PhotoMetadata, RollItem,
+    SaveOptions, Scan,
+};
 
 use crate::view::{ExportEntry, PreviewTarget};
 use crate::workbench::Workbench;
+
+/// Photos to write, with their edits and metadata as they were when the
+/// export started. A worker writes them while the user works on the roll.
+#[derive(Clone, Debug)]
+pub struct ExportJob {
+    files: Vec<ExportFile>,
+    options: SaveOptions,
+}
+
+#[derive(Clone, Debug)]
+struct ExportFile {
+    locator: ImageLocator,
+    scan: Scan,
+    edits: EditSettings,
+    metadata: PhotoMetadata,
+}
+
+impl ExportJob {
+    /// The number of photos to write.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Names of the files that already exist and would be replaced.
+    pub fn files_to_replace(&self, service: &RollService) -> Vec<String> {
+        self.files
+            .iter()
+            .filter(|file| service.repository().exists(&file.locator))
+            .map(|file| file.locator.display_name())
+            .collect()
+    }
+
+    /// Writes the photos one after the other, so only one is in memory at
+    /// full size. Tells `written` how many are done and returns the total.
+    pub fn run(&self, service: &RollService, written: &dyn Fn(usize)) -> CoreResult<usize> {
+        for (index, file) in self.files.iter().enumerate() {
+            let developed = file.edits.develop(file.scan.decode()?.as_ref());
+            service.export_with_metadata_and_options(
+                &file.locator,
+                &developed,
+                Some(&file.metadata),
+                &self.options,
+            )?;
+            written(index + 1);
+        }
+        Ok(self.files.len())
+    }
+}
 
 impl Workbench {
     /// The files of the roll export, in list order.
@@ -34,44 +89,25 @@ impl Workbench {
             .collect()
     }
 
-    /// Writes every stitched panorama and every single photo into `folder`.
-    /// The caller creates the folder and confirms replacing files.
-    pub fn export_roll(
+    /// The export of every stitched panorama and every single photo into
+    /// `folder`. The caller creates the folder.
+    pub fn roll_export(
         &self,
-        service: &RollService,
         folder: &Path,
         extension: &str,
-        options: &SaveOptions,
-    ) -> CoreResult<usize> {
+        options: SaveOptions,
+    ) -> CoreResult<ExportJob> {
         if self.roll.is_empty() {
             return Err(CoreError::EmptyRoll);
         }
-        let plan: Vec<(ImageLocator, RollItem)> = self
-            .export_plan(extension)
-            .into_iter()
-            .filter(|entry| entry.ready)
-            .map(|entry| {
-                (
-                    ImageLocator::from(folder.join(&entry.file_name).as_path()),
-                    entry.item,
-                )
-            })
-            .collect();
-        // A refused file must not leave a partial roll behind.
-        for (locator, _) in &plan {
-            self.ensure_not_source(locator)?;
-        }
-        let mut written = 0;
-        for (locator, item) in plan {
-            let (developed, metadata) = match item {
+        let mut files = Vec::new();
+        for (item, name) in self.roll.file_names(extension) {
+            let (scan, edits, metadata) = match item {
                 RollItem::Single(id) => {
                     let Some(image) = self.roll.get(id) else {
                         continue;
                     };
-                    (
-                        self.edits(id).develop(image.scan.decode()?.as_ref()),
-                        self.image_metadata(id),
-                    )
+                    (&image.scan, self.edits(id), self.image_metadata(id))
                 }
                 RollItem::Panorama(id) => {
                     let Some(work) = self.work.get(&id) else {
@@ -80,52 +116,61 @@ impl Workbench {
                     let Some(result) = &work.result else {
                         continue;
                     };
-                    (
-                        work.edits.develop(result.scan.decode()?.as_ref()),
-                        work.metadata.clone(),
-                    )
+                    (&result.scan, work.edits.clone(), work.metadata.clone())
                 }
             };
-            service.export_with_metadata_and_options(
-                &locator,
-                &developed,
-                Some(&metadata),
-                options,
-            )?;
-            written += 1;
+            let locator = ImageLocator::from(folder.join(name).as_path());
+            // A refused file must not leave a partial roll behind.
+            self.ensure_not_source(&locator)?;
+            files.push(ExportFile {
+                locator,
+                scan: scan.clone(),
+                edits,
+                metadata,
+            });
         }
-        log::info!(
-            "exported {written} file(s) of roll '{}' to {}",
-            self.roll.name(),
-            folder.display()
-        );
-        Ok(written)
+        Ok(ExportJob { files, options })
+    }
+
+    /// Writes the roll export into `folder` and waits for it.
+    pub fn export_roll(
+        &self,
+        service: &RollService,
+        folder: &Path,
+        extension: &str,
+        options: &SaveOptions,
+    ) -> CoreResult<usize> {
+        self.roll_export(folder, extension, *options)?
+            .run(service, &|_| {})
     }
 
     pub fn can_export(&self) -> bool {
         !self.is_busy() && (self.result().is_some() || self.selected.is_some())
     }
 
-    pub fn export(&self, service: &RollService, locator: &ImageLocator) -> CoreResult<()> {
-        self.export_with_options(service, locator, &SaveOptions::default())
+    /// The export of the shown photo with its edits to one file.
+    pub fn photo_export(
+        &self,
+        locator: &ImageLocator,
+        options: SaveOptions,
+    ) -> CoreResult<ExportJob> {
+        self.ensure_not_source(locator)?;
+        Ok(ExportJob {
+            files: vec![ExportFile {
+                locator: locator.clone(),
+                scan: self.shown_scan()?.clone(),
+                edits: self.current_edits(),
+                metadata: self.current_metadata(),
+            }],
+            options,
+        })
     }
 
-    /// Writes the current preview with its edits to one file.
-    pub fn export_with_options(
-        &self,
-        service: &RollService,
-        locator: &ImageLocator,
-        options: &SaveOptions,
-    ) -> CoreResult<()> {
-        self.ensure_not_source(locator)?;
-        let unedited = self.full_image()?;
-        let image = self.current_edits().develop(&unedited);
-        service.export_with_metadata_and_options(
-            locator,
-            &image,
-            Some(&self.current_metadata()),
-            options,
-        )
+    /// Writes the shown photo to `locator` and waits for it.
+    pub fn export(&self, service: &RollService, locator: &ImageLocator) -> CoreResult<()> {
+        self.photo_export(locator, SaveOptions::default())?
+            .run(service, &|_| {})
+            .map(drop)
     }
 
     /// Refuses a destination that is one of the loaded source files.
@@ -172,26 +217,6 @@ impl Workbench {
     /// `parent`.
     pub fn export_folder(&self, parent: &Path) -> PathBuf {
         parent.join(self.roll.folder_name())
-    }
-
-    /// Files of the roll export that already exist in `folder` and would be
-    /// replaced.
-    pub fn files_to_replace(
-        &self,
-        service: &RollService,
-        folder: &Path,
-        extension: &str,
-    ) -> Vec<String> {
-        self.export_plan(extension)
-            .into_iter()
-            .filter(|entry| {
-                entry.ready
-                    && service
-                        .repository()
-                        .exists(&ImageLocator::from(folder.join(&entry.file_name).as_path()))
-            })
-            .map(|entry| entry.file_name)
-            .collect()
     }
 }
 
@@ -415,9 +440,13 @@ mod tests {
         let workbench = roll_with_named_panorama(&repo);
         let service = RollService::new(repo.clone());
         let folder = Path::new("/prints/Roll");
-        assert!(workbench
-            .files_to_replace(&service, folder, "jpg")
-            .is_empty());
+        let files_to_replace = |extension| {
+            workbench
+                .roll_export(folder, extension, SaveOptions::default())
+                .unwrap()
+                .files_to_replace(&service)
+        };
+        assert!(files_to_replace("jpg").is_empty());
         for name in ["FSC_001_Lake_at_Dusk.jpg", "FSC_002.jpg", "FSC_003.png"] {
             repo.saved.lock().unwrap().push((
                 format!("/prints/Roll/{name}"),
@@ -425,13 +454,7 @@ mod tests {
             ));
         }
         // FSC_002 is not stitched, so the export does not write it.
-        assert_eq!(
-            workbench.files_to_replace(&service, folder, "jpg"),
-            ["FSC_001_Lake_at_Dusk.jpg"]
-        );
-        assert_eq!(
-            workbench.files_to_replace(&service, folder, "png"),
-            ["FSC_003.png"]
-        );
+        assert_eq!(files_to_replace("jpg"), ["FSC_001_Lake_at_Dusk.jpg"]);
+        assert_eq!(files_to_replace("png"), ["FSC_003.png"]);
     }
 }

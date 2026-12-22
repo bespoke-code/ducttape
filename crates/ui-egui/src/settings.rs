@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits};
+use stitch_ui_core::ConfigSaver;
 
 use crate::widgets::form_row;
 
@@ -17,10 +18,31 @@ pub struct Settings {
     pub config: AppConfig,
     /// Memory limit that `Automatic` stands for on this machine, in bytes.
     pub automatic_memory: u64,
-    pub store: Option<Arc<dyn ConfigStore>>,
+    saver: ConfigSaver,
 }
 
 impl Settings {
+    pub fn new(
+        config: AppConfig,
+        automatic_memory: u64,
+        store: Option<Arc<dyn ConfigStore>>,
+    ) -> Self {
+        Self {
+            config,
+            automatic_memory,
+            saver: ConfigSaver::new(store),
+        }
+    }
+
+    pub(crate) fn save(&mut self) {
+        self.saver.save(self.config.clone());
+    }
+
+    /// Waits for the last save.
+    pub(crate) fn finish_saving(&mut self) {
+        self.saver.finish();
+    }
+
     pub fn limits(&self) -> MemoryLimits {
         self.config.memory.limits(self.automatic_memory)
     }
@@ -75,16 +97,6 @@ impl Settings {
                 });
         });
         *memory != before
-    }
-
-    /// Writes the settings to the config file, if there is one.
-    pub fn save(&self) {
-        let Some(store) = &self.store else {
-            return;
-        };
-        if let Err(error) = store.save(&self.config) {
-            log::warn!("cannot save the settings: {error}");
-        }
     }
 }
 

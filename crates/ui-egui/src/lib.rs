@@ -28,3 +28,4 @@ mod widgets;
 
 pub use app::DucttapeApp;
 pub use settings::Settings;
+pub use style::Fonts;

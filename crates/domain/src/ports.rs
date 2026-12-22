@@ -1,6 +1,8 @@
 //! Ports implemented by infrastructure adapters.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::features::{FeatureMatch, FeatureSet};
 use crate::image::{GrayImage, RgbaImage};
@@ -127,6 +129,45 @@ pub trait ImageRepository: Send + Sync {
         let _ = folder;
         Ok(())
     }
+}
+
+/// Keeps full-size panoramas out of memory.
+pub trait PanoramaStore: Send + Sync {
+    /// Stores `panorama` and returns where to load it from. It is deleted
+    /// when the last copy of the returned repository is dropped.
+    fn store(&self, panorama: &RgbaImage) -> CoreResult<(ImageLocator, SharedRepository)>;
+}
+
+/// The folders and files of the computer.
+pub trait FileRepository: Send + Sync {
+    /// Everything in `folder`, in no particular order.
+    fn items_in(&self, folder: &Path) -> CoreResult<Vec<FolderItem>>;
+    fn is_folder(&self, path: &Path) -> bool;
+    /// Creates `folder`. An existing one is an error.
+    fn create_folder(&self, folder: &Path) -> CoreResult<()>;
+    fn places(&self) -> Places;
+    fn home(&self) -> Option<PathBuf>;
+    /// The folder to show before any other was chosen.
+    fn start_folder(&self) -> PathBuf;
+    /// Seconds to add to UTC for the local time.
+    fn utc_offset(&self) -> i64;
+}
+
+/// A file or folder as the file system describes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderItem {
+    pub path: PathBuf,
+    pub is_folder: bool,
+    pub modified: Option<SystemTime>,
+    pub size: u64,
+}
+
+/// Folders to start from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    pub favorites: Vec<PathBuf>,
+    /// Drives, cards and network volumes.
+    pub locations: Vec<PathBuf>,
 }
 
 /// Detects scale-space features. Production: SIFT. Tests: deterministic fakes.

@@ -2,7 +2,7 @@
 
 use stitch_domain::{ImageId, PhotoMetadata};
 
-use crate::view::{PreviewTarget, WorkbenchStatus};
+use crate::view::PreviewTarget;
 use crate::workbench::{plural, Workbench};
 
 /// Camera and lens the user entered, carried over to new images because
@@ -94,11 +94,11 @@ impl Workbench {
             }
         }
         if changed {
-            self.set_status(WorkbenchStatus::Ready(format!(
+            self.notify(format!(
                 "Applied metadata to {} photo{}.",
                 self.roll.len(),
                 plural(self.roll.len())
-            )));
+            ));
         }
     }
 

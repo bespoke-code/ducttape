@@ -24,6 +24,9 @@ impl DucttapeApp {
             WorkbenchStatus::Loading { done, total } => {
                 format!("Loading {} of {total}", (done + 1).min(*total))
             }
+            WorkbenchStatus::Exporting { done, total } => {
+                format!("Exporting {} of {total}", (done + 1).min(*total))
+            }
             WorkbenchStatus::Ready(message) => message.clone(),
             WorkbenchStatus::Empty | WorkbenchStatus::Failed(_) => {
                 let view = self.workbench.roll_view();
@@ -42,9 +45,11 @@ impl DucttapeApp {
         }
     }
 
-    /// Overall progress for the title bar while a stitch runs.
+    /// Overall progress for the title bar while work runs.
     pub(crate) fn progress(&self) -> Option<f32> {
-        if let WorkbenchStatus::Loading { done, total } = self.workbench.status() {
+        if let WorkbenchStatus::Loading { done, total }
+        | WorkbenchStatus::Exporting { done, total } = self.workbench.status()
+        {
             return Some(*done as f32 / (*total).max(1) as f32);
         }
         let WorkbenchStatus::Busy { fraction, .. } = self.workbench.status() else {

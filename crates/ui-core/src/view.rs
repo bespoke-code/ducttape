@@ -22,6 +22,11 @@ pub enum WorkbenchStatus {
         done: usize,
         total: usize,
     },
+    /// Photos are written in the background.
+    Exporting {
+        done: usize,
+        total: usize,
+    },
     Busy {
         stage: StitchStage,
         fraction: Option<f32>,
@@ -32,7 +37,10 @@ pub enum WorkbenchStatus {
 
 impl WorkbenchStatus {
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Busy { .. } | Self::Loading { .. })
+        matches!(
+            self,
+            Self::Busy { .. } | Self::Loading { .. } | Self::Exporting { .. }
+        )
     }
 }
 

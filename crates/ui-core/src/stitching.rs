@@ -1,11 +1,13 @@
 //! Stitch jobs, their results and the stitch commands of the workbench.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use stitch_application::{RollService, StitchService};
 use stitch_domain::{
     CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata, RgbaImage,
-    RoughPlacement, SourceImage, StitchOptions, StitchProgress, StitchResult, StitchStage,
+    RollItem, RoughPlacement, SourceImage, StitchOptions, StitchProgress, StitchResult,
+    StitchStage,
 };
 
 use crate::view::{PreviewTarget, StitchState, WorkbenchStatus};
@@ -41,11 +43,16 @@ impl PanoramaWork {
     }
 }
 
+/// Longest side of a panorama thumbnail.
+const THUMBNAIL_SIZE: u32 = 320;
+
 /// A stitched panorama. Its scan keeps the full image on disk and only a
 /// preview in memory, as for frames.
 #[derive(Clone, Debug)]
 pub struct StitchedPanorama {
     pub scan: stitch_domain::Scan,
+    /// Stays in memory and shows while the preview decodes.
+    pub thumbnail: Arc<RgbaImage>,
     pub placements: Vec<stitch_domain::ImagePlacement>,
     pub diagnostics: stitch_domain::StitchDiagnostics,
 }
@@ -54,6 +61,7 @@ impl StitchedPanorama {
     /// Writes the full image to the cache directory of `service` and drops
     /// it from memory. When the write fails, the image stays in memory.
     pub fn store(result: StitchResult, service: &RollService) -> Self {
+        let thumbnail = Arc::new(result.image.resized_to_fit(THUMBNAIL_SIZE));
         let scan = service
             .store_panorama(&result.image)
             .unwrap_or_else(|error| {
@@ -62,6 +70,7 @@ impl StitchedPanorama {
             });
         Self {
             scan,
+            thumbnail,
             placements: result.placements,
             diagnostics: result.diagnostics,
         }
@@ -72,6 +81,7 @@ impl StitchedPanorama {
 impl From<StitchResult> for StitchedPanorama {
     fn from(result: StitchResult) -> Self {
         Self {
+            thumbnail: Arc::new(result.image.resized_to_fit(THUMBNAIL_SIZE)),
             scan: stitch_domain::Scan::decoded(result.image),
             placements: result.placements,
             diagnostics: result.diagnostics,
@@ -297,6 +307,8 @@ impl Workbench {
         }
         work.result = Some(result);
         work.state = StitchState::Stitched;
+        self.unreadable_previews
+            .retain(|(item, _)| *item != RollItem::Panorama(id));
         if self.active.is_none() || self.active == Some(id) {
             self.active = Some(id);
             self.preview_target = PreviewTarget::Stitched;
@@ -453,6 +465,7 @@ mod tests {
     use crate::fixtures::*;
     use crate::*;
     use stitch_domain::RoughPlacement;
+    use stitch_storage::PanoramaFiles;
 
     #[test]
     fn batch_stitch_reports_each_panorama_on_its_own() {
@@ -601,7 +614,8 @@ mod tests {
     fn a_stitched_panorama_stays_on_disk_until_it_is_dropped() {
         let repo = repo_with(4);
         let cache = tempfile::tempdir().unwrap();
-        let service = RollService::new(repo.clone()).with_cache_dir(cache.path());
+        let service = RollService::new(repo.clone())
+            .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
         let files = || std::fs::read_dir(cache.path()).unwrap().count();
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 4);
@@ -630,7 +644,25 @@ mod tests {
         let preview = workbench.unedited_preview().unwrap();
         assert_eq!(preview.size, (5000, 40));
         assert!(preview.image.width() < 5000);
-        assert_eq!(workbench.full_image().unwrap().pixels(), canvas.pixels());
+        assert_eq!(
+            workbench.shown_scan().unwrap().decode().unwrap().pixels(),
+            canvas.pixels()
+        );
+
+        // Without its preview in memory, the panorama shows its thumbnail
+        // and never reads the file itself.
+        workbench.set_preview_size(1024);
+        let thumbnail = workbench.unedited_preview().unwrap();
+        assert_eq!(thumbnail.image.width(), 320);
+        assert_eq!(thumbnail.size, (5000, 40));
+        let (item, scan, size) = workbench.pending_preview().unwrap();
+        assert_eq!((item, size), (RollItem::Panorama(a), 1024));
+        workbench.preview_failed(item, size);
+        assert!(workbench.pending_preview().is_none());
+        scan.preview(size).unwrap();
+        workbench.preview_ready(item);
+        assert_eq!(workbench.unedited_preview().unwrap().image.width(), 1024);
+        drop(scan);
 
         stitch_on_disk(&mut workbench, a);
         assert_eq!(files(), 1, "a new stitch deletes the old file");

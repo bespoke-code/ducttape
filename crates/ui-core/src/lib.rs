@@ -9,8 +9,10 @@
 //! while the user works: edits, stitch results, selection and previews.
 
 mod commands;
+mod config_saver;
 mod edits;
 mod export;
+mod file_panel;
 mod import;
 mod jobs;
 mod metadata;
@@ -22,6 +24,9 @@ mod workbench;
 #[cfg(test)]
 mod fixtures;
 
+pub use config_saver::ConfigSaver;
+pub use export::ExportJob;
+pub use file_panel::{FileChoice, FilePanel, FilePanelMode, Highlight};
 pub use jobs::{Jobs, Polled, Wake};
 pub use stitch_domain::{PanoramaId, RollItem};
 pub use stitching::{StitchJob, StitchedPanorama};

@@ -828,9 +828,9 @@ dependencies = [
  "stitch-application",
  "stitch-domain",
  "stitch-imaging",
+ "stitch-storage",
  "stitch-ui-egui",
  "stitch-vision",
- "tempfile",
 ]
 
 [[package]]
@@ -3177,7 +3177,6 @@ dependencies = [
  "nalgebra",
  "rayon",
  "stitch-domain",
- "tempfile",
 ]
 
 [[package]]
@@ -3223,6 +3222,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "stitch-storage"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "stitch-application",
+ "stitch-domain",
+ "stitch-testkit",
+ "tempfile",
+]
+
+[[package]]
 name = "stitch-testkit"
 version = "0.1.0"
 dependencies = [
@@ -3237,6 +3247,7 @@ dependencies = [
  "log",
  "stitch-application",
  "stitch-domain",
+ "stitch-storage",
  "stitch-testkit",
  "tempfile",
 ]

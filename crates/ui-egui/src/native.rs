@@ -3,31 +3,33 @@
 use std::path::{Path, PathBuf};
 
 use stitch_application::SCAN_EXTENSIONS;
+use stitch_domain::SaveFormat;
+use stitch_ui_core::{FileChoice, FilePanelMode};
 
-use crate::dialog::{DialogMode, DialogOutcome, SaveFormat};
+use crate::dialog::title;
 
 /// Runs the system panel for `mode` and returns the user's choice. The panel
 /// is application-modal, so the frame resumes after it closes.
 pub(crate) fn run(
-    mode: DialogMode,
+    mode: FilePanelMode,
     start: Option<PathBuf>,
     filename: String,
-) -> Option<DialogOutcome> {
-    let mut panel = rfd::FileDialog::new().set_title(mode.title());
-    if let Some(start) = start.filter(|start| start.is_dir()) {
+) -> Option<FileChoice> {
+    let mut panel = rfd::FileDialog::new().set_title(title(mode));
+    if let Some(start) = start {
         panel = panel.set_directory(start);
     }
     match mode {
-        DialogMode::AddImages => panel
+        FilePanelMode::AddImages => panel
             .add_filter("Images", SCAN_EXTENSIONS)
             .pick_files()
-            .map(DialogOutcome::AddImages),
-        DialogMode::OpenFolder => panel.pick_folder().map(DialogOutcome::OpenFolder),
-        DialogMode::SaveFolder => panel
+            .map(FileChoice::AddImages),
+        FilePanelMode::OpenFolder => panel.pick_folder().map(FileChoice::OpenFolder),
+        FilePanelMode::SaveFolder => panel
             .set_can_create_directories(true)
             .pick_folder()
-            .map(DialogOutcome::SaveFolder),
-        DialogMode::SaveImage => {
+            .map(FileChoice::SaveFolder),
+        FilePanelMode::SaveImage => {
             // The first filter is the one the Format menu starts on.
             let preferred = SaveFormat::from_path(Path::new(&filename)).unwrap_or(SaveFormat::Png);
             let formats = std::iter::once(preferred).chain(
@@ -43,7 +45,7 @@ pub(crate) fn run(
                 .set_can_create_directories(true)
                 .set_format_label("Format:")
                 .save_file()
-                .map(DialogOutcome::SaveImage)
+                .map(FileChoice::SaveImage)
         }
     }
 }
