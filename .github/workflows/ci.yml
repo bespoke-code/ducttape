@@ -65,6 +65,7 @@ jobs:
       # The tests run for seconds, so optimized dependencies cost more than they save.
       - name: Use fast build settings
         run: |
+          mkdir -p ~/.cargo
           cat >> ~/.cargo/config.toml <<'EOF'
           [profile.dev]
           debug = false
