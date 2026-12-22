@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ducttape import map</title>
+<meta name="claude:search" content="Interactive architecture map of the ducttape Rust workspace, built from the imports in every file. Pick a file, crate or finding to trace its imports, or switch to a dependency matrix. White page with metro-style colored lines. Also: dependency graph, hexagonal architecture audit, module graph, DSM.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#eef0f3);--mute:light-dark(#5a6068,#a3abb6);--line:light-dark(#d9dce1,#2b313a);--box:light-dark(#fff,#171b22);--hex:light-dark(#eef3ff,#131c30);--red:light-dark(#d81e17,#ff6259);--blue:light-dark(#0a5cff,#6aa0ff);--green:light-dark(#00823f,#35c47c);--amber:light-dark(#a86a00,#ffb400);--sel:light-dark(#111,#fff);--selt:light-dark(#fff,#111)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+header,main,footer{max-width:1500px;margin:auto;padding-inline:max(16px,2.4vw)}
+header{padding-top:28px}h1{font-size:clamp(30px,3.6vw,46px);font-weight:800;line-height:1.05;margin:0 0 10px;text-wrap:balance}
+header p{margin:0;max-width:70ch;color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin:18px 0 6px}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+.seg{display:flex;border:2px solid var(--ink);border-radius:22px;overflow:hidden}
+.seg button{border:0;background:none;min-height:40px;padding:0 18px;font-weight:600}.seg [aria-pressed=true]{background:var(--sel);color:var(--selt)}
+.bar label{display:flex;gap:8px;align-items:center;min-height:44px}.bar input[type=checkbox]{width:18px;height:18px;accent-color:var(--blue)}
+#q{min-height:44px;border:2px solid var(--line);border-radius:22px;background:var(--box);padding:0 16px;width:210px}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:26px;align-items:start}
+.scroll{overflow-x:auto}svg{display:block;font-family:inherit}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin:8px 0 0;padding:0;list-style:none}.key i{display:inline-block;width:22px;height:4px;border-radius:2px;margin-right:7px;vertical-align:middle}
+aside h2{font-size:20px;font-weight:800;margin:0 0 6px}aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;scrollbar-width:thin}
+.grp{font-size:14px;font-weight:600;color:var(--mute);margin:16px 0 2px}
+details{border-bottom:1px solid var(--line)}summary{list-style:none;cursor:pointer;padding:10px 0;font-weight:600;line-height:1.3;display:flex;gap:10px}summary::-webkit-details-marker{display:none}
+summary::before{content:"";flex:none;width:12px;height:12px;border-radius:50%;margin-top:5px;background:var(--c)}
+details p{margin:0 0 10px 22px;font-size:15px}details code,#info code{font:13px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+#info{border:2px solid var(--ink);border-radius:14px;padding:14px 16px;margin-bottom:22px}#info[hidden]{display:none}
+#info ul{list-style:none;margin:4px 0 0;padding:0;font-size:14px}#info li{padding:4px 0;border-top:1px solid var(--line)}#info li button{border:0;background:none;padding:0;font-weight:600;text-decoration:underline;text-underline-offset:3px;text-align:left}
+#info h3{font-size:14px;margin:14px 0 0}#info small{color:var(--mute);font-size:13px;display:block;overflow-wrap:anywhere}#info .m{color:var(--mute);font-size:14px;margin:0}
+#x{float:right;border:2px solid var(--line);background:none;border-radius:20px;min-height:36px;padding:0 14px}
+#tip{position:fixed;z-index:9;max-width:290px;background:var(--sel);color:var(--selt);padding:10px 13px;border-radius:10px;font-size:14px;line-height:1.4;pointer-events:none;opacity:0}#tip.on{opacity:1}#tip b{display:block}
+footer{padding-block:30px 50px;color:var(--mute);font-size:15px}footer p{max-width:85ch}
+.n{cursor:pointer}.n text{fill:var(--ink)}.n rect{fill:transparent}.n:hover rect{fill:var(--line)}.n:focus-visible{outline:none}.n:focus-visible rect{stroke:var(--blue);stroke-width:3}.n.on rect{fill:var(--sel)}.n.on text{fill:var(--selt)}.dim{opacity:.28}
+.e{fill:none;stroke:var(--mute);stroke-opacity:.2;stroke-width:1}.e.bad{stroke:var(--red);stroke-opacity:1;stroke-width:3.5}.e.exc{stroke-width:2;stroke-dasharray:6 4}.e.off{stroke-opacity:.05}.e.out{stroke:var(--blue);stroke-opacity:.95;stroke-width:2.2}.e.in{stroke:var(--green);stroke-opacity:.95;stroke-width:2.2}.e.cyc{stroke:var(--amber);stroke-opacity:1;stroke-width:2.6}
+@media(max-width:1080px){main{grid-template-columns:minmax(0,1fr)}aside{position:static;max-height:none}}
+</style></head><body>
+<header><h1>__TITLE__</h1>
+<p>Every line is a real import between two files. The rule in the domain crate says all arrows point to the domain: UI, UI core, application, domain, and adapters into the domain. Pick a file, a crate or a finding to trace it.</p>
+<div class="bar"><div class="seg"><button id="vm" aria-pressed="true">Map</button><button id="vx" aria-pressed="false">Matrix</button></div>
+<input id="q" type="search" placeholder="Find a file" aria-label="Find a file" autocomplete="off">
+<label><input type="checkbox" id="inc">Imports inside a crate</label><label><input type="checkbox" id="tst">Test code</label></div></header>
+<main><section><div class="scroll" id="wrap"><svg id="svg" role="group" aria-label="Import map"></svg></div><ul class="key" id="key"></ul></section>
+<aside><div id="info" hidden aria-live="polite"></div><h2>Findings</h2><div id="find"></div></aside></main>
+<footer><p>Built from commit __COMMIT__: __FILES__ files, __IMPORTS__ production imports and __TESTS__ test imports between them, counted once per pair of files. Names re-exported by a <code>lib.rs</code> lead to the file that defines them, so the <code>lib.rs</code> files are not drawn, except in a crate where it holds all the code. Imports of what a <code>lib.rs</code> defines itself are left out (__LEFT_OUT__). Imports written as full paths inside the code count too. Calls on a value that a file got from elsewhere need no import, so no import map can show them; the findings marked “hidden from imports” come from reading the code.</p></footer>
+<div id="tip" role="tooltip"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>{
+const G=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),svg=$('svg'),tip=$('tip');
+const N=Object.fromEntries(G.nodes.map(n=>[n.id,n])),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const sh=n=>n.crate+'/'+n.name,BY=Object.fromEntries(G.nodes.map(n=>[sh(n),n.id]));
+const bad=e=>!!e.dev,exc=e=>e.dev==='exc';const cyc={};G.scc.forEach((c,i)=>c.forEach(f=>cyc[f]=i));
+const isC=e=>!e.test&&e.s in cyc&&cyc[e.s]===cyc[e.t];
+const LY=l=>Object.keys(G.crates).filter(c=>G.crates[c].layer===l),TC=LY('tests');
+const st={view:'map',sel:null,inc:false,tst:false};
+const GR={breaks:['Breaks the rule','red'],hidden:['Hidden from imports','red'],cycles:['Import cycles','amber'],look:['Worth a look','blue']},SK={edges:'e',cycle:'c',files:'n',crates:'x'};
+const F=Object.entries(GR).map(([g,[t,c]])=>[t,c,G.findings.filter(f=>f.group===g).map(f=>[f.title,{[SK[f.kind]]:f.items,tst:f.tests},f.text,f.fix])]).filter(g=>g[2].length);
+const flat=F.flatMap(g=>g[2].map(f=>({f,c:g[1]})));
+let k=-1;$('find').innerHTML=F.map(g=>`<div class="grp">${g[0]}</div>`+g[2].map(f=>(k++,`<details name="f" data-k="${k}" style="--c:var(--${g[1]})"><summary>${f[0]}</summary><p>${f[2]}</p><p><b>Fix.</b> ${f[3]}</p></details>`)).join('')).join('');
+const S=(t,a,c='')=>`<${t} ${Object.entries(a).map(([k,v])=>`${k}="${v}"`).join(' ')}>${c}</${t}>`;
+function vis(e){if(e.test&&!st.tst)return false;return true}
+const nodesNow=()=>G.nodes.filter(n=>st.tst||!n.test);
+function focus(){ // returns {nodes:Set|null, cls:(e)=>class|null}
+ const s=st.sel;if(!s)return null;
+ if(s.id)return{n:new Set([s.id,...G.edges.filter(e=>vis(e)&&(e.s===s.id||e.t===s.id)).flatMap(e=>[e.s,e.t])]),on:new Set([s.id]),cls:e=>e.s===s.id?'out':e.t===s.id?'in':0};
+ if(s.crate){const c=s.crate,i=x=>N[x].crate===c;return{n:new Set(G.edges.filter(e=>vis(e)&&(i(e.s)||i(e.t))).flatMap(e=>[e.s,e.t]).concat(G.nodes.filter(n=>n.crate===c).map(n=>n.id))),on:new Set(),cls:e=>i(e.s)&&i(e.t)?0:i(e.s)?'out':i(e.t)?'in':0}}
+ const h=flat[s.k].f[1];
+ if(h.c){const q=cyc[BY[h.c[0]]],m=new Set(G.scc[q]);return{n:m,on:m,cls:e=>isC(e)&&cyc[e.s]===q?'cyc':0}}
+ if(h.e){const z=new Set(h.e.map(x=>x.split('>').map(y=>BY[y]).join('>')));return{n:new Set([...z].flatMap(x=>x.split('>'))),on:new Set([...z].flatMap(x=>x.split('>'))),cls:e=>!e.test&&z.has(e.s+'>'+e.t)?'bad':0}}
+ if(h.x){const ok=e=>!e.test&&h.x.includes(N[e.s].crate+'>'+N[e.t].crate);return{n:new Set(G.edges.filter(ok).flatMap(e=>[e.s,e.t])),on:new Set(),cls:e=>ok(e)?'out':0}}
+ const m=new Set(h.n.map(x=>BY[x]));return{n:m,on:m,cls:e=>m.has(e.s)&&m.has(e.t)&&!e.test?'out':0}}
+function map(){
+ const W=Math.max(860,$('wrap').clientWidth),RH=23,HD=30,bw=Math.min(152,(W-60)/5-42),gap=(W-66-bw*5)/4,X=[0,1,2,3,4].map(i=>40+i*(bw+gap)),pos={},box=[];
+ const put=(c,x,y,w)=>{const L=nodesNow().filter(n=>n.crate===c).sort((a,b)=>a.name<b.name?-1:1),h=HD+L.length*RH+8;box.push({c,x,y,w,h});L.forEach((n,i)=>pos[n.id]={x,y:y+HD+i*RH+RH/2,w});return y+h};
+ let top=8;for(const c of LY('app'))top=put(c,X[0],top,bw)+24;
+ const big=(a,b)=>nodesNow().filter(n=>n.crate===b).length-nodesNow().filter(n=>n.crate===a).length,st4=(l,x)=>{let y=top;for(const c of l)y=put(c,x,y,bw)+14;return y};
+ const y0=[st4(LY('driving').sort(big),X[0])-14],y4=st4(LY('driven'),X[4]),nb=Math.max(4,G.edges.filter(bad).length);
+ const mid=(c,x)=>{const h=HD+nodesNow().filter(n=>n.crate===c).length*RH+8;return put(c,x,top+Math.max(84,(Math.max(y0[0],y4)-top-h)/2),bw)};
+ ['ui-core','application','domain'].forEach((l,i)=>LY(l).forEach(c=>mid(c,X[i+1])));let H=Math.max(y0[0],y4,...box.map(b=>b.y+b.h))+10;const HB=H-4;
+ 
+ if(st.tst)H=Math.max(...TC.map((c,i)=>put(c,X[1+i%4],H+30,bw)))+10
+ const f=focus(),a=X[2]-gap*.62,b=X[3]+bw+gap*.62,hy=top-14,hb=HB,m=(hy+hb)/2,q=gap*.55;
+ let o=`<polygon points="${a+q},${hy} ${b-q},${hy} ${b},${hy+q*1.6} ${b},${hb-q*1.6} ${b-q},${hb} ${a+q},${hb} ${a},${hb-q*1.6} ${a},${hy+q*1.6}" fill="var(--hex)"/><text x="${(a+b)/2}" y="${hy+20}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--mute)">Inside the hexagon</text>`;
+ let lane=0;const col=x=>X.findIndex(v=>Math.abs(v-x)<1);
+ const es=G.edges.filter(vis).map(e=>{const same=N[e.s].crate===N[e.t].crate;let c=f?f.cls(e):0;if(!c){if(same&&!st.inc)return'';c=bad(e)&&!f?'bad':f?'off':''}else if(bad(e)&&c!=='cyc')c+=' bad';
+  const p=pos[e.s],r=pos[e.t];if(!p||!r)return'';let d;
+  if(col(p.x)===col(r.x)){const L=col(p.x)===0,sx=L?p.x:p.x+p.w,z=(L?-1:1)*Math.min(L?46:gap*.8,12+Math.abs(p.y-r.y)*.22);d=`M${sx} ${p.y}C${sx+z} ${p.y} ${sx+z} ${r.y} ${sx} ${r.y}`}
+  else if(bad(e)&&/bad/.test(c)){const R=r.x>p.x,D=R?1:-1,i=lane++*4/nb,Y=top+34+i*11,x1=R?p.x+p.w:p.x,x2=R?r.x:r.x+r.w,g1=x1+D*(16+i*7),g2=x2-D*(16+i*7),b=9,s1=Math.sign(Y-p.y)||1,k1=Math.min(b,Math.abs(Y-p.y)/2),s2=Math.sign(r.y-Y)||1;
+   d=`M${x1} ${p.y}L${g1-D*b} ${p.y}L${g1} ${p.y+s1*k1}L${g1} ${Y-s1*k1}L${g1+D*b} ${Y}L${g2-D*b} ${Y}L${g2} ${Y+s2*b}L${g2} ${r.y-s2*b}L${g2+D*b} ${r.y}L${x2} ${r.y}`;if(exc(e))c+=' exc';
+   return{c,h:`<path class="e ${c}" d="${d}"/><circle cx="${x2-D*4}" cy="${r.y}" r="5" fill="var(--red)"/>`}}
+  else{const R=r.x>p.x,x1=R?p.x+p.w:p.x,x2=R?r.x:r.x+r.w,u=(R?1:-1)*gap*.75;d=`M${x1} ${p.y}C${x1+u} ${p.y} ${x2-u} ${r.y} ${x2} ${r.y}`}
+  return{c,h:`<path class="e ${c}" d="${d}"/>`}}).filter(Boolean);
+ o+=es.sort((a,b)=>(/bad|out|in|cyc/.test(a.c)?1:0)-(/bad|out|in|cyc/.test(b.c)?1:0)).map(x=>x.h).join('');
+ for(const B of box){const on=st.sel?.crate===B.c,dm=f&&!G.nodes.some(n=>n.crate===B.c&&f.n.has(n.id));
+  o+=`<rect x="${B.x}" y="${B.y}" width="${B.w}" height="${B.h}" rx="10" fill="var(--box)" stroke="${dm?'var(--line)':'var(--ink)'}" stroke-width="2"/><g class="n${on?' on':''}${dm?' dim':''}" tabindex="0" role="button" aria-label="${B.c} crate" data-crate="${B.c}"><rect x="${B.x+4}" y="${B.y+4}" width="${B.w-8}" height="24" rx="6"/><text x="${B.x+11}" y="${B.y+21}" font-size="15" font-weight="800">${B.c}</text></g>`}
+ for(const n of nodesNow()){const p=pos[n.id];o+=`<g class="n${f?.on.has(n.id)?' on':''}${f&&!f.n.has(n.id)?' dim':''}" tabindex="0" role="button" aria-label="${sh(n)}" data-id="${n.id}"><rect x="${p.x+4}" y="${p.y-RH/2+1}" width="${p.w-8}" height="${RH-2}" rx="5"/><text x="${p.x+11}" y="${p.y+4.5}" font-size="13.5">${n.name}</text></g>`}
+ svg.setAttribute('width',W);svg.setAttribute('height',H);svg.innerHTML=o;
+ $('key').innerHTML=f&&!('k'in st.sel)?k2([['blue','it imports'],['green','imports it'],['red','breaks the rule or skips to another adapter']]):f&&(flat[st.sel.k].f[1].n||flat[st.sel.k].f[1].x)?k2([['blue','imports between the files in this finding']]):k2([['red','breaks the rule (dashed: adapter to adapter, but documented)'],['mute','follows the rule'],['amber','part of a cycle (pick one in Findings)']]);
+}
+const k2=a=>a.map(([c,t])=>`<li><i style="background:var(--${c})"></i>${t}</li>`).join('');
+function matrix(){
+ const L=nodesNow().slice().sort((a,b)=>a.ord-b.ord),n=L.length,ix=Object.fromEntries(L.map((x,i)=>[x.id,i])),W=Math.max(760,$('wrap').clientWidth),l=228,t=26,c=Math.max(9,Math.min(16,(W-l-6)/n)),f=focus();
+ let o='';const gs=[];L.forEach((x,i)=>{const g=gs.at(-1);g&&g.c===x.crate?g.n++:gs.push({c:x.crate,i,n:1})});
+ for(const g of gs)o+=`<rect x="${l+g.i*c}" y="${t+g.i*c}" width="${g.n*c}" height="${g.n*c}" fill="var(--hex)"/><line x1="0" x2="${l+n*c}" y1="${t+g.i*c}" y2="${t+g.i*c}" stroke="var(--line)"/><line y1="${t}" y2="${t+n*c}" x1="${l+g.i*c}" x2="${l+g.i*c}" stroke="var(--line)"/>${g.n>2?`<text x="${l+g.i*c+2}" y="18" font-size="13" font-weight="600" fill="var(--mute)">${g.c.length*7>g.n*c?g.c.slice(0,Math.floor(g.n*c/7.5)):g.c}</text>`:''}<text x="4" y="${t+g.i*c+11}" font-size="13" font-weight="800" fill="var(--ink)">${g.n>1?g.c:''}</text>`;
+ o+=`<line x1="${l}" y1="${t}" x2="${l+n*c}" y2="${t+n*c}" stroke="var(--mute)" stroke-opacity=".5"/>`;
+ L.forEach((x,i)=>o+=`<g class="n${f?.on.has(x.id)?' on':''}${f&&!f.n.has(x.id)?' dim':''}" tabindex="0" role="button" aria-label="${sh(x)}" data-id="${x.id}"><rect x="112" y="${t+i*c}" width="${l-116}" height="${c}" rx="3"/><text x="${l-8}" text-anchor="end" y="${t+i*c+c*.78}" font-size="${Math.min(13,c)}">${/^(lib|main)$/.test(x.name)?sh(x):x.name}</text></g>`);
+ const pr=new Set(G.edges.filter(e=>!e.test).map(e=>e.s+e.t));G.edges.forEach((e,i)=>{if(!vis(e)||e.test&&pr.has(e.s+e.t))return;const r=ix[e.s],q=ix[e.t],k=f?.cls(e),up=q>r&&!e.test,co=k==='out'?'blue':k==='in'?'green':bad(e)?'red':up||k==='cyc'?'amber':'ink';o+=`<rect data-e="${i}" x="${l+q*c+.75}" y="${t+r*c+.75}" width="${c-1.5}" height="${c-1.5}" rx="2" fill="var(--${co})" opacity="${f&&!k?.13:co==='ink'?.55:1}"/>`});
+ svg.setAttribute('width',Math.max(l+n*c+4,0));svg.setAttribute('height',t+n*c+6);svg.innerHTML=o;
+ $('key').innerHTML='<li>A mark means the file in the row imports the file in the column. Rows go from the domain outward.</li>'+k2([['red','breaks the rule, or adapter to adapter'],['amber','above the diagonal: closes a cycle']]);
+}
+function info(){const s=st.sel,b=$('info');if(!s||'k'in s){b.hidden=true;return}b.hidden=false;
+ const syms=e=>Object.entries(e.syms).map(([a,l])=>`${esc(a)}:${l}`).join(', '),tag=e=>(e.test?' (tests)':'')+(bad(e)?` <span style="color:var(--red);font-weight:600">${exc(e)?'documented exception':'breaks the rule'}</span>`:'');
+ let h='<button id="x">Clear</button>';
+ if(s.id){const n=N[s.id],O=G.edges.filter(e=>vis(e)&&e.s===s.id),I=G.edges.filter(e=>vis(e)&&e.t===s.id);
+  const li=(e,o)=>`<li><button data-go="${o}">${sh(N[o])}</button>${tag(e)}<small>${syms(e)}</small></li>`;
+  h+=`<h2>${n.name}</h2><p class="m">${n.id}<br>${n.loc[0]} lines${n.loc[1]?`, plus ${n.loc[1]} of tests`:''}${n.ext.length?`<br>External crates: ${n.ext.join(', ')}`:''}${s.id in cyc?'<br>Part of an import cycle':''}</p><h3>Imports ${O.length}</h3><ul>${O.map(e=>li(e,e.t)).join('')}</ul><h3>Imported by ${I.length}</h3><ul>${I.map(e=>li(e,e.s)).join('')}</ul><p class="m">The number after a name is the line of the import.</p>`}
+ else{const c=s.crate,m={},r={};for(const e of G.edges){if(!vis(e))continue;const a=N[e.s].crate,z=N[e.t].crate;if(a===z)continue;if(a===c)m[z]=(m[z]||0)+1;if(z===c)r[a]=(r[a]||0)+1}
+  const ul=o=>'<ul>'+Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([a,v])=>`<li><button data-gc="${a}">${a}</button> ${v} import${v>1?'s':''}</li>`).join('')+'</ul>',L=G.nodes.filter(n=>n.crate===c);
+  h+=`<h2>${c}</h2><p class="m">${L.length} file${L.length>1?'s':''}, ${L.reduce((a,n)=>a+n.loc[0],0)} lines without tests<br>External crates: ${[...new Set(L.flatMap(n=>n.ext))].sort().join(', ')||'none'}</p><h3>Imports from</h3>${ul(m)}<h3>Imported by</h3>${ul(r)}`}
+ b.innerHTML=h}
+function draw(){const act=document.activeElement?.closest?.('.n'),key=act&&(act.dataset.id||act.dataset.crate);st.view==='map'?map():matrix();$('vm').setAttribute('aria-pressed',st.view==='map');$('vx').setAttribute('aria-pressed',st.view!=='map');$('inc').checked=st.inc;$('inc').disabled=st.view!=='map';$('tst').checked=st.tst;info();if(key)svg.querySelector(`[data-id="${key}"],[data-crate="${key}"]`)?.focus({preventScroll:true})}
+function pick(s){st.sel=s;if(s?.id&&N[s.id].test||TC.includes(s?.crate))st.tst=true;if(!s||!('k'in s))document.querySelectorAll('details[open]').forEach(d=>d.open=false);draw()}
+const same=(a,b)=>a&&b&&a.id===b.id&&a.crate===b.crate;
+svg.addEventListener('click',ev=>{const g=ev.target.closest('.n'),e=ev.target.dataset.e;hide();if(g){const s=g.dataset.id?{id:g.dataset.id}:{crate:g.dataset.crate};pick(same(s,st.sel)?null:s)}else if(e)pick({id:G.edges[e].s});else if(st.sel)pick(null)});
+svg.addEventListener('keydown',ev=>{const g=ev.target.closest('.n');if(g&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();g.dispatchEvent(new MouseEvent('click',{bubbles:true}))}});
+addEventListener('keydown',e=>{if(e.key==='Escape'){hide();if(st.sel)pick(null)}});
+$('info').addEventListener('click',ev=>{const d=ev.target.dataset;if(ev.target.id==='x')pick(null);else if(d.go)pick({id:d.go});else if(d.gc)pick({crate:d.gc})});
+$('find').addEventListener('toggle',ev=>{const d=ev.target,i=+d.dataset.k;if(d.open){if(st.sel?.k===i)return;if(flat[i].f[1].tst)st.tst=true;st.sel={k:i};draw();if(innerWidth<1080)$('wrap').scrollIntoView({block:'start'})}else if(st.sel?.k===i)pick(null)},true);
+const hide=()=>tip.classList.remove('on');
+function show(g,x,y){let h;if(g.dataset.e){const e=G.edges[g.dataset.e];h=`<b>${sh(N[e.s])} → ${sh(N[e.t])}</b>${esc(Object.keys(e.syms).join(', '))}${e.test?' (tests)':''}`}else if(g.dataset.id){const n=N[g.dataset.id];h=`<b>${sh(n)}</b>${esc(n.d)}`}else{const c=G.crates[g.dataset.crate];h=`<b>${g.dataset.crate}: ${esc(c.label.toLowerCase())}</b>${esc(c.text)}`}
+ tip.innerHTML=h;tip.classList.add('on');const r=tip.getBoundingClientRect();tip.style.left=Math.max(8,Math.min(x+14,innerWidth-r.width-8))+'px';tip.style.top=(y+18+r.height>innerHeight?y-r.height-12:y+18)+'px'}
+svg.addEventListener('pointermove',ev=>{const g=ev.target.closest('.n,[data-e]');g?show(g,ev.clientX,ev.clientY):hide()});svg.addEventListener('pointerleave',hide);
+svg.addEventListener('focusin',ev=>{const g=ev.target.closest('.n');if(g&&g.matches(':focus-visible')){const r=g.getBoundingClientRect();show(g,r.left,r.bottom-12)}});svg.addEventListener('focusout',hide);
+$('vm').onclick=()=>{st.view='map';draw()};$('vx').onclick=()=>{st.view='matrix';draw()};$('inc').onchange=e=>{st.inc=e.target.checked;draw()};$('tst').onchange=e=>{st.tst=e.target.checked;if(!st.tst&&(st.sel?.id&&N[st.sel.id].test||TC.includes(st.sel?.crate)))st.sel=null;draw()};
+$('q').oninput=e=>{const v=e.target.value.trim().toLowerCase();if(!v)return pick(null);const L=G.nodes,m=L.find(n=>n.name===v)||L.find(n=>n.name.startsWith(v)&&!n.test)||L.find(n=>sh(n).includes(v));if(m)pick({id:m.id})};
+let w=0;const ro=new ResizeObserver(()=>{const c=$('wrap').clientWidth;if(c!==w){w=c;draw()}});ro.observe($('wrap'));
+const H=window.claude?.hot;H?.snapshot?.(()=>({...st}));const start=d=>{if(d&&d.view)Object.assign(st,d);draw()};H?.ready?H.ready(start):start(H?.data);
+}</script></body></html>
