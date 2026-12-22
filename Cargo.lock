@@ -3262,6 +3262,7 @@ name = "stitch-storage"
 version = "0.1.0"
 dependencies = [
  "log",
+ "serde_json",
  "stitch-application",
  "stitch-domain",
  "stitch-testkit",

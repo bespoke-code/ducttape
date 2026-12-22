@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#get-it-running">Get it running</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="#work-with-an-agent">Work with an agent</a> ·
   <a href="#contribute">Contribute</a> ·
   <a href="https://bespoke-code.github.io/ducttape/">Website</a>
 </p>
@@ -138,6 +139,70 @@ choose **Open**. Set `CODESIGN_IDENTITY` to sign with a Developer ID.
 
 </details>
 
+## Work with an agent
+
+Claude Code and OpenCode can work on the roll in the open window: import a
+folder, name the roll, group and stitch frames, invert, adjust, crop and export.
+You see each step in the window and can pause the agent in the toolbar.
+
+After you install ducttape, run:
+
+```sh
+ducttape mcp setup
+```
+
+This adds ducttape's MCP server to each of the two that is installed. If an
+entry exists, the command checks it, and updates it if ducttape moved.
+
+| Command | What it does |
+| --- | --- |
+| `ducttape mcp setup claude` | Set up only Claude Code. |
+| `ducttape mcp setup opencode` | Set up only OpenCode. |
+| `ducttape mcp setup --check` | Show what is set up. Changes nothing. |
+
+Then open ducttape, start a new session of your agent and ask, for example:
+
+> Import ~/Pictures/roll-42 into ducttape, stitch the panoramas and turn the
+> negatives into positives.
+
+To turn agents off, clear **Allow agents** in Settings.
+
+<details>
+<summary><strong>Add it by hand</strong></summary>
+
+Use the full path of the program. `just install` puts it in
+`~/.local/bin/ducttape`. From the macOS disk image, it is
+`/Applications/ducttape.app/Contents/MacOS/ducttape`.
+
+Claude Code:
+
+```sh
+claude mcp add --scope user ducttape -- ~/.local/bin/ducttape mcp
+```
+
+OpenCode 2:
+
+```sh
+opencode mcp add ducttape --global -- ~/.local/bin/ducttape mcp
+```
+
+Or add this to `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "ducttape": {
+        "type": "local",
+        "command": ["/home/you/.local/bin/ducttape", "mcp"]
+      }
+    }
+  }
+}
+```
+
+</details>
+
 ## Contribute
 
 Photographers and engineers are both welcome. A bug report with a pair of
@@ -168,6 +233,7 @@ crates/
   imaging/         decoding, compositing, EXIF, cache
   ui-core/         UI state and commands, independent of the toolkit
   renderer-wgpu/   GPU preview shader
+  agent/           MCP server for agents, on top of the use cases
   ui-egui/         the window: toolbar, sidebar, inspector, sheets
   app/             the binary
 ```

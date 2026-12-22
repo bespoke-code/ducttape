@@ -5,6 +5,7 @@
 //! detected, how a file is decoded or how a pixel reaches the GPU. Those are
 //! ports implemented by adapters.
 
+pub mod agent_setup;
 pub mod bundle;
 pub mod canvas;
 pub mod color;
@@ -15,6 +16,9 @@ pub mod library;
 pub mod roll_api;
 pub mod stitch_service;
 
+pub use agent_setup::{
+    check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
+};
 pub use bundle::PairLink;
 pub use canvas::CanvasPlan;
 pub use config::{AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig};

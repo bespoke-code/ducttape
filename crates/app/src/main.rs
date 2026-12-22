@@ -1,7 +1,10 @@
 //! Native entry point: reads the settings and wires the production adapters
-//! into the egui shell. `ducttape mcp` opens no window: it connects an agent
-//! to the window that is open.
+//! into the egui shell. `ducttape mcp` opens no window: it connects
+//! an agent to the window that is open.
 
+mod mcp;
+
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use stitch_application::{
@@ -21,16 +24,17 @@ use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn main() -> eframe::Result<()> {
+fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let initial_paths: Vec<std::path::PathBuf> =
-        std::env::args_os().skip(1).map(Into::into).collect();
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let agent_socket = AgentSocket::locate();
-    if initial_paths == [std::path::Path::new("mcp")] {
-        run_mcp(agent_socket);
-        return Ok(());
+    if let [first, rest @ ..] = arguments.as_slice() {
+        if first == "mcp" {
+            return mcp::run(rest, agent_socket);
+        }
     }
+    let initial_paths: Vec<std::path::PathBuf> = arguments.into_iter().map(Into::into).collect();
 
     // Held until the app exits; dropping it removes the cache directory.
     let _cache = match CacheDir::create() {
@@ -118,7 +122,7 @@ fn main() -> eframe::Result<()> {
         .as_ref()
         .and_then(|socket| socket.listener.try_clone().ok());
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "ducttape",
         options,
         Box::new(move |cc| {
@@ -144,20 +148,10 @@ fn main() -> eframe::Result<()> {
                 initial_paths,
             )))
         }),
-    )
-}
-
-/// Serves an agent on standard input and output until it leaves.
-fn run_mcp(socket: Option<AgentSocket>) {
-    let connect = move || {
-        socket
-            .as_ref()
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?
-            .connect()
-    };
-    if let Err(error) =
-        stitch_agent::run_bridge(std::io::stdin().lock(), std::io::stdout(), connect)
-    {
-        log::warn!("the agent left: {error}");
+    );
+    if let Err(error) = result {
+        log::error!("the window did not open: {error}");
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
