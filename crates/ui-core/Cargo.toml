@@ -12,6 +12,7 @@ stitch-application.workspace = true
 log.workspace = true
 
 [dev-dependencies]
+stitch-storage.workspace = true
 stitch-testkit.workspace = true
 tempfile.workspace = true
 

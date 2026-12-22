@@ -1,14 +1,14 @@
 //! Native entry point: reads the settings and wires the production adapters
 //! into the egui shell.
 
-mod config_file;
-
 use std::sync::Arc;
 
-use config_file::ConfigFile;
-use stitch_application::{AppConfig, ConfigStore, RollService, StitchService, SystemClock};
+use stitch_application::{
+    AppConfig, ConfigStore, FileService, RollService, StitchService, SystemClock,
+};
 use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
-use stitch_ui_egui::{DucttapeApp, Settings};
+use stitch_storage::{ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
+use stitch_ui_egui::{DucttapeApp, Fonts, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 /// mimalloc returns freed decode buffers to the system on request and keeps
@@ -45,11 +45,11 @@ fn main() -> eframe::Result<()> {
     if let Some(file) = &config_file {
         log::debug!("config file: {}", file.path().display());
     }
-    let settings = Settings {
-        automatic_memory: automatic_memory_limit(),
-        store: config_file.map(|file| Arc::new(file) as Arc<dyn ConfigStore>),
+    let settings = Settings::new(
         config,
-    };
+        automatic_memory_limit(),
+        config_file.map(|file| Arc::new(file) as Arc<dyn ConfigStore>),
+    );
 
     let repository = Arc::new(FileImageRepository {
         max_dimension: settings.config.scan.max_size,
@@ -59,7 +59,8 @@ fn main() -> eframe::Result<()> {
     log::debug!("memory limit: {} MiB", limits.total >> 20);
     let mut roll_service = RollService::new(repository).with_limits(limits);
     if let Some(cache) = &_cache {
-        roll_service = roll_service.with_cache_dir(cache.path());
+        roll_service =
+            roll_service.with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
     }
 
     let stitch_service = StitchService::new(
@@ -69,6 +70,10 @@ fn main() -> eframe::Result<()> {
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),
     );
+
+    let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
+    let SystemFonts { interface, symbols } = SystemFonts::load();
+    let fonts = Fonts { interface, symbols };
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("ducttape")
@@ -100,7 +105,9 @@ fn main() -> eframe::Result<()> {
                 cc,
                 roll_service,
                 stitch_service,
+                files,
                 settings,
+                fonts,
                 initial_paths,
             )))
         }),

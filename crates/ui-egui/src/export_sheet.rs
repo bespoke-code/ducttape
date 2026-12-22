@@ -6,10 +6,9 @@ use egui::{
     vec2, Align, Align2, Button, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin,
     Modal, Modifiers, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
 };
-use stitch_domain::DEFAULT_JPEG_QUALITY;
+use stitch_application::path_name;
+use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY};
 use stitch_ui_core::ExportEntry;
-
-use crate::dialog::SaveFormat;
 
 const SHEET_WIDTH: f32 = 470.0;
 const SHEET_MARGIN: i8 = 20;
@@ -42,28 +41,16 @@ impl Location {
             Self::Desktop => "Desktop".to_owned(),
             Self::Documents => "Documents".to_owned(),
             Self::Pictures => "Pictures".to_owned(),
-            Self::Folder(path) => path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string()),
+            Self::Folder(path) => path_name(path),
         }
     }
 
-    fn path_in(&self, home: &Path) -> PathBuf {
+    fn path_in(&self, home: Option<&Path>) -> Option<PathBuf> {
         match self {
-            Self::Desktop => home.join("Desktop"),
-            Self::Documents => home.join("Documents"),
-            Self::Pictures => home.join("Pictures"),
-            Self::Folder(path) => path.clone(),
-        }
-    }
-
-    fn path(&self) -> Option<PathBuf> {
-        match self {
+            Self::Desktop => home.map(|home| home.join("Desktop")),
+            Self::Documents => home.map(|home| home.join("Documents")),
+            Self::Pictures => home.map(|home| home.join("Pictures")),
             Self::Folder(path) => Some(path.clone()),
-            _ => std::env::var_os("HOME")
-                .filter(|home| !home.is_empty())
-                .map(|home| self.path_in(Path::new(&home))),
         }
     }
 }
@@ -80,6 +67,7 @@ pub(crate) enum ExportSheetAction {
 }
 
 pub(crate) struct ExportSheet {
+    home: Option<PathBuf>,
     open: bool,
     format: SaveFormat,
     quality: u8,
@@ -88,8 +76,9 @@ pub(crate) struct ExportSheet {
 }
 
 impl ExportSheet {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(home: Option<PathBuf>) -> Self {
         Self {
+            home,
             open: false,
             format: SaveFormat::Jpeg,
             quality: DEFAULT_JPEG_QUALITY,
@@ -123,7 +112,7 @@ impl ExportSheet {
             return None;
         }
         let entries = plan(self.format.extension());
-        let parent = self.location.path();
+        let parent = self.location.path_in(self.home.as_deref());
         let can_export = idle && parent.is_some() && entries.iter().any(|entry| entry.ready);
 
         let area = Modal::default_area(Id::unique("export-sheet"))
@@ -414,17 +403,30 @@ mod tests {
     #[test]
     fn standard_places_resolve_in_home() {
         let home = Path::new("/home/ada");
-        assert_eq!(Location::Desktop.path_in(home), home.join("Desktop"));
-        assert_eq!(Location::Documents.path_in(home), home.join("Documents"));
-        assert_eq!(Location::Pictures.path_in(home), home.join("Pictures"));
+        assert_eq!(
+            Location::Desktop.path_in(Some(home)),
+            Some(home.join("Desktop"))
+        );
+        assert_eq!(
+            Location::Documents.path_in(Some(home)),
+            Some(home.join("Documents"))
+        );
+        assert_eq!(
+            Location::Pictures.path_in(Some(home)),
+            Some(home.join("Pictures"))
+        );
     }
 
     #[test]
     fn chosen_folder_ignores_home() {
         let folder = PathBuf::from("/Volumes/Scans");
         let location = Location::Folder(folder.clone());
-        assert_eq!(location.path_in(Path::new("/home/ada")), folder);
-        assert_eq!(location.path(), Some(folder));
+        assert_eq!(
+            location.path_in(Some(Path::new("/home/ada"))),
+            Some(folder.clone())
+        );
+        assert_eq!(location.path_in(None), Some(folder));
+        assert_eq!(Location::Desktop.path_in(None), None);
         assert_eq!(location.label(), "Scans");
     }
 
@@ -440,7 +442,7 @@ mod tests {
 
     #[test]
     fn new_sheet_defaults_to_jpeg_95() {
-        let sheet = ExportSheet::new();
+        let sheet = ExportSheet::new(None);
         assert!(!sheet.is_open());
         assert_eq!(sheet.format, SaveFormat::Jpeg);
         assert_eq!(sheet.quality, 95);
@@ -448,7 +450,7 @@ mod tests {
 
     #[test]
     fn chosen_folder_becomes_location() {
-        let mut sheet = ExportSheet::new();
+        let mut sheet = ExportSheet::new(None);
         sheet.set_folder(PathBuf::from("/tmp/out"));
         assert_eq!(sheet.location, Location::Folder(PathBuf::from("/tmp/out")));
         assert_eq!(sheet.chosen_folder, Some(PathBuf::from("/tmp/out")));

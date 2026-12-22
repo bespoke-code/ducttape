@@ -15,6 +15,7 @@
 pub mod edit;
 pub mod error;
 pub mod features;
+pub mod format;
 pub mod geometry;
 pub mod image;
 pub mod metadata;
@@ -32,14 +33,16 @@ pub use edit::{
 };
 pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
+pub use format::SaveFormat;
 pub use geometry::{Homography, Point};
 pub use image::{GrayImage, RgbaImage};
 pub use metadata::PhotoMetadata;
 pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
-    Clock, Compositor, FeatureExtractor, FeatureMatcher, HomographyEstimator, ImageRepository,
-    LoadEstimate, LoadedImage, NoProgress, ProgressSink, SaveOptions, SharedCompositor,
-    SharedEstimator, SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
+    Clock, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
+    HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, NoProgress, PanoramaStore,
+    Places, ProgressSink, SaveOptions, SharedCompositor, SharedEstimator, SharedExtractor,
+    SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{

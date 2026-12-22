@@ -3,8 +3,9 @@
 
 use eframe::egui;
 
+use stitch_ui_core::FilePanelMode;
+
 use crate::app::DucttapeApp;
-use crate::dialog::DialogMode;
 use crate::inspector::InspectorTab;
 use crate::sidebar::Sidebar;
 
@@ -220,10 +221,10 @@ impl DucttapeApp {
                 self.close_arrange();
                 self.jobs.cancel_batch();
             }
-            Command::AddImages => self.request_file(DialogMode::AddImages),
-            Command::OpenFolder => self.request_file(DialogMode::OpenFolder),
+            Command::AddImages => self.request_file(FilePanelMode::AddImages),
+            Command::OpenFolder => self.request_file(FilePanelMode::OpenFolder),
             Command::Export => self.export_sheet.open(),
-            Command::ExportPhoto => self.request_file(DialogMode::SaveImage),
+            Command::ExportPhoto => self.request_file(FilePanelMode::SaveImage),
             Command::Settings => self.settings_open = true,
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::NewPanorama => {

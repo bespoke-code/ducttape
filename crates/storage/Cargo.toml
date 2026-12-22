@@ -1,0 +1,19 @@
+[package]
+name = "stitch-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Files of this computer: folders, settings, stored panoramas and system fonts"
+
+[dependencies]
+stitch-domain.workspace = true
+stitch-application.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+stitch-testkit.workspace = true
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

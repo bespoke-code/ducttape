@@ -17,6 +17,7 @@ stitch-domain.workspace = true
 stitch-application.workspace = true
 stitch-vision.workspace = true
 stitch-imaging.workspace = true
+stitch-storage.workspace = true
 stitch-ui-egui.workspace = true
 eframe.workspace = true
 env_logger.workspace = true
@@ -25,6 +26,3 @@ mimalloc.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
-
-[dev-dependencies]
-tempfile.workspace = true

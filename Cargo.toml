@@ -5,6 +5,7 @@ members = [
     "crates/application",
     "crates/vision",
     "crates/imaging",
+    "crates/storage",
     "crates/ui-core",
     "crates/renderer-wgpu",
     "crates/ui-egui",
@@ -25,6 +26,7 @@ stitch-domain = { path = "crates/domain" }
 stitch-application = { path = "crates/application" }
 stitch-vision = { path = "crates/vision" }
 stitch-imaging = { path = "crates/imaging" }
+stitch-storage = { path = "crates/storage" }
 stitch-ui-core = { path = "crates/ui-core" }
 stitch-renderer-wgpu = { path = "crates/renderer-wgpu" }
 stitch-ui-egui = { path = "crates/ui-egui" }

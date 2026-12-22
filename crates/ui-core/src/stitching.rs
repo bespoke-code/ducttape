@@ -465,6 +465,7 @@ mod tests {
     use crate::fixtures::*;
     use crate::*;
     use stitch_domain::RoughPlacement;
+    use stitch_storage::PanoramaFiles;
 
     #[test]
     fn batch_stitch_reports_each_panorama_on_its_own() {
@@ -613,7 +614,8 @@ mod tests {
     fn a_stitched_panorama_stays_on_disk_until_it_is_dropped() {
         let repo = repo_with(4);
         let cache = tempfile::tempdir().unwrap();
-        let service = RollService::new(repo.clone()).with_cache_dir(cache.path());
+        let service = RollService::new(repo.clone())
+            .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
         let files = || std::fs::read_dir(cache.path()).unwrap().count();
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 4);
