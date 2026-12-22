@@ -210,6 +210,16 @@ _linux-share share:
     mkdir -p "$1/metainfo"
     install -m644 packaging/com.bespoke_code.ducttape.metainfo.xml "$1/metainfo/"
 
+# Desktops read icon folders without a cache, so only an existing one is updated.
+# Tell the desktop that icons and launchers below a share folder changed.
+_linux-refresh share:
+    #!/usr/bin/env bash
+    theme="$1/icons/hicolor"
+    [ -d "$theme" ] && touch "$theme"
+    [ -f "$theme/icon-theme.cache" ] && gtk-update-icon-cache -f -t "$theme" >/dev/null 2>&1
+    [ -d "$1/applications" ] && update-desktop-database "$1/applications" >/dev/null 2>&1
+    exit 0
+
 # Build an Ubuntu/Debian package.
 package-deb:
     #!/usr/bin/env bash
@@ -359,6 +369,14 @@ install prefix="":
                     grep -qxF -- "$sum" "$manifest" 2>/dev/null || refuse "$prefix/$file"
                 fi
             done
+            # The folders that are missing now are ours to remove later.
+            folders="$(cat "${manifest%/*}/installed.folders" 2>/dev/null || true)"
+            for file in "${files[@]}"; do
+                while [ "$file" != . ]; do
+                    file="$(dirname "$file")"
+                    [ -d "$prefix/$file" ] || folders+=$'\n'"$file"
+                done
+            done
             just build
             install -Dm755 target/release/ducttape "$bin/ducttape"
             mkdir -p "$prefix/share/applications" "$prefix/share/doc/ducttape"
@@ -366,8 +384,8 @@ install prefix="":
             just _linux-share "$prefix/share"
             install -m644 LICENSE.md "$prefix/share/doc/ducttape/LICENSE.md"
             (cd "$prefix" && sha256sum -- "${files[@]}") > "$manifest"
-            command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
-            command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+            printf '%s\n' "$folders" | sed '/^$/d' | LC_ALL=C sort -u > "${manifest%/*}/installed.folders"
+            just _linux-refresh "$prefix/share"
             echo "Installed $bin/ducttape"
             ;;
         *)
@@ -415,8 +433,20 @@ uninstall prefix="":
                     echo "Kept $prefix/$file: it changed after the installation"
                 fi
             done < "$manifest"
+            folders=()
+            [ -f "${manifest%/*}/installed.folders" ] && mapfile -t folders < <(LC_ALL=C sort -r "${manifest%/*}/installed.folders")
             rm "$manifest"
-            rmdir "$prefix/share/doc/ducttape" 2>/dev/null || true
+            rm -f "${manifest%/*}/installed.folders"
+            just _linux-refresh "$prefix/share"
+            # rmdir removes only empty folders. The generated list of file types
+            # does not count as content.
+            for folder in ${folders[@]+"${folders[@]}"}; do
+                [ "$folder" = . ] && folder="" || folder="/$folder"
+                if [ "$folder" = /share/applications ] && [ "$(ls -A "$prefix$folder")" = mimeinfo.cache ]; then
+                    rm "$prefix$folder/mimeinfo.cache"
+                fi
+                rmdir "$prefix$folder" 2>/dev/null || true
+            done
             ;;
         *)
             echo "error: unsupported host: $(uname -s)" >&2
