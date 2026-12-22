@@ -225,7 +225,7 @@ impl DucttapeApp {
             Command::OpenFolder => self.request_file(FilePanelMode::OpenFolder),
             Command::Export => self.export_sheet.open(),
             Command::ExportPhoto => self.request_file(FilePanelMode::SaveImage),
-            Command::Settings => self.settings_open = true,
+            Command::Settings => self.open_settings(self.settings_pane),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::NewPanorama => {
                 let frames = self.sidebar.selection.clone();

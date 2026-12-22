@@ -1,15 +1,15 @@
-//! What the user sees of agents: a toolbar button with their last actions,
-//! their set-up and Pause, and the alerts for what the user decides.
+//! What the user sees of agents: a toolbar button with their last actions
+//! and Pause, and the alerts for what the user decides.
 
 use eframe::egui;
 use egui::{Align, Key, Layout, Modifiers, RichText};
 use stitch_domain::ImageId;
-use stitch_ui_core::{AgentNews, AgentSetup, Polled, PreviewTarget, Question};
+use stitch_ui_core::{Activity, AgentNews, Polled, PreviewTarget, Question, SetupState};
 
 use crate::app::DucttapeApp;
 use crate::export_sheet::ReplaceAlert;
 use crate::icons::{self, Icon};
-use crate::settings::{allow_checkbox, follow_checkbox};
+use crate::settings::{allow_checkbox, SettingsPane};
 use crate::sheet;
 use crate::sidebar::Sidebar;
 use crate::style;
@@ -98,20 +98,18 @@ impl DucttapeApp {
     /// Filled while an agent works.
     pub(crate) fn agent_button(&mut self, ui: &mut egui::Ui) {
         self.agent_setup.poll();
-        let paused = self.agent.is_paused();
-        let active = self.agent.active_for();
-        if let Some(rest) = active {
-            ui.ctx().request_repaint_after(rest);
-        }
-        let tooltip = match active {
-            _ if paused => "Agents Paused",
-            Some(_) => "Agent Activity",
-            None => "Agents",
+        let activity = self.agent.activity();
+        let tooltip = match activity {
+            Activity::Idle => "Agents",
+            Activity::Working(rest) => {
+                ui.ctx().request_repaint_after(rest);
+                "Agent Activity"
+            }
+            Activity::Paused => "Agents Paused",
         };
-        let works = active.is_some() && !paused;
+        let works = matches!(activity, Activity::Working(_));
         let response = icons::toolbar_button(ui, Icon::Agent, works, true, tooltip);
         if response.clicked() {
-            self.choosing_agent = false;
             self.agent_setup.check();
         }
         egui::Popup::menu(&response)
@@ -121,11 +119,11 @@ impl DucttapeApp {
             .show(|ui| {
                 ui.set_width(ACTIVITY_WIDTH);
                 ui.strong(tooltip);
-                self.agent_menu(ui, paused);
+                self.agent_menu(ui, activity);
             });
     }
 
-    fn agent_menu(&mut self, ui: &mut egui::Ui, paused: bool) {
+    fn agent_menu(&mut self, ui: &mut egui::Ui, activity: Activity) {
         let agents = &mut self.settings.config.agents;
         if !agents.allowed {
             if allow_checkbox(ui, &mut agents.allowed).changed() {
@@ -133,18 +131,27 @@ impl DucttapeApp {
             }
             return;
         }
-        for action in self.agent.actions() {
-            ui.add(egui::Label::new(RichText::new(action).small().weak()).truncate());
+        if activity != Activity::Idle {
+            for action in self.agent.actions() {
+                ui.add(egui::Label::new(RichText::new(action).small().weak()).truncate());
+            }
+            let paused = activity == Activity::Paused;
+            let label = if paused { "Resume" } else { "Pause" };
+            if wide_button(ui, label).clicked() {
+                self.agent.set_paused(!paused);
+            }
         }
-        ui.separator();
-        setup_section(ui, &mut self.agent_setup, &mut self.choosing_agent);
-        ui.separator();
-        if follow_checkbox(ui, &mut self.settings.config.agents.follow).changed() {
-            self.apply_agent_settings();
-        }
-        let label = if paused { "Resume" } else { "Pause" };
+        let label = match self.agent_setup.state() {
+            SetupState::Checking => {
+                ui.spinner();
+                return;
+            }
+            SetupState::NeedsSetUp => "Set Up…",
+            SetupState::Ready => "Configure…",
+        };
         if wide_button(ui, label).clicked() {
-            self.agent.set_paused(!paused);
+            self.open_settings(SettingsPane::Agents);
+            ui.close();
         }
     }
 }
@@ -160,62 +167,6 @@ fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         ui.add(sheet::button(text).min_size(WIDE_BUTTON))
     })
     .inner
-}
-
-/// The agents that are ready, and one button for those that are not. It asks
-/// which one if there are several.
-fn setup_section(ui: &mut egui::Ui, setup: &mut AgentSetup, choosing: &mut bool) {
-    let busy = setup.is_busy();
-    for agent in setup.agents() {
-        if agent.is_ready() {
-            ui.weak(format!("{} is ready", agent.name))
-                .on_hover_text("New sessions of this agent can work on the open roll");
-        } else if let Err(error) = &agent.registration {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("{}: {error}", agent.name),
-            );
-        }
-    }
-    let waiting = setup.waiting();
-    if waiting.is_empty() {
-        if busy {
-            ui.spinner();
-        } else if setup.agents().is_empty() {
-            ui.weak("No agents found")
-                .on_hover_text("Install Claude Code or OpenCode");
-        }
-        return;
-    }
-    let mut chosen = None;
-    ui.add_enabled_ui(!busy, |ui| {
-        if *choosing && waiting.len() > 1 {
-            for &name in &waiting {
-                if wide_button(ui, name).clicked() {
-                    chosen = Some(vec![name]);
-                }
-            }
-            if wide_button(ui, "All").clicked() {
-                chosen = Some(waiting);
-            }
-        } else if wide_button(ui, "Set Up")
-            .on_hover_text(waiting.join(", "))
-            .clicked()
-        {
-            if waiting.len() > 1 {
-                *choosing = true;
-            } else {
-                chosen = Some(waiting);
-            }
-        }
-    });
-    if busy {
-        ui.spinner();
-    }
-    if let Some(names) = chosen {
-        *choosing = false;
-        setup.set_up(names);
-    }
 }
 
 /// `Some(true)` starts the new roll, `Some(false)` keeps the open one.

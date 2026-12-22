@@ -17,25 +17,26 @@ use crate::jobs::Wake;
 /// while the window is open.
 pub type FindAgents = Arc<dyn Fn() -> Vec<Box<dyn AgentRegistry>> + Send + Sync>;
 
-/// An agent that is installed.
+/// An agent, installed or not.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstalledAgent {
+pub struct AgentStatus {
     pub name: &'static str,
     pub registration: Result<Registration, String>,
 }
 
-impl InstalledAgent {
-    pub fn is_ready(&self) -> bool {
-        self.registration == Ok(Registration::UpToDate)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupState {
+    Checking,
+    NeedsSetUp,
+    Ready,
 }
 
 pub struct AgentSetup {
     find: FindAgents,
     command: Result<ServerCommand, String>,
     wake: Wake,
-    agents: Vec<InstalledAgent>,
-    work: Option<Receiver<Vec<InstalledAgent>>>,
+    agents: Vec<AgentStatus>,
+    work: Option<Receiver<Vec<AgentStatus>>>,
 }
 
 impl AgentSetup {
@@ -50,15 +51,21 @@ impl AgentSetup {
         }
     }
 
-    /// The installed agents, as the last work found them.
-    pub fn agents(&self) -> &[InstalledAgent] {
+    /// The agents, as the last work found them.
+    pub fn agents(&self) -> &[AgentStatus] {
         &self.agents
     }
 
-    /// The names of the agents that cannot start the MCP server yet.
-    pub fn waiting(&self) -> Vec<&'static str> {
-        let waiting = self.agents.iter().filter(|agent| !agent.is_ready());
-        waiting.map(|agent| agent.name).collect()
+    /// One agent that can start the MCP server is enough.
+    pub fn state(&self) -> SetupState {
+        let ready = |agent: &AgentStatus| agent.registration == Ok(Registration::UpToDate);
+        if self.agents.iter().any(ready) {
+            SetupState::Ready
+        } else if self.is_busy() {
+            SetupState::Checking
+        } else {
+            SetupState::NeedsSetUp
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -67,12 +74,12 @@ impl AgentSetup {
 
     /// Reads the settings of the agents. Changes nothing.
     pub fn check(&mut self) {
-        self.start(Vec::new());
+        self.start(None);
     }
 
-    /// Adds ducttape to the agents with these names, or updates their entries.
-    pub fn set_up(&mut self, names: Vec<&'static str>) {
-        self.start(names);
+    /// Adds ducttape to the agent with this name, or updates its entry.
+    pub fn set_up(&mut self, name: &'static str) {
+        self.start(Some(name));
     }
 
     /// Takes the result of work that ended.
@@ -86,7 +93,7 @@ impl AgentSetup {
         self.work = None;
     }
 
-    fn start(&mut self, set_up: Vec<&'static str>) {
+    fn start(&mut self, set_up: Option<&'static str>) {
         if self.is_busy() {
             return;
         }
@@ -95,11 +102,10 @@ impl AgentSetup {
         std::thread::spawn(move || {
             let agents = find()
                 .iter()
-                .filter(|agent| agent.is_installed())
-                .map(|agent| InstalledAgent {
+                .map(|agent| AgentStatus {
                     name: agent.name(),
                     registration: command.as_ref().map_err(Clone::clone).and_then(|command| {
-                        registration(agent.as_ref(), command, set_up.contains(&agent.name()))
+                        registration(agent.as_ref(), command, set_up == Some(agent.name()))
                     }),
                 })
                 .collect();
@@ -206,10 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn a_check_lists_installed_agents_and_changes_nothing() {
+    fn a_check_lists_the_agents_and_changes_nothing() {
         let (mut setup, entries) = setup(Ok(command()));
         setup.check();
-        assert!(setup.is_busy());
+        assert_eq!(setup.state(), SetupState::Checking);
         finish(&mut setup);
         assert_eq!(
             registrations(&setup),
@@ -217,33 +223,36 @@ mod tests {
                 ("One", Ok(Registration::Missing)),
                 ("Two", Ok(Registration::Missing)),
                 ("Broken", Ok(Registration::Missing)),
+                ("Absent", Ok(Registration::NotInstalled)),
             ]
         );
-        assert_eq!(setup.waiting(), ["One", "Two", "Broken"]);
+        assert_eq!(setup.state(), SetupState::NeedsSetUp);
         assert!(entries.iter().all(|entry| entry.lock().unwrap().is_none()));
     }
 
     #[test]
-    fn only_the_named_agents_are_set_up() {
+    fn only_the_named_agent_is_set_up() {
         let (mut setup, [one, two]) = setup(Ok(command()));
         *two.lock().unwrap() = Some(vec!["/old".to_owned()]);
-        setup.set_up(vec!["Two"]);
+        setup.set_up("Two");
         finish(&mut setup);
         assert_eq!(setup.agents()[1].registration, Ok(Registration::UpToDate));
         assert_eq!(*two.lock().unwrap(), Some(command()));
         assert_eq!(*one.lock().unwrap(), None);
-        assert_eq!(setup.waiting(), ["One", "Broken"]);
-
-        setup.set_up(vec!["One", "Two"]);
-        finish(&mut setup);
-        assert_eq!(setup.waiting(), ["Broken"]);
+        assert_eq!(setup.state(), SetupState::Ready);
+        setup.check();
+        assert_eq!(
+            setup.state(),
+            SetupState::Ready,
+            "a new check hides nothing"
+        );
     }
 
     #[test]
     fn a_failed_set_up_shows_its_error_and_can_run_again() {
         let (mut setup, _) = setup(Ok(command()));
         for _ in 0..2 {
-            setup.set_up(vec!["Broken"]);
+            setup.set_up("Broken");
             finish(&mut setup);
             assert_eq!(setup.agents()[2].registration, Err("failed".to_owned()));
         }
@@ -252,7 +261,7 @@ mod tests {
     #[test]
     fn nothing_is_set_up_without_a_command() {
         let (mut setup, [one, _]) = setup(Err("no path".to_owned()));
-        setup.set_up(vec!["One"]);
+        setup.set_up("One");
         finish(&mut setup);
         assert_eq!(setup.agents()[0].registration, Err("no path".to_owned()));
         assert_eq!(*one.lock().unwrap(), None);

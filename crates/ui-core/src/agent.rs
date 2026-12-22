@@ -30,6 +30,16 @@ const MAX_ACTIONS: usize = 6;
 /// An agent counts as active for this long after its last call.
 const ACTIVE: Duration = Duration::from_secs(30);
 
+/// What agents do now, as the user sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Idle,
+    /// Ends after this time without another call.
+    Working(Duration),
+    /// The user paused the agents.
+    Paused,
+}
+
 /// What the user decides before an agent goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {
@@ -96,18 +106,18 @@ impl Agent {
         self.config.set(config);
     }
 
-    pub fn is_paused(&self) -> bool {
-        self.paused
-    }
-
     /// While paused, agents can look but change nothing.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
     }
 
-    /// How long the agent still counts as active, or `None`.
-    pub fn active_for(&self) -> Option<Duration> {
-        ACTIVE.checked_sub(self.last_call?.elapsed())
+    pub fn activity(&self) -> Activity {
+        if self.paused {
+            return Activity::Paused;
+        }
+        self.last_call
+            .and_then(|call| ACTIVE.checked_sub(call.elapsed()))
+            .map_or(Activity::Idle, Activity::Working)
     }
 
     /// What agents did, newest first.
@@ -1112,6 +1122,7 @@ mod tests {
     fn a_paused_agent_can_look_but_not_change() {
         let mut window = window(2);
         window.agent.set_paused(true);
+        assert_eq!(window.agent.activity(), Activity::Paused);
         assert!(window.state(LOOK).paused);
         window.view(view(PhotoRef::Frame(1)));
         assert_eq!(window.call(group(&[1, 2])), Err(Refusal::Paused));
@@ -1343,7 +1354,7 @@ mod tests {
         });
         assert!(state.frames[0].metadata.film.is_empty());
         assert_eq!(state.frames[1].metadata.film, "Portra 400");
-        assert!(window.agent.active_for().is_some());
+        assert!(matches!(window.agent.activity(), Activity::Working(_)));
         assert_eq!(window.agent.actions().count(), 1);
     }
 }

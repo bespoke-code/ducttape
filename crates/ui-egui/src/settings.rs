@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits};
-use stitch_ui_core::ConfigSaver;
+use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits, Registration};
+use stitch_ui_core::{AgentSetup, ConfigSaver};
 
 use crate::widgets::{form_row, plural};
 
@@ -30,6 +30,13 @@ const ANSWER_TIME_CHOICES: [Duration; 4] = [
     Duration::from_secs(20),
     Duration::from_secs(30),
 ];
+
+/// The panes of the Settings window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsPane {
+    General,
+    Agents,
+}
 
 /// The settings that the Settings window edits, and where they are saved.
 pub struct Settings {
@@ -116,7 +123,7 @@ impl Settings {
     pub(crate) fn agents_section(&mut self, ui: &mut egui::Ui) -> bool {
         let agents = &mut self.config.agents;
         let before = *agents;
-        ui.strong("Agents");
+        ui.strong("All Agents");
         allow_checkbox(ui, &mut agents.allowed);
         ui.add_enabled_ui(agents.allowed, |ui| {
             follow_checkbox(ui, &mut agents.follow);
@@ -173,14 +180,55 @@ impl Settings {
     }
 }
 
+/// A section for each agent, with a button if it cannot start the MCP server.
+pub(crate) fn setup_sections(ui: &mut egui::Ui, setup: &mut AgentSetup) {
+    let busy = setup.is_busy();
+    if setup.agents().is_empty() && busy {
+        ui.spinner();
+    }
+    let mut chosen = None;
+    for agent in setup.agents() {
+        ui.strong(agent.name);
+        form_row(ui, "MCP server", |ui| {
+            let (action, about) = match &agent.registration {
+                Ok(Registration::NotInstalled) => {
+                    ui.weak("Not installed");
+                    return;
+                }
+                Ok(Registration::UpToDate) => {
+                    ui.label("Ready")
+                        .on_hover_text("New sessions of this agent can work on the open roll");
+                    return;
+                }
+                Ok(Registration::Outdated(old)) => {
+                    ("Update", format!("Replaces {}", old.join(" ")))
+                }
+                Ok(Registration::Missing) => ("Set Up", format!("Adds ducttape to {}", agent.name)),
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, "Failed")
+                        .on_hover_text(error);
+                    ("Try Again", error.clone())
+                }
+            };
+            let button = ui.add_enabled(!busy, egui::Button::new(action));
+            if button.on_hover_text(about).clicked() {
+                chosen = Some(agent.name);
+            }
+        });
+        ui.add_space(8.0);
+    }
+    if let Some(name) = chosen {
+        setup.set_up(name);
+    }
+}
+
 /// The same option in Settings and in the agent menu of the toolbar.
 pub(crate) fn allow_checkbox(ui: &mut egui::Ui, allowed: &mut bool) -> egui::Response {
     ui.checkbox(allowed, "Allow agents")
         .on_hover_text("Agents on this computer can work on the open roll")
 }
 
-/// The same option in Settings and in the agent menu of the toolbar.
-pub(crate) fn follow_checkbox(ui: &mut egui::Ui, follow: &mut bool) -> egui::Response {
+fn follow_checkbox(ui: &mut egui::Ui, follow: &mut bool) -> egui::Response {
     ui.checkbox(follow, "Follow agent")
         .on_hover_text("Show each photo that an agent works on. If off, your photo stays.")
 }

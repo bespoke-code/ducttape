@@ -24,10 +24,11 @@ use crate::inspector::{InspectorTab, LevelChannel, Picker};
 use crate::menu;
 #[cfg(target_os = "macos")]
 use crate::native;
-use crate::settings::Settings;
+use crate::settings::{setup_sections, Settings, SettingsPane};
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
+use crate::widgets::segmented;
 
 /// A roll export that may need the user to confirm replacing files.
 pub(crate) struct PendingExport {
@@ -53,8 +54,6 @@ pub struct DucttapeApp {
     pub(crate) jobs: Jobs,
     pub(crate) agent: Agent,
     pub(crate) agent_setup: AgentSetup,
-    /// The agent menu asks which agent to set up.
-    pub(crate) choosing_agent: bool,
     pub(crate) dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     pub(crate) folder_for_export: bool,
@@ -85,6 +84,7 @@ pub struct DucttapeApp {
     pub(crate) roll_title: Option<String>,
     pub(crate) settings: Settings,
     pub(crate) settings_open: bool,
+    pub(crate) settings_pane: SettingsPane,
     /// Settings ▸ Advanced: show stitch diagnostics and tuning in the
     /// inspector. Off by default; the details always go to the log.
     pub(crate) show_stitching_details: bool,
@@ -333,7 +333,6 @@ impl DucttapeApp {
             jobs,
             agent,
             agent_setup,
-            choosing_agent: false,
             dialog: FileDialog::new(FilePanel::new(files, wake)),
             folder_for_export: false,
             thumbnails: HashMap::new(),
@@ -361,6 +360,7 @@ impl DucttapeApp {
             roll_title: None,
             settings,
             settings_open: false,
+            settings_pane: SettingsPane::General,
             show_stitching_details: std::env::var_os("DUCTTAPE_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
@@ -545,6 +545,12 @@ impl DucttapeApp {
         Some(self.thumbnail(ctx, &image))
     }
 
+    pub(crate) fn open_settings(&mut self, pane: SettingsPane) {
+        self.settings_open = true;
+        self.settings_pane = pane;
+        self.agent_setup.check();
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -555,18 +561,31 @@ impl DucttapeApp {
             .default_width(360.0)
             .show(ctx, |ui| {
                 open = !sheet::window_title(ui, "Settings");
-                if self.settings.memory_section(ui) {
-                    self.apply_settings();
+                let panes = [
+                    (SettingsPane::General, "General"),
+                    (SettingsPane::Agents, "Agents"),
+                ];
+                if segmented(ui, &mut self.settings_pane, &panes) {
+                    self.agent_setup.check();
                 }
                 ui.add_space(8.0);
-
-                if self.settings.agents_section(ui) {
-                    self.apply_agent_settings();
+                match self.settings_pane {
+                    SettingsPane::General => {
+                        if self.settings.memory_section(ui) {
+                            self.apply_settings();
+                        }
+                        ui.add_space(8.0);
+                        ui.strong("Advanced");
+                        ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
+                            .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
+                    }
+                    SettingsPane::Agents => {
+                        setup_sections(ui, &mut self.agent_setup);
+                        if self.settings.agents_section(ui) {
+                            self.apply_agent_settings();
+                        }
+                    }
                 }
-                ui.add_space(8.0);
-                ui.strong("Advanced");
-                ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
-                    .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
             });
         self.settings_open = open;
     }
