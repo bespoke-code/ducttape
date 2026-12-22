@@ -21,6 +21,7 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod native;
 mod settings;
+mod sheet;
 mod sidebar;
 mod style;
 mod toolbar;

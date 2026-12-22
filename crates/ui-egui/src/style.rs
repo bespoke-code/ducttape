@@ -159,7 +159,7 @@ fn configure(style: &mut egui::Style, palette: &Palette) {
     visuals.selection.bg_fill = palette.selection;
     visuals.selection.stroke = Stroke::new(1.0, palette.text);
     visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.menu_corner_radius = CornerRadius::same(10);
     visuals.window_stroke = Stroke::new(1.0, palette.separator);
     visuals.window_shadow = egui::Shadow {
         offset: [0, 20],
@@ -201,6 +201,12 @@ fn configure(style: &mut egui::Style, palette: &Palette) {
     // The slider rail uses the inactive fill; the thumb is white as on macOS.
     widgets.inactive.bg_fill = palette.control;
     visuals.weak_text_color = Some(palette.secondary);
+}
+
+/// Menu items with room around their text in the highlight.
+pub(crate) fn menu(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = egui::vec2(8.0, 2.0);
 }
 
 /// Font files that replace the bundled ones.

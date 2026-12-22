@@ -211,7 +211,7 @@ impl DucttapeApp {
             }
             ui.add_space(16.0);
             egui::Frame::group(ui.style())
-                .corner_radius(12.0)
+                .corner_radius(8)
                 .inner_margin(egui::Margin::symmetric(18, 14))
                 .show(ui, |ui| {
                     ui.set_max_width(360.0);
@@ -518,7 +518,7 @@ impl DucttapeApp {
         );
         let mut command = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
-            overlay(12, egui::Margin::same(4))
+            overlay(18, egui::Margin::same(4))
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 20,

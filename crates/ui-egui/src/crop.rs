@@ -316,7 +316,7 @@ impl DucttapeApp {
             egui::Frame::new()
                 .fill(palette.hud)
                 .stroke(egui::Stroke::new(1.0, palette.separator))
-                .corner_radius(12)
+                .corner_radius(18)
                 .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {

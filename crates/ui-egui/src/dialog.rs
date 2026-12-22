@@ -18,6 +18,8 @@ use stitch_application::{path_name, FolderEntry, SortColumn};
 use stitch_domain::SaveFormat;
 use stitch_ui_core::{FileChoice, FilePanel, FilePanelMode, Highlight};
 
+use crate::sheet::{self, sheet};
+
 pub(crate) fn title(mode: FilePanelMode) -> &'static str {
     match mode {
         FilePanelMode::AddImages => "Add Images",
@@ -45,7 +47,7 @@ pub(crate) struct FileDialog {
     select_location: bool,
 }
 
-const PANEL_SIZE: egui::Vec2 = egui::vec2(760.0, 470.0);
+const PANEL_SIZE: egui::Vec2 = egui::vec2(760.0, 480.0);
 const SIDEBAR_WIDTH: f32 = 160.0;
 const ROW_HEIGHT: f32 = 22.0;
 const PATH_WIDTH: f32 = 220.0;
@@ -82,8 +84,7 @@ impl FileDialog {
         let mut cancel = false;
         // A click outside the panel does not cancel it, as with a sheet.
         let escape = ctx.input(|input| input.key_pressed(Key::Escape));
-        let response = egui::Modal::new(egui::Id::unique("file-panel")).show(ctx, |ui| {
-            ui.set_width(PANEL_SIZE.x);
+        let response = sheet(ctx, "file-panel", PANEL_SIZE.x, |ui| {
             ui.set_height(PANEL_SIZE.y);
             self.draw(ui, &mut choice, &mut cancel);
         });
@@ -138,7 +139,7 @@ impl FileDialog {
         self.navigation_bar(ui);
         ui.add_space(4.0);
 
-        let footer_height = if saves_image { 78.0 } else { 40.0 };
+        let footer_height = if saves_image { 84.0 } else { 46.0 };
         let body_height = (ui.available_height() - footer_height).max(120.0);
         ui.horizontal(|ui| {
             ui.set_height(body_height);
@@ -445,10 +446,7 @@ impl FileDialog {
                 self.new_folder_controls(ui);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = default_button(self.panel.mode());
-                let primary = egui::Button::new(RichText::new(button).color(Color32::WHITE))
-                    .fill(crate::style::ACCENT)
-                    .min_size([82.0, 24.0].into());
+                let primary = sheet::default_button(default_button(self.panel.mode()));
                 let clicked = ui.add_enabled(self.panel.can_confirm(), primary).clicked();
                 let enter = self.new_folder.is_none()
                     && self.location.is_none()
@@ -456,10 +454,7 @@ impl FileDialog {
                 if clicked || enter {
                     *choice = self.panel.confirm();
                 }
-                if ui
-                    .add(egui::Button::new("Cancel").min_size([82.0, 24.0].into()))
-                    .clicked()
-                {
+                if ui.add(sheet::button("Cancel")).clicked() {
                     *cancel = true;
                 }
             });
@@ -468,7 +463,7 @@ impl FileDialog {
 
     fn new_folder_controls(&mut self, ui: &mut egui::Ui) {
         let Some(name) = self.new_folder.as_mut() else {
-            if ui.button("New Folder").clicked() {
+            if ui.add(sheet::button("New Folder")).clicked() {
                 self.new_folder = Some("untitled folder".to_owned());
             }
             return;
@@ -479,10 +474,10 @@ impl FileDialog {
             // Return creates the folder and does not also export.
             ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
         }
-        if ui.button("Create").clicked() || submitted {
+        if ui.add(sheet::button("Create")).clicked() || submitted {
             self.panel.create_folder(name);
             self.new_folder = None;
-        } else if ui.button("Cancel").clicked() {
+        } else if ui.add(sheet::button("Cancel")).clicked() {
             self.new_folder = None;
         } else {
             field.request_focus();

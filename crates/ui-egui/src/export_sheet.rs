@@ -4,25 +4,18 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    vec2, Align, Align2, Button, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin,
-    Modal, ModalResponse, Modifiers, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind,
-    TextEdit, Ui,
+    vec2, Align, Button, Color32, Context, Frame, Key, Layout, Margin, Modifiers, RichText,
+    ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
 };
 use stitch_application::path_name;
 use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY};
 use stitch_ui_core::ExportEntry;
 
-const SHEET_WIDTH: f32 = 470.0;
-const SHEET_MARGIN: i8 = 20;
-/// Sheets drop from the bottom edge of the toolbar.
-const SHEET_TOP: f32 = if cfg!(target_os = "macos") {
-    52.0
-} else {
-    44.0
-};
+use crate::sheet::{self, sheet};
+
+const SHEET_WIDTH: f32 = 430.0;
 const LABEL_WIDTH: f32 = 64.0;
 const FILE_LIST_HEIGHT: f32 = 150.0;
-const BUTTON_SIZE: egui::Vec2 = vec2(84.0, 24.0);
 
 pub(crate) const FORMATS: [SaveFormat; 3] = [SaveFormat::Jpeg, SaveFormat::Tiff, SaveFormat::Png];
 
@@ -116,7 +109,7 @@ impl ExportSheet {
         let parent = self.location.path_in(self.home.as_deref());
         let can_export = idle && parent.is_some() && entries.iter().any(|entry| entry.ready);
 
-        let response = sheet(ctx, "export-sheet", |ui| {
+        let response = sheet(ctx, "export-sheet", SHEET_WIDTH, |ui| {
             self.draw(ui, roll_name, folder_name, &entries, can_export)
         });
         let (mut cancel, mut export, choose) = response.inner;
@@ -157,7 +150,7 @@ impl ExportSheet {
         entries: &[ExportEntry],
         can_export: bool,
     ) -> (bool, bool, bool) {
-        sheet_title(ui, &format!("Export “{roll_name}”"));
+        sheet::title(ui, &format!("Export “{roll_name}”"));
 
         form_row(ui, "Folder", |ui| {
             let mut name = folder_name;
@@ -199,11 +192,9 @@ impl ExportSheet {
         let (cancel, export) = ui
             .with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let export = ui
-                    .add_enabled(can_export, prominent_button("Export"))
+                    .add_enabled(can_export, sheet::default_button("Export"))
                     .clicked();
-                let cancel = ui
-                    .add(Button::new("Cancel").min_size(BUTTON_SIZE))
-                    .clicked();
+                let cancel = ui.add(sheet::button("Cancel")).clicked();
                 (cancel, export)
             })
             .inner;
@@ -271,33 +262,6 @@ fn form_row<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) -> 
     .inner
 }
 
-/// A sheet that drops from the bottom edge of the toolbar.
-fn sheet<R>(ctx: &Context, id: &str, content: impl FnOnce(&mut Ui) -> R) -> ModalResponse<R> {
-    let area = Modal::default_area(Id::unique(id)).anchor(Align2::CENTER_TOP, vec2(0.0, SHEET_TOP));
-    let frame = Frame::popup(&ctx.global_style())
-        .corner_radius(CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 10,
-            se: 10,
-        })
-        .inner_margin(Margin::same(SHEET_MARGIN));
-    Modal::new(Id::unique(id))
-        .area(area)
-        .frame(frame)
-        .show(ctx, |ui| {
-            ui.set_width(SHEET_WIDTH - 2.0 * f32::from(SHEET_MARGIN));
-            content(ui)
-        })
-}
-
-fn sheet_title(ui: &mut Ui, title: &str) {
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(title).strong());
-    });
-    ui.add_space(12.0);
-}
-
 /// The files in the export folder. `rows` gets the color of weak text.
 fn file_list(ui: &mut Ui, folder_name: &str, rows: impl FnOnce(&mut Ui, Color32)) {
     let weak = ui.visuals().weak_text_color();
@@ -306,8 +270,8 @@ fn file_list(ui: &mut Ui, folder_name: &str, rows: impl FnOnce(&mut Ui, Color32)
     Frame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(6)
-        .inner_margin(Margin::same(8))
+        .corner_radius(sheet::GROUP_RADIUS)
+        .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .max_height(FILE_LIST_HEIGHT)
@@ -339,18 +303,6 @@ fn folder_icon(ui: &mut Ui, color: Color32) {
     painter.rect_stroke(body, 2, Stroke::new(1.2, color), StrokeKind::Inside);
 }
 
-fn prominent_button(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(crate::style::ACCENT)
-        .min_size(BUTTON_SIZE)
-}
-
-fn destructive_button(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(Color32::from_rgb(255, 59, 48))
-        .min_size(BUTTON_SIZE)
-}
-
 pub(crate) struct ReplaceAlert {
     folder_name: String,
     files: Vec<String>,
@@ -370,8 +322,8 @@ impl ReplaceAlert {
 
     /// `Some(true)` replaces the files, `Some(false)` cancels the export.
     pub(crate) fn show(&mut self, ctx: &Context) -> Option<bool> {
-        let response = sheet(ctx, "replace-alert", |ui| {
-            sheet_title(ui, &self.title());
+        let response = sheet(ctx, "replace-alert", SHEET_WIDTH, |ui| {
+            sheet::title(ui, &self.title());
             file_list(ui, &self.folder_name, |ui, _| {
                 for file in &self.files {
                     file_row(ui, RichText::new(file), |_| {});
@@ -379,20 +331,16 @@ impl ReplaceAlert {
             });
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let replace = ui.add(destructive_button("Replace")).clicked();
-                let cancel = ui
-                    .add(Button::new("Cancel").min_size(BUTTON_SIZE))
-                    .clicked();
+                let replace = ui.add(sheet::destructive_button("Replace")).clicked();
+                let cancel = ui.add(sheet::button("Cancel")).clicked();
                 (cancel, replace)
             })
             .inner
         });
         let (mut cancel, replace) = response.inner;
         if response.is_top_modal && !response.any_popup_open {
-            cancel |= ctx.input_mut(|input| {
-                input.consume_key(Modifiers::NONE, Key::Escape)
-                    || input.consume_key(Modifiers::NONE, Key::Enter)
-            });
+            // Return does nothing, so nobody replaces files by habit.
+            cancel |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         }
         if replace {
             Some(true)

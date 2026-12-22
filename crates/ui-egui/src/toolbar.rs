@@ -11,6 +11,7 @@ use crate::icons::{self, Icon};
 use crate::inspector::Picker;
 #[cfg(target_os = "macos")]
 use crate::native;
+use crate::style;
 use crate::widgets::{plural, prominent};
 
 impl DucttapeApp {
@@ -274,7 +275,7 @@ impl DucttapeApp {
             self.can_run(Command::OpenFolder),
             "Add Images or Open Folder",
         );
-        egui::Popup::menu(&response).show(|ui| {
+        egui::Popup::menu(&response).style(style::menu).show(|ui| {
             for command in [Command::AddImages, Command::OpenFolder] {
                 if ui
                     .add_enabled(
@@ -295,7 +296,7 @@ impl DucttapeApp {
     fn main_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut chosen = None;
         let response = icons::toolbar_button(ui, Icon::Menu, false, true, "Main Menu");
-        egui::Popup::menu(&response).show(|ui| {
+        egui::Popup::menu(&response).style(style::menu).show(|ui| {
             for (index, command) in [Command::Settings, Command::Quit].into_iter().enumerate() {
                 if index == 1 {
                     ui.separator();
@@ -318,7 +319,7 @@ impl DucttapeApp {
             !self.workbench.roll().is_empty(),
             "Stitch",
         );
-        egui::Popup::menu(&response).show(|ui| {
+        egui::Popup::menu(&response).style(style::menu).show(|ui| {
             for (index, command) in [
                 Command::Stitch,
                 Command::StitchAll,
