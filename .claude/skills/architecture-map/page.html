@@ -1,139 +1,1484 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ducttape import map</title>
-<meta name="claude:search" content="Interactive architecture map of the ducttape Rust workspace, built from the imports in every file. Pick a file, crate or finding to trace its imports, or switch to a dependency matrix. White page with metro-style colored lines. Also: dependency graph, hexagonal architecture audit, module graph, DSM.">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap">
-<style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#eef0f3);--mute:light-dark(#5a6068,#a3abb6);--line:light-dark(#d9dce1,#2b313a);--box:light-dark(#fff,#171b22);--hex:light-dark(#eef3ff,#131c30);--red:light-dark(#d81e17,#ff6259);--blue:light-dark(#0a5cff,#6aa0ff);--green:light-dark(#00823f,#35c47c);--amber:light-dark(#a86a00,#ffb400);--sel:light-dark(#111,#fff);--selt:light-dark(#fff,#111)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
-header,main,footer{max-width:1500px;margin:auto;padding-inline:max(16px,2.4vw)}
-header{padding-top:28px}h1{font-size:clamp(30px,3.6vw,46px);font-weight:800;line-height:1.05;margin:0 0 10px;text-wrap:balance}
-header p{margin:0;max-width:70ch;color:var(--mute)}
-.bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin:18px 0 6px}
-button,input{font:inherit;color:inherit}button{cursor:pointer}
-.seg{display:flex;border:2px solid var(--ink);border-radius:22px;overflow:hidden}
-.seg button{border:0;background:none;min-height:40px;padding:0 18px;font-weight:600}.seg [aria-pressed=true]{background:var(--sel);color:var(--selt)}
-.bar label{display:flex;gap:8px;align-items:center;min-height:44px}.bar input[type=checkbox]{width:18px;height:18px;accent-color:var(--blue)}
-#q{min-height:44px;border:2px solid var(--line);border-radius:22px;background:var(--box);padding:0 16px;width:210px}
-:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
-main{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:26px;align-items:start}
-.scroll{overflow-x:auto}svg{display:block;font-family:inherit}
-.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin:8px 0 0;padding:0;list-style:none}.key i{display:inline-block;width:22px;height:4px;border-radius:2px;margin-right:7px;vertical-align:middle}
-aside h2{font-size:20px;font-weight:800;margin:0 0 6px}aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;scrollbar-width:thin}
-.grp{font-size:14px;font-weight:600;color:var(--mute);margin:16px 0 2px}
-details{border-bottom:1px solid var(--line)}summary{list-style:none;cursor:pointer;padding:10px 0;font-weight:600;line-height:1.3;display:flex;gap:10px}summary::-webkit-details-marker{display:none}
-summary::before{content:"";flex:none;width:12px;height:12px;border-radius:50%;margin-top:5px;background:var(--c)}
-details p{margin:0 0 10px 22px;font-size:15px}details code,#info code{font:13px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
-#info{border:2px solid var(--ink);border-radius:14px;padding:14px 16px;margin-bottom:22px}#info[hidden]{display:none}
-#info ul{list-style:none;margin:4px 0 0;padding:0;font-size:14px}#info li{padding:4px 0;border-top:1px solid var(--line)}#info li button{border:0;background:none;padding:0;font-weight:600;text-decoration:underline;text-underline-offset:3px;text-align:left}
-#info h3{font-size:14px;margin:14px 0 0}#info small{color:var(--mute);font-size:13px;display:block;overflow-wrap:anywhere}#info .m{color:var(--mute);font-size:14px;margin:0}
-#x{float:right;border:2px solid var(--line);background:none;border-radius:20px;min-height:36px;padding:0 14px}
-#tip{position:fixed;z-index:9;max-width:290px;background:var(--sel);color:var(--selt);padding:10px 13px;border-radius:10px;font-size:14px;line-height:1.4;pointer-events:none;opacity:0}#tip.on{opacity:1}#tip b{display:block}
-footer{padding-block:30px 50px;color:var(--mute);font-size:15px}footer p{max-width:85ch}
-.n{cursor:pointer}.n text{fill:var(--ink)}.n rect{fill:transparent}.n:hover rect{fill:var(--line)}.n:focus-visible{outline:none}.n:focus-visible rect{stroke:var(--blue);stroke-width:3}.n.on rect{fill:var(--sel)}.n.on text{fill:var(--selt)}.dim{opacity:.28}
-.e{fill:none;stroke:var(--mute);stroke-opacity:.2;stroke-width:1}.e.bad{stroke:var(--red);stroke-opacity:1;stroke-width:3.5}.e.exc{stroke-width:2;stroke-dasharray:6 4}.e.off{stroke-opacity:.05}.e.out{stroke:var(--blue);stroke-opacity:.95;stroke-width:2.2}.e.in{stroke:var(--green);stroke-opacity:.95;stroke-width:2.2}.e.cyc{stroke:var(--amber);stroke-opacity:1;stroke-width:2.6}
-@media(max-width:1080px){main{grid-template-columns:minmax(0,1fr)}aside{position:static;max-height:none}}
-</style></head><body>
-<header><h1>__TITLE__</h1>
-<p>Every line is a real import between two files. The rule in the domain crate says all arrows point to the domain: UI, UI core, application, domain, and adapters into the domain. Pick a file, a crate or a finding to trace it.</p>
-<div class="bar"><div class="seg"><button id="vm" aria-pressed="true">Map</button><button id="vx" aria-pressed="false">Matrix</button></div>
-<input id="q" type="search" placeholder="Find a file" aria-label="Find a file" autocomplete="off">
-<label><input type="checkbox" id="inc">Imports inside a crate</label><label><input type="checkbox" id="tst">Test code</label></div></header>
-<main><section><div class="scroll" id="wrap"><svg id="svg" role="group" aria-label="Import map"></svg></div><ul class="key" id="key"></ul></section>
-<aside><div id="info" hidden aria-live="polite"></div><h2>Findings</h2><div id="find"></div></aside></main>
-<footer><p>Built from commit __COMMIT__: __FILES__ files, __IMPORTS__ production imports and __TESTS__ test imports between them, counted once per pair of files. Names re-exported by a <code>lib.rs</code> lead to the file that defines them, so the <code>lib.rs</code> files are not drawn, except in a crate where it holds all the code. Imports of what a <code>lib.rs</code> defines itself are left out (__LEFT_OUT__). Imports written as full paths inside the code count too. Calls on a value that a file got from elsewhere need no import, so no import map can show them; the findings marked “hidden from imports” come from reading the code.</p></footer>
-<div id="tip" role="tooltip"></div>
-<script id="data" type="application/json">__DATA__</script>
-<script>{
-const G=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),svg=$('svg'),tip=$('tip');
-const N=Object.fromEntries(G.nodes.map(n=>[n.id,n])),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const sh=n=>n.crate+'/'+n.name,BY=Object.fromEntries(G.nodes.map(n=>[sh(n),n.id]));
-const bad=e=>!!e.dev,exc=e=>e.dev==='exc';const cyc={};G.scc.forEach((c,i)=>c.forEach(f=>cyc[f]=i));
-const isC=e=>!e.test&&e.s in cyc&&cyc[e.s]===cyc[e.t];
-const LY=l=>Object.keys(G.crates).filter(c=>G.crates[c].layer===l),TC=LY('tests');
-const st={view:'map',sel:null,inc:false,tst:false};
-const GR={breaks:['Breaks the rule','red'],hidden:['Hidden from imports','red'],cycles:['Import cycles','amber'],look:['Worth a look','blue']},SK={edges:'e',cycle:'c',files:'n',crates:'x'};
-const F=Object.entries(GR).map(([g,[t,c]])=>[t,c,G.findings.filter(f=>f.group===g).map(f=>[f.title,{[SK[f.kind]]:f.items,tst:f.tests},f.text,f.fix])]).filter(g=>g[2].length);
-const flat=F.flatMap(g=>g[2].map(f=>({f,c:g[1]})));
-let k=-1;$('find').innerHTML=F.map(g=>`<div class="grp">${g[0]}</div>`+g[2].map(f=>(k++,`<details name="f" data-k="${k}" style="--c:var(--${g[1]})"><summary>${f[0]}</summary><p>${f[2]}</p><p><b>Fix.</b> ${f[3]}</p></details>`)).join('')).join('');
-const S=(t,a,c='')=>`<${t} ${Object.entries(a).map(([k,v])=>`${k}="${v}"`).join(' ')}>${c}</${t}>`;
-function vis(e){if(e.test&&!st.tst)return false;return true}
-const nodesNow=()=>G.nodes.filter(n=>st.tst||!n.test);
-function focus(){ // returns {nodes:Set|null, cls:(e)=>class|null}
- const s=st.sel;if(!s)return null;
- if(s.id)return{n:new Set([s.id,...G.edges.filter(e=>vis(e)&&(e.s===s.id||e.t===s.id)).flatMap(e=>[e.s,e.t])]),on:new Set([s.id]),cls:e=>e.s===s.id?'out':e.t===s.id?'in':0};
- if(s.crate){const c=s.crate,i=x=>N[x].crate===c;return{n:new Set(G.edges.filter(e=>vis(e)&&(i(e.s)||i(e.t))).flatMap(e=>[e.s,e.t]).concat(G.nodes.filter(n=>n.crate===c).map(n=>n.id))),on:new Set(),cls:e=>i(e.s)&&i(e.t)?0:i(e.s)?'out':i(e.t)?'in':0}}
- const h=flat[s.k].f[1];
- if(h.c){const q=cyc[BY[h.c[0]]],m=new Set(G.scc[q]);return{n:m,on:m,cls:e=>isC(e)&&cyc[e.s]===q?'cyc':0}}
- if(h.e){const z=new Set(h.e.map(x=>x.split('>').map(y=>BY[y]).join('>')));return{n:new Set([...z].flatMap(x=>x.split('>'))),on:new Set([...z].flatMap(x=>x.split('>'))),cls:e=>!e.test&&z.has(e.s+'>'+e.t)?'bad':0}}
- if(h.x){const ok=e=>!e.test&&h.x.includes(N[e.s].crate+'>'+N[e.t].crate);return{n:new Set(G.edges.filter(ok).flatMap(e=>[e.s,e.t])),on:new Set(),cls:e=>ok(e)?'out':0}}
- const m=new Set(h.n.map(x=>BY[x]));return{n:m,on:m,cls:e=>m.has(e.s)&&m.has(e.t)&&!e.test?'out':0}}
-function map(){
- const W=Math.max(860,$('wrap').clientWidth),RH=23,HD=30,bw=Math.min(152,(W-60)/5-42),gap=(W-66-bw*5)/4,X=[0,1,2,3,4].map(i=>40+i*(bw+gap)),pos={},box=[];
- const put=(c,x,y,w)=>{const L=nodesNow().filter(n=>n.crate===c).sort((a,b)=>a.name<b.name?-1:1),h=HD+L.length*RH+8;box.push({c,x,y,w,h});L.forEach((n,i)=>pos[n.id]={x,y:y+HD+i*RH+RH/2,w});return y+h};
- let top=8;for(const c of LY('app'))top=put(c,X[0],top,bw)+24;
- const big=(a,b)=>nodesNow().filter(n=>n.crate===b).length-nodesNow().filter(n=>n.crate===a).length,st4=(l,x)=>{let y=top;for(const c of l)y=put(c,x,y,bw)+14;return y};
- const y0=[st4(LY('driving').sort(big),X[0])-14],y4=st4(LY('driven'),X[4]),nb=Math.max(4,G.edges.filter(bad).length);
- const mid=(c,x)=>{const h=HD+nodesNow().filter(n=>n.crate===c).length*RH+8;return put(c,x,top+Math.max(84,(Math.max(y0[0],y4)-top-h)/2),bw)};
- ['ui-core','application','domain'].forEach((l,i)=>LY(l).forEach(c=>mid(c,X[i+1])));let H=Math.max(y0[0],y4,...box.map(b=>b.y+b.h))+10;const HB=H-4;
- 
- if(st.tst)H=Math.max(...TC.map((c,i)=>put(c,X[1+i%4],H+30,bw)))+10
- const f=focus(),a=X[2]-gap*.62,b=X[3]+bw+gap*.62,hy=top-14,hb=HB,m=(hy+hb)/2,q=gap*.55;
- let o=`<polygon points="${a+q},${hy} ${b-q},${hy} ${b},${hy+q*1.6} ${b},${hb-q*1.6} ${b-q},${hb} ${a+q},${hb} ${a},${hb-q*1.6} ${a},${hy+q*1.6}" fill="var(--hex)"/><text x="${(a+b)/2}" y="${hy+20}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--mute)">Inside the hexagon</text>`;
- let lane=0;const col=x=>X.findIndex(v=>Math.abs(v-x)<1);
- const es=G.edges.filter(vis).map(e=>{const same=N[e.s].crate===N[e.t].crate;let c=f?f.cls(e):0;if(!c){if(same&&!st.inc)return'';c=bad(e)&&!f?'bad':f?'off':''}else if(bad(e)&&c!=='cyc')c+=' bad';
-  const p=pos[e.s],r=pos[e.t];if(!p||!r)return'';let d;
-  if(col(p.x)===col(r.x)){const L=col(p.x)===0,sx=L?p.x:p.x+p.w,z=(L?-1:1)*Math.min(L?46:gap*.8,12+Math.abs(p.y-r.y)*.22);d=`M${sx} ${p.y}C${sx+z} ${p.y} ${sx+z} ${r.y} ${sx} ${r.y}`}
-  else if(bad(e)&&/bad/.test(c)){const R=r.x>p.x,D=R?1:-1,i=lane++*4/nb,Y=top+34+i*11,x1=R?p.x+p.w:p.x,x2=R?r.x:r.x+r.w,g1=x1+D*(16+i*7),g2=x2-D*(16+i*7),b=9,s1=Math.sign(Y-p.y)||1,k1=Math.min(b,Math.abs(Y-p.y)/2),s2=Math.sign(r.y-Y)||1;
-   d=`M${x1} ${p.y}L${g1-D*b} ${p.y}L${g1} ${p.y+s1*k1}L${g1} ${Y-s1*k1}L${g1+D*b} ${Y}L${g2-D*b} ${Y}L${g2} ${Y+s2*b}L${g2} ${r.y-s2*b}L${g2+D*b} ${r.y}L${x2} ${r.y}`;if(exc(e))c+=' exc';
-   return{c,h:`<path class="e ${c}" d="${d}"/><circle cx="${x2-D*4}" cy="${r.y}" r="5" fill="var(--red)"/>`}}
-  else{const R=r.x>p.x,x1=R?p.x+p.w:p.x,x2=R?r.x:r.x+r.w,u=(R?1:-1)*gap*.75;d=`M${x1} ${p.y}C${x1+u} ${p.y} ${x2-u} ${r.y} ${x2} ${r.y}`}
-  return{c,h:`<path class="e ${c}" d="${d}"/>`}}).filter(Boolean);
- o+=es.sort((a,b)=>(/bad|out|in|cyc/.test(a.c)?1:0)-(/bad|out|in|cyc/.test(b.c)?1:0)).map(x=>x.h).join('');
- for(const B of box){const on=st.sel?.crate===B.c,dm=f&&!G.nodes.some(n=>n.crate===B.c&&f.n.has(n.id));
-  o+=`<rect x="${B.x}" y="${B.y}" width="${B.w}" height="${B.h}" rx="10" fill="var(--box)" stroke="${dm?'var(--line)':'var(--ink)'}" stroke-width="2"/><g class="n${on?' on':''}${dm?' dim':''}" tabindex="0" role="button" aria-label="${B.c} crate" data-crate="${B.c}"><rect x="${B.x+4}" y="${B.y+4}" width="${B.w-8}" height="24" rx="6"/><text x="${B.x+11}" y="${B.y+21}" font-size="15" font-weight="800">${B.c}</text></g>`}
- for(const n of nodesNow()){const p=pos[n.id];o+=`<g class="n${f?.on.has(n.id)?' on':''}${f&&!f.n.has(n.id)?' dim':''}" tabindex="0" role="button" aria-label="${sh(n)}" data-id="${n.id}"><rect x="${p.x+4}" y="${p.y-RH/2+1}" width="${p.w-8}" height="${RH-2}" rx="5"/><text x="${p.x+11}" y="${p.y+4.5}" font-size="13.5">${n.name}</text></g>`}
- svg.setAttribute('width',W);svg.setAttribute('height',H);svg.innerHTML=o;
- $('key').innerHTML=f&&!('k'in st.sel)?k2([['blue','it imports'],['green','imports it'],['red','breaks the rule or skips to another adapter']]):f&&(flat[st.sel.k].f[1].n||flat[st.sel.k].f[1].x)?k2([['blue','imports between the files in this finding']]):k2([['red','breaks the rule (dashed: adapter to adapter, but documented)'],['mute','follows the rule'],['amber','part of a cycle (pick one in Findings)']]);
-}
-const k2=a=>a.map(([c,t])=>`<li><i style="background:var(--${c})"></i>${t}</li>`).join('');
-function matrix(){
- const L=nodesNow().slice().sort((a,b)=>a.ord-b.ord),n=L.length,ix=Object.fromEntries(L.map((x,i)=>[x.id,i])),W=Math.max(760,$('wrap').clientWidth),l=228,t=26,c=Math.max(9,Math.min(16,(W-l-6)/n)),f=focus();
- let o='';const gs=[];L.forEach((x,i)=>{const g=gs.at(-1);g&&g.c===x.crate?g.n++:gs.push({c:x.crate,i,n:1})});
- for(const g of gs)o+=`<rect x="${l+g.i*c}" y="${t+g.i*c}" width="${g.n*c}" height="${g.n*c}" fill="var(--hex)"/><line x1="0" x2="${l+n*c}" y1="${t+g.i*c}" y2="${t+g.i*c}" stroke="var(--line)"/><line y1="${t}" y2="${t+n*c}" x1="${l+g.i*c}" x2="${l+g.i*c}" stroke="var(--line)"/>${g.n>2?`<text x="${l+g.i*c+2}" y="18" font-size="13" font-weight="600" fill="var(--mute)">${g.c.length*7>g.n*c?g.c.slice(0,Math.floor(g.n*c/7.5)):g.c}</text>`:''}<text x="4" y="${t+g.i*c+11}" font-size="13" font-weight="800" fill="var(--ink)">${g.n>1?g.c:''}</text>`;
- o+=`<line x1="${l}" y1="${t}" x2="${l+n*c}" y2="${t+n*c}" stroke="var(--mute)" stroke-opacity=".5"/>`;
- L.forEach((x,i)=>o+=`<g class="n${f?.on.has(x.id)?' on':''}${f&&!f.n.has(x.id)?' dim':''}" tabindex="0" role="button" aria-label="${sh(x)}" data-id="${x.id}"><rect x="112" y="${t+i*c}" width="${l-116}" height="${c}" rx="3"/><text x="${l-8}" text-anchor="end" y="${t+i*c+c*.78}" font-size="${Math.min(13,c)}">${/^(lib|main)$/.test(x.name)?sh(x):x.name}</text></g>`);
- const pr=new Set(G.edges.filter(e=>!e.test).map(e=>e.s+e.t));G.edges.forEach((e,i)=>{if(!vis(e)||e.test&&pr.has(e.s+e.t))return;const r=ix[e.s],q=ix[e.t],k=f?.cls(e),up=q>r&&!e.test,co=k==='out'?'blue':k==='in'?'green':bad(e)?'red':up||k==='cyc'?'amber':'ink';o+=`<rect data-e="${i}" x="${l+q*c+.75}" y="${t+r*c+.75}" width="${c-1.5}" height="${c-1.5}" rx="2" fill="var(--${co})" opacity="${f&&!k?.13:co==='ink'?.55:1}"/>`});
- svg.setAttribute('width',Math.max(l+n*c+4,0));svg.setAttribute('height',t+n*c+6);svg.innerHTML=o;
- $('key').innerHTML='<li>A mark means the file in the row imports the file in the column. Rows go from the domain outward.</li>'+k2([['red','breaks the rule, or adapter to adapter'],['amber','above the diagonal: closes a cycle']]);
-}
-function info(){const s=st.sel,b=$('info');if(!s||'k'in s){b.hidden=true;return}b.hidden=false;
- const syms=e=>Object.entries(e.syms).map(([a,l])=>`${esc(a)}:${l}`).join(', '),tag=e=>(e.test?' (tests)':'')+(bad(e)?` <span style="color:var(--red);font-weight:600">${exc(e)?'documented exception':'breaks the rule'}</span>`:'');
- let h='<button id="x">Clear</button>';
- if(s.id){const n=N[s.id],O=G.edges.filter(e=>vis(e)&&e.s===s.id),I=G.edges.filter(e=>vis(e)&&e.t===s.id);
-  const li=(e,o)=>`<li><button data-go="${o}">${sh(N[o])}</button>${tag(e)}<small>${syms(e)}</small></li>`;
-  h+=`<h2>${n.name}</h2><p class="m">${n.id}<br>${n.loc[0]} lines${n.loc[1]?`, plus ${n.loc[1]} of tests`:''}${n.ext.length?`<br>External crates: ${n.ext.join(', ')}`:''}${s.id in cyc?'<br>Part of an import cycle':''}</p><h3>Imports ${O.length}</h3><ul>${O.map(e=>li(e,e.t)).join('')}</ul><h3>Imported by ${I.length}</h3><ul>${I.map(e=>li(e,e.s)).join('')}</ul><p class="m">The number after a name is the line of the import.</p>`}
- else{const c=s.crate,m={},r={};for(const e of G.edges){if(!vis(e))continue;const a=N[e.s].crate,z=N[e.t].crate;if(a===z)continue;if(a===c)m[z]=(m[z]||0)+1;if(z===c)r[a]=(r[a]||0)+1}
-  const ul=o=>'<ul>'+Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([a,v])=>`<li><button data-gc="${a}">${a}</button> ${v} import${v>1?'s':''}</li>`).join('')+'</ul>',L=G.nodes.filter(n=>n.crate===c);
-  h+=`<h2>${c}</h2><p class="m">${L.length} file${L.length>1?'s':''}, ${L.reduce((a,n)=>a+n.loc[0],0)} lines without tests<br>External crates: ${[...new Set(L.flatMap(n=>n.ext))].sort().join(', ')||'none'}</p><h3>Imports from</h3>${ul(m)}<h3>Imported by</h3>${ul(r)}`}
- b.innerHTML=h}
-function draw(){const act=document.activeElement?.closest?.('.n'),key=act&&(act.dataset.id||act.dataset.crate);st.view==='map'?map():matrix();$('vm').setAttribute('aria-pressed',st.view==='map');$('vx').setAttribute('aria-pressed',st.view!=='map');$('inc').checked=st.inc;$('inc').disabled=st.view!=='map';$('tst').checked=st.tst;info();if(key)svg.querySelector(`[data-id="${key}"],[data-crate="${key}"]`)?.focus({preventScroll:true})}
-function pick(s){st.sel=s;if(s?.id&&N[s.id].test||TC.includes(s?.crate))st.tst=true;if(!s||!('k'in s))document.querySelectorAll('details[open]').forEach(d=>d.open=false);draw()}
-const same=(a,b)=>a&&b&&a.id===b.id&&a.crate===b.crate;
-svg.addEventListener('click',ev=>{const g=ev.target.closest('.n'),e=ev.target.dataset.e;hide();if(g){const s=g.dataset.id?{id:g.dataset.id}:{crate:g.dataset.crate};pick(same(s,st.sel)?null:s)}else if(e)pick({id:G.edges[e].s});else if(st.sel)pick(null)});
-svg.addEventListener('keydown',ev=>{const g=ev.target.closest('.n');if(g&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();g.dispatchEvent(new MouseEvent('click',{bubbles:true}))}});
-addEventListener('keydown',e=>{if(e.key==='Escape'){hide();if(st.sel)pick(null)}});
-$('info').addEventListener('click',ev=>{const d=ev.target.dataset;if(ev.target.id==='x')pick(null);else if(d.go)pick({id:d.go});else if(d.gc)pick({crate:d.gc})});
-$('find').addEventListener('toggle',ev=>{const d=ev.target,i=+d.dataset.k;if(d.open){if(st.sel?.k===i)return;if(flat[i].f[1].tst)st.tst=true;st.sel={k:i};draw();if(innerWidth<1080)$('wrap').scrollIntoView({block:'start'})}else if(st.sel?.k===i)pick(null)},true);
-const hide=()=>tip.classList.remove('on');
-function show(g,x,y){let h;if(g.dataset.e){const e=G.edges[g.dataset.e];h=`<b>${sh(N[e.s])} → ${sh(N[e.t])}</b>${esc(Object.keys(e.syms).join(', '))}${e.test?' (tests)':''}`}else if(g.dataset.id){const n=N[g.dataset.id];h=`<b>${sh(n)}</b>${esc(n.d)}`}else{const c=G.crates[g.dataset.crate];h=`<b>${g.dataset.crate}: ${esc(c.label.toLowerCase())}</b>${esc(c.text)}`}
- tip.innerHTML=h;tip.classList.add('on');const r=tip.getBoundingClientRect();tip.style.left=Math.max(8,Math.min(x+14,innerWidth-r.width-8))+'px';tip.style.top=(y+18+r.height>innerHeight?y-r.height-12:y+18)+'px'}
-svg.addEventListener('pointermove',ev=>{const g=ev.target.closest('.n,[data-e]');g?show(g,ev.clientX,ev.clientY):hide()});svg.addEventListener('pointerleave',hide);
-svg.addEventListener('focusin',ev=>{const g=ev.target.closest('.n');if(g&&g.matches(':focus-visible')){const r=g.getBoundingClientRect();show(g,r.left,r.bottom-12)}});svg.addEventListener('focusout',hide);
-$('vm').onclick=()=>{st.view='map';draw()};$('vx').onclick=()=>{st.view='matrix';draw()};$('inc').onchange=e=>{st.inc=e.target.checked;draw()};$('tst').onchange=e=>{st.tst=e.target.checked;if(!st.tst&&(st.sel?.id&&N[st.sel.id].test||TC.includes(st.sel?.crate)))st.sel=null;draw()};
-$('q').oninput=e=>{const v=e.target.value.trim().toLowerCase();if(!v)return pick(null);const L=G.nodes,m=L.find(n=>n.name===v)||L.find(n=>n.name.startsWith(v)&&!n.test)||L.find(n=>sh(n).includes(v));if(m)pick({id:m.id})};
-let w=0;const ro=new ResizeObserver(()=>{const c=$('wrap').clientWidth;if(c!==w){w=c;draw()}});ro.observe($('wrap'));
-const H=window.claude?.hot;H?.snapshot?.(()=>({...st}));const start=d=>{if(d&&d.view)Object.assign(st,d);draw()};H?.ready?H.ready(start):start(H?.data);
-}</script></body></html>
+<!--
+  Template of the architecture map. build.py fills in the names between double
+  underscores. The order is: style, script, page, data.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ducttape import map</title>
+  <meta
+    name="claude:search"
+    content="Interactive architecture map of the ducttape Rust workspace, built from the imports in every file. Pick a file, crate or finding to trace its imports, or switch to a dependency matrix. White page with metro-style colored lines. Also: dependency graph, hexagonal architecture audit, module graph, DSM.">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&amp;display=swap">
+
+  <style>
+    /* ----------------------------------------------------------------------
+       Colors, each for a light and a dark page
+       ---------------------------------------------------------------------- */
+
+    :root {
+      --background: light-dark(#fff, #0e1116);
+      --ink: light-dark(#111, #eef0f3);
+      --muted: light-dark(#5a6068, #a3abb6);
+      --line: light-dark(#d9dce1, #2b313a);
+      --box: light-dark(#fff, #171b22);
+      --hexagon: light-dark(#eef3ff, #131c30);
+      --red: light-dark(#d81e17, #ff6259);
+      --blue: light-dark(#0a5cff, #6aa0ff);
+      --green: light-dark(#00823f, #35c47c);
+      --amber: light-dark(#a86a00, #ffb400);
+      --selected: light-dark(#111, #fff);
+      --selected-ink: light-dark(#fff, #111);
+      color-scheme: light dark;
+    }
+
+    :root[data-theme='light'] {
+      color-scheme: light;
+    }
+
+    :root[data-theme='dark'] {
+      color-scheme: dark;
+    }
+
+    /* ----------------------------------------------------------------------
+       What a finding, a legend entry or a mark in the matrix is colored with
+       ---------------------------------------------------------------------- */
+
+    .red {
+      --color: var(--red);
+    }
+
+    .blue {
+      --color: var(--blue);
+    }
+
+    .green {
+      --color: var(--green);
+    }
+
+    .amber {
+      --color: var(--amber);
+    }
+
+    .muted {
+      --color: var(--muted);
+    }
+
+    .ink {
+      --color: var(--ink);
+    }
+
+    /* ----------------------------------------------------------------------
+       Page
+       ---------------------------------------------------------------------- */
+
+    * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+
+    body {
+      background: var(--background);
+      color: var(--ink);
+      font: 16px/1.5 Figtree, system-ui, sans-serif;
+      margin: 0;
+      overflow-x: clip;
+    }
+
+    header,
+    main,
+    footer {
+      margin: auto;
+      max-width: 1500px;
+      padding-inline: max(16px, 2.4vw);
+    }
+
+    header {
+      padding-top: 28px;
+    }
+
+    h1 {
+      font-size: clamp(30px, 3.6vw, 46px);
+      font-weight: 800;
+      line-height: 1.05;
+      margin: 0 0 10px;
+      text-wrap: balance;
+    }
+
+    header p {
+      color: var(--muted);
+      margin: 0;
+      max-width: 70ch;
+    }
+
+    main {
+      align-items: start;
+      display: grid;
+      gap: 26px;
+      grid-template-columns: minmax(0, 1fr) 370px;
+    }
+
+    footer {
+      color: var(--muted);
+      font-size: 15px;
+      padding-block: 30px 50px;
+    }
+
+    footer p {
+      max-width: 85ch;
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--blue);
+      outline-offset: 2px;
+    }
+
+    /* ----------------------------------------------------------------------
+       Controls
+       ---------------------------------------------------------------------- */
+
+    button,
+    input {
+      color: inherit;
+      font: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    .controls {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      margin: 18px 0 6px;
+    }
+
+    .controls label {
+      align-items: center;
+      display: flex;
+      gap: 8px;
+      min-height: 44px;
+    }
+
+    .controls [type='checkbox'] {
+      accent-color: var(--blue);
+      height: 18px;
+      width: 18px;
+    }
+
+    .controls [type='search'] {
+      background: var(--box);
+      border: 2px solid var(--line);
+      border-radius: 22px;
+      min-height: 44px;
+      padding: 0 16px;
+      width: 210px;
+    }
+
+    .views {
+      border: 2px solid var(--ink);
+      border-radius: 22px;
+      display: flex;
+      overflow: hidden;
+    }
+
+    .views button {
+      background: none;
+      border: 0;
+      font-weight: 600;
+      min-height: 40px;
+      padding: 0 18px;
+    }
+
+    .views [aria-pressed='true'] {
+      background: var(--selected);
+      color: var(--selected-ink);
+    }
+
+    /* ----------------------------------------------------------------------
+       Legend
+       ---------------------------------------------------------------------- */
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      font-size: 14px;
+      gap: 4px 18px;
+      list-style: none;
+      margin: 8px 0 0;
+      padding: 0;
+    }
+
+    .legend i {
+      background: var(--color);
+      border-radius: 2px;
+      display: inline-block;
+      height: 4px;
+      margin-right: 7px;
+      vertical-align: middle;
+      width: 22px;
+    }
+
+    /* ----------------------------------------------------------------------
+       Findings
+       ---------------------------------------------------------------------- */
+
+    aside {
+      max-height: calc(100vh - 24px);
+      overflow: auto;
+      position: sticky;
+      scrollbar-width: thin;
+      top: 12px;
+    }
+
+    aside h2 {
+      font-size: 20px;
+      font-weight: 800;
+      margin: 0 0 6px;
+    }
+
+    .finding-group {
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 600;
+      margin: 16px 0 2px;
+    }
+
+    details {
+      border-bottom: 1px solid var(--line);
+    }
+
+    summary {
+      cursor: pointer;
+      display: flex;
+      font-weight: 600;
+      gap: 10px;
+      line-height: 1.3;
+      list-style: none;
+      padding: 10px 0;
+    }
+
+    summary::-webkit-details-marker {
+      display: none;
+    }
+
+    summary::before {
+      background: var(--color);
+      border-radius: 50%;
+      content: '';
+      flex: none;
+      height: 12px;
+      margin-top: 5px;
+      width: 12px;
+    }
+
+    details p {
+      font-size: 15px;
+      margin: 0 0 10px 22px;
+    }
+
+    details code {
+      font: 13px/1.4 ui-monospace, Menlo, monospace;
+      overflow-wrap: anywhere;
+    }
+
+    /* ----------------------------------------------------------------------
+       Imports of the selected file or crate
+       ---------------------------------------------------------------------- */
+
+    .selection {
+      border: 2px solid var(--ink);
+      border-radius: 14px;
+      margin-bottom: 22px;
+      padding: 14px 16px;
+    }
+
+    .selection h3 {
+      font-size: 14px;
+      margin: 14px 0 0;
+    }
+
+    .selection p {
+      color: var(--muted);
+      font-size: 14px;
+      margin: 0;
+    }
+
+    .selection ul {
+      font-size: 14px;
+      list-style: none;
+      margin: 4px 0 0;
+      padding: 0;
+    }
+
+    .selection li {
+      border-top: 1px solid var(--line);
+      padding: 4px 0;
+    }
+
+    .selection li button {
+      background: none;
+      border: 0;
+      font-weight: 600;
+      padding: 0;
+      text-align: left;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .selection small {
+      color: var(--muted);
+      display: block;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .selection .clear {
+      background: none;
+      border: 2px solid var(--line);
+      border-radius: 20px;
+      float: right;
+      min-height: 36px;
+      padding: 0 14px;
+    }
+
+    .selection .deviation {
+      color: var(--red);
+      font-weight: 600;
+    }
+
+    /* ----------------------------------------------------------------------
+       Description on hover
+       ---------------------------------------------------------------------- */
+
+    .tooltip {
+      background: var(--selected);
+      border-radius: 10px;
+      color: var(--selected-ink);
+      font-size: 14px;
+      line-height: 1.4;
+      max-width: 290px;
+      opacity: 0;
+      padding: 10px 13px;
+      pointer-events: none;
+      position: fixed;
+      z-index: 9;
+    }
+
+    .tooltip.visible {
+      opacity: 1;
+    }
+
+    .tooltip b {
+      display: block;
+    }
+
+    /* ----------------------------------------------------------------------
+       Drawing: what the map and the matrix share
+       ---------------------------------------------------------------------- */
+
+    .drawing {
+      overflow-x: auto;
+    }
+
+    svg {
+      display: block;
+      font-family: inherit;
+    }
+
+    .hexagon {
+      fill: var(--hexagon);
+    }
+
+    .node {
+      cursor: pointer;
+    }
+
+    .node rect {
+      fill: transparent;
+    }
+
+    .node text {
+      fill: var(--ink);
+    }
+
+    .node:hover rect {
+      fill: var(--line);
+    }
+
+    .node:focus-visible {
+      outline: none;
+    }
+
+    .node:focus-visible rect {
+      stroke: var(--blue);
+      stroke-width: 3;
+    }
+
+    .node.selected rect {
+      fill: var(--selected);
+    }
+
+    .node.selected text {
+      fill: var(--selected-ink);
+    }
+
+    .node.dimmed {
+      opacity: 0.28;
+    }
+
+    /* ----------------------------------------------------------------------
+       Map
+       ---------------------------------------------------------------------- */
+
+    .hexagon-label {
+      fill: var(--muted);
+      font-size: 14px;
+      font-weight: 600;
+      text-anchor: middle;
+    }
+
+    .crate-box {
+      fill: var(--box);
+      stroke: var(--ink);
+      stroke-width: 2;
+    }
+
+    .crate-box.dimmed {
+      stroke: var(--line);
+    }
+
+    .crate-name {
+      font-size: 15px;
+      font-weight: 800;
+    }
+
+    .file-name {
+      font-size: 13.5px;
+    }
+
+    .import {
+      fill: none;
+      stroke: var(--muted);
+      stroke-opacity: 0.2;
+      stroke-width: 1;
+    }
+
+    .import.deviation {
+      stroke: var(--red);
+      stroke-opacity: 1;
+      stroke-width: 3.5;
+    }
+
+    .import.exception {
+      stroke-dasharray: 6 4;
+      stroke-width: 2;
+    }
+
+    .import.dimmed {
+      stroke-opacity: 0.05;
+    }
+
+    .import.outgoing {
+      stroke: var(--blue);
+      stroke-opacity: 0.95;
+      stroke-width: 2.2;
+    }
+
+    .import.incoming {
+      stroke: var(--green);
+      stroke-opacity: 0.95;
+      stroke-width: 2.2;
+    }
+
+    .import.cycle {
+      stroke: var(--amber);
+      stroke-opacity: 1;
+      stroke-width: 2.6;
+    }
+
+    .deviation-end {
+      fill: var(--red);
+    }
+
+    /* ----------------------------------------------------------------------
+       Matrix
+       ---------------------------------------------------------------------- */
+
+    .grid-line {
+      stroke: var(--line);
+    }
+
+    .diagonal {
+      stroke: var(--muted);
+      stroke-opacity: 0.5;
+    }
+
+    .column-crate {
+      fill: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .row-crate {
+      fill: var(--ink);
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .row-file {
+      text-anchor: end;
+    }
+
+    .mark {
+      fill: var(--color);
+    }
+
+    .mark.ink {
+      opacity: 0.55;
+    }
+
+    .mark.dimmed {
+      opacity: 0.13;
+    }
+
+    /* ----------------------------------------------------------------------
+       Narrow windows
+       ---------------------------------------------------------------------- */
+
+    @media (max-width: 1080px) {
+      main {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      aside {
+        max-height: none;
+        position: static;
+      }
+    }
+  </style>
+
+  <!-- A module runs after the page is parsed. -->
+  <script type="module">
+    // ----------------------------------------------------------------------
+    // Data
+    // ----------------------------------------------------------------------
+
+    const element = (id) => document.getElementById(id);
+    const data = JSON.parse(element('import-data').textContent);
+    const svg = element('import-drawing');
+    const drawingArea = element('drawing-area');
+    const tooltip = element('hover-description');
+    const findingList = element('finding-list');
+
+    const FINDING_GROUPS = {
+      breaks: { title: 'Breaks the rule', color: 'red' },
+      hidden: { title: 'Hidden from imports', color: 'red' },
+      cycles: { title: 'Import cycles', color: 'amber' },
+      look: { title: 'Worth a look', color: 'blue' },
+    };
+
+    const fullName = (file) => `${file.crate}/${file.name}`;
+    const fileById = Object.fromEntries(data.files.map((file) => [file.id, file]));
+    const idByName = Object.fromEntries(data.files.map((file) => [fullName(file), file.id]));
+    const crateOf = (id) => fileById[id].crate;
+    const cratesIn = (layer) =>
+      Object.keys(data.crates).filter((crate) => data.crates[crate].layer === layer);
+    const testCrates = cratesIn('tests');
+
+    const cycleOf = {};
+    data.cycles.forEach((files, index) => {
+      files.forEach((id) => {
+        cycleOf[id] = index;
+      });
+    });
+
+    const deviates = (edge) => Boolean(edge.deviation);
+    const isException = (edge) => edge.deviation === 'exception';
+    const joins = (edge, isMember) => isMember(edge.from) || isMember(edge.to);
+    const endsOf = (edges) => edges.flatMap((edge) => [edge.from, edge.to]);
+
+    /** What the user chose. `selected` has one of `file`, `crate` or `finding`. */
+    const state = {
+      view: 'map',
+      selected: null,
+      insideCrates: false,
+      testCode: false,
+    };
+
+    const visibleFiles = () => data.files.filter((file) => state.testCode || !file.test);
+    const isVisible = (edge) => state.testCode || !edge.test;
+
+    function escapeHtml(text) {
+      return String(text).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+    }
+
+    function classes(...names) {
+      return names.filter(Boolean).join(' ');
+    }
+
+    // ----------------------------------------------------------------------
+    // What the selection highlights
+    // ----------------------------------------------------------------------
+
+    /**
+     * `related` files stay bright, `selected` ones are marked. `role` gives the
+     * class of an import, or nothing when it has no part in the selection.
+     * Returns null when nothing is selected.
+     */
+    function getFocus() {
+      const { selected } = state;
+      if (!selected) {
+        return null;
+      }
+      if (selected.file) {
+        return focusOnFile(selected.file);
+      }
+      if (selected.crate) {
+        return focusOnCrate(selected.crate);
+      }
+      return focusOnFinding(data.findings[selected.finding]);
+    }
+
+    function focusOnFile(id) {
+      const edges = data.imports.filter((edge) => isVisible(edge) && joins(edge, (end) => end === id));
+      return {
+        related: new Set([id, ...endsOf(edges)]),
+        selected: new Set([id]),
+        role: (edge) => {
+          if (edge.from === id) {
+            return 'outgoing';
+          }
+          return edge.to === id ? 'incoming' : null;
+        },
+      };
+    }
+
+    function focusOnCrate(crate) {
+      const isInside = (id) => crateOf(id) === crate;
+      const edges = data.imports.filter((edge) => isVisible(edge) && joins(edge, isInside));
+      const files = data.files.filter((file) => file.crate === crate).map((file) => file.id);
+      return {
+        related: new Set([...endsOf(edges), ...files]),
+        selected: new Set(),
+        role: (edge) => {
+          if (isInside(edge.from) === isInside(edge.to)) {
+            return null;
+          }
+          return isInside(edge.from) ? 'outgoing' : 'incoming';
+        },
+      };
+    }
+
+    function focusOnFinding({ kind, items }) {
+      if (kind === 'crates') {
+        const isMeant = (edge) =>
+          !edge.test && items.includes(`${crateOf(edge.from)}>${crateOf(edge.to)}`);
+        return {
+          related: new Set(endsOf(data.imports.filter(isMeant))),
+          selected: new Set(),
+          role: (edge) => (isMeant(edge) ? 'outgoing' : null),
+        };
+      }
+      if (kind === 'edges') {
+        const pairs = items.map((item) => item.split('>').map((name) => idByName[name]));
+        const files = new Set(pairs.flat());
+        const isMeant = (edge) =>
+          !edge.test && pairs.some(([from, to]) => edge.from === from && edge.to === to);
+        return {
+          related: files,
+          selected: files,
+          role: (edge) => (isMeant(edge) ? 'deviation' : null),
+        };
+      }
+      const files = new Set(items.map((name) => idByName[name]));
+      const role = kind === 'cycle' ? 'cycle' : 'outgoing';
+      return {
+        related: files,
+        selected: files,
+        role: (edge) => (!edge.test && files.has(edge.from) && files.has(edge.to) ? role : null),
+      };
+    }
+
+    // ----------------------------------------------------------------------
+    // Legend
+    // ----------------------------------------------------------------------
+
+    const legendEntry = ([color, text]) => `<li><i class="${color}"></i>${text}</li>`;
+
+    function mapLegend() {
+      const { selected } = state;
+      if (selected && !('finding' in selected)) {
+        return [
+          ['blue', 'it imports'],
+          ['green', 'imports it'],
+          ['red', 'breaks the rule or skips to another adapter'],
+        ];
+      }
+      if (selected && ['files', 'crates'].includes(data.findings[selected.finding].kind)) {
+        return [['blue', 'imports between the files in this finding']];
+      }
+      return [
+        ['red', 'breaks the rule (dashed: adapter to adapter, but documented)'],
+        ['muted', 'follows the rule'],
+        ['amber', 'part of a cycle (pick one in Findings)'],
+      ];
+    }
+
+    const MATRIX_LEGEND = [
+      ['red', 'breaks the rule, or adapter to adapter'],
+      ['amber', 'above the diagonal: closes a cycle'],
+    ];
+
+    // ----------------------------------------------------------------------
+    // Map
+    // ----------------------------------------------------------------------
+
+    const ROW_HEIGHT = 23;
+    const TITLE_HEIGHT = 30;
+    const BOX_END = 8;
+    const BOX_GAP = 14;
+
+    const crateSize = (crate) => visibleFiles().filter((file) => file.crate === crate).length;
+    const boxHeight = (crate) => TITLE_HEIGHT + crateSize(crate) * ROW_HEIGHT + BOX_END;
+
+    /** Places a box for each crate and a row for each file, in five columns. */
+    function layOutMap() {
+      const width = Math.max(860, drawingArea.clientWidth);
+      const boxWidth = Math.min(152, (width - 60) / 5 - 42);
+      const gap = (width - 66 - boxWidth * 5) / 4;
+      const columns = [0, 1, 2, 3, 4].map((index) => 40 + index * (boxWidth + gap));
+      const rows = {};
+      const boxes = [];
+
+      /** Returns where the box ends. */
+      function place(crate, column, y) {
+        const x = columns[column];
+        const height = boxHeight(crate);
+        boxes.push({ crate, x, y, width: boxWidth, height });
+        visibleFiles()
+          .filter((file) => file.crate === crate)
+          .sort((a, b) => (a.name < b.name ? -1 : 1))
+          .forEach((file, index) => {
+            rows[file.id] = {
+              column,
+              left: x,
+              right: x + boxWidth,
+              y: y + TITLE_HEIGHT + index * ROW_HEIGHT + ROW_HEIGHT / 2,
+            };
+          });
+        return y + height;
+      }
+
+      function stack(crates, column, start) {
+        return crates.reduce((y, crate) => place(crate, column, y) + BOX_GAP, start);
+      }
+
+      const top = cratesIn('app').reduce((y, crate) => place(crate, 0, y) + 24, 8);
+      const bySize = (a, b) => crateSize(b) - crateSize(a);
+      const drivingEnd = stack(cratesIn('driving').sort(bySize), 0, top) - BOX_GAP;
+      const drivenEnd = stack(cratesIn('driven'), 4, top);
+      const sidesEnd = Math.max(drivingEnd, drivenEnd);
+      ['ui-core', 'application', 'domain'].forEach((layer, index) => {
+        for (const crate of cratesIn(layer)) {
+          const centered = (sidesEnd - top - boxHeight(crate)) / 2;
+          // Imports against the rule run above these boxes.
+          place(crate, index + 1, top + Math.max(84, centered));
+        }
+      });
+
+      let height = Math.max(sidesEnd, ...boxes.map((box) => box.y + box.height)) + 10;
+      const hexagon = {
+        left: columns[2] - gap * 0.62,
+        right: columns[3] + boxWidth + gap * 0.62,
+        top: top - 14,
+        bottom: height - 4,
+        corner: gap * 0.55,
+      };
+      if (state.testCode) {
+        const start = height + 30;
+        const ends = testCrates.map((crate, index) => place(crate, 1 + (index % 4), start));
+        height = Math.max(...ends) + 10;
+      }
+      return { width, height, gap, top, rows, boxes, hexagon };
+    }
+
+    function drawHexagon({ left, right, top, bottom, corner }) {
+      const cut = corner * 1.6;
+      const points = [
+        [left + corner, top],
+        [right - corner, top],
+        [right, top + cut],
+        [right, bottom - cut],
+        [right - corner, bottom],
+        [left + corner, bottom],
+        [left, bottom - cut],
+        [left, top + cut],
+      ];
+      return `
+        <polygon class="hexagon" points="${points.join(' ')}"/>
+        <text class="hexagon-label" x="${(left + right) / 2}" y="${top + 20}">Inside the hexagon</text>`;
+    }
+
+    /** A curve beside the column that both files are in. */
+    function curveInColumn(from, to, gap) {
+      const isFirst = from.column === 0;
+      const x = isFirst ? from.left : from.right;
+      const reach = Math.min(isFirst ? 46 : gap * 0.8, 12 + Math.abs(from.y - to.y) * 0.22);
+      const bend = isFirst ? x - reach : x + reach;
+      return `M${x} ${from.y}C${bend} ${from.y} ${bend} ${to.y} ${x} ${to.y}`;
+    }
+
+    function curveAcross(from, to, gap) {
+      const direction = to.left > from.left ? 1 : -1;
+      const start = direction > 0 ? from.right : from.left;
+      const end = direction > 0 ? to.left : to.right;
+      const bend = direction * gap * 0.75;
+      return `M${start} ${from.y}C${start + bend} ${from.y} ${end - bend} ${to.y} ${end} ${to.y}`;
+    }
+
+    /** A line through a free lane above the boxes, with cut corners. */
+    function lineAbove(from, to, top, lane) {
+      const direction = to.left > from.left ? 1 : -1;
+      const start = direction > 0 ? from.right : from.left;
+      const end = direction > 0 ? to.left : to.right;
+      const laneY = top + 34 + lane * 11;
+      const turn = 16 + lane * 7;
+      const rise = start + direction * turn;
+      const fall = end - direction * turn;
+      const cut = 9;
+      const cutX = direction * cut;
+      const leave = (Math.sign(laneY - from.y) || 1) * Math.min(cut, Math.abs(laneY - from.y) / 2);
+      const arrive = (Math.sign(to.y - laneY) || 1) * cut;
+      const points = [
+        [start, from.y],
+        [rise - cutX, from.y],
+        [rise, from.y + leave],
+        [rise, laneY - leave],
+        [rise + cutX, laneY],
+        [fall - cutX, laneY],
+        [fall, laneY + arrive],
+        [fall, to.y - arrive],
+        [fall + cutX, to.y],
+        [end, to.y],
+      ];
+      return {
+        path: `M${points.map((point) => point.join(' ')).join('L')}`,
+        mark: `<circle class="deviation-end" cx="${end - direction * 4}" cy="${to.y}" r="5"/>`,
+      };
+    }
+
+    function drawImports({ rows, gap, top }, focus) {
+      const deviations = data.imports.filter(deviates).length;
+      const laneStep = 4 / Math.max(4, deviations);
+      const background = [];
+      const highlighted = [];
+      let lane = 0;
+
+      for (const edge of data.imports.filter(isVisible)) {
+        const role = focus?.role(edge);
+        const isInside = crateOf(edge.from) === crateOf(edge.to);
+        if (!role && isInside && !state.insideCrates) {
+          continue;
+        }
+        const isMarked = deviates(edge) && (role ? role !== 'cycle' : !focus);
+        const isDeviation = isMarked || role === 'deviation';
+        const from = rows[edge.from];
+        const to = rows[edge.to];
+        let isLaned = false;
+        let path;
+        let mark = '';
+        if (from.column === to.column) {
+          path = curveInColumn(from, to, gap);
+        } else if (isMarked) {
+          isLaned = true;
+          ({ path, mark } = lineAbove(from, to, top, lane * laneStep));
+          lane += 1;
+        } else {
+          path = curveAcross(from, to, gap);
+        }
+        const names = classes(
+          'import',
+          role,
+          isDeviation && 'deviation',
+          isLaned && isException(edge) && 'exception',
+          focus && !role && 'dimmed',
+        );
+        const layer = role || isDeviation ? highlighted : background;
+        layer.push(`<path class="${names}" d="${path}"/>${mark}`);
+      }
+      return [...background, ...highlighted].join('\n');
+    }
+
+    function drawCrateBox({ crate, x, y, width, height }, focus) {
+      const isRelated = !focus
+        || data.files.some((file) => file.crate === crate && focus.related.has(file.id));
+      const dimmed = !isRelated && 'dimmed';
+      const selected = state.selected?.crate === crate && 'selected';
+      return `
+        <rect class="${classes('crate-box', dimmed)}"
+          x="${x}" y="${y}" width="${width}" height="${height}" rx="10"/>
+        <g class="${classes('node', selected, dimmed)}" data-crate="${crate}"
+          tabindex="0" role="button" aria-label="${crate} crate">
+          <rect x="${x + 4}" y="${y + 4}" width="${width - 8}" height="24" rx="6"/>
+          <text class="crate-name" x="${x + 11}" y="${y + 21}">${crate}</text>
+        </g>`;
+    }
+
+    function fileClasses(file, focus) {
+      return classes(
+        'node',
+        focus?.selected.has(file.id) && 'selected',
+        focus && !focus.related.has(file.id) && 'dimmed',
+      );
+    }
+
+    function drawFile(file, { left, right, y }, focus) {
+      return `
+        <g class="${fileClasses(file, focus)}" data-file="${file.id}"
+          tabindex="0" role="button" aria-label="${fullName(file)}">
+          <rect x="${left + 4}" y="${y - ROW_HEIGHT / 2 + 1}"
+            width="${right - left - 8}" height="${ROW_HEIGHT - 2}" rx="5"/>
+          <text class="file-name" x="${left + 11}" y="${y + 4.5}">${file.name}</text>
+        </g>`;
+    }
+
+    function drawMap() {
+      const focus = getFocus();
+      const layout = layOutMap();
+      svg.setAttribute('width', layout.width);
+      svg.setAttribute('height', layout.height);
+      svg.innerHTML = [
+        drawHexagon(layout.hexagon),
+        drawImports(layout, focus),
+        ...layout.boxes.map((box) => drawCrateBox(box, focus)),
+        ...visibleFiles().map((file) => drawFile(file, layout.rows[file.id], focus)),
+      ].join('');
+      element('color-legend').innerHTML = mapLegend().map(legendEntry).join('');
+    }
+
+    // ----------------------------------------------------------------------
+    // Matrix
+    // ----------------------------------------------------------------------
+
+    const NAMES_WIDTH = 228;
+    const HEADER_HEIGHT = 26;
+
+    /** Consecutive files of one crate. */
+    function crateRuns(files) {
+      const runs = [];
+      files.forEach((file, start) => {
+        const last = runs.at(-1);
+        if (last?.crate === file.crate) {
+          last.count += 1;
+        } else {
+          runs.push({ crate: file.crate, start, count: 1 });
+        }
+      });
+      return runs;
+    }
+
+    function drawCrateRun({ crate, start, count }, cell, side) {
+      const x = NAMES_WIDTH + start * cell;
+      const y = HEADER_HEIGHT + start * cell;
+      const size = count * cell;
+      const title = crate.length * 7 > size ? crate.slice(0, Math.floor(size / 7.5)) : crate;
+      const columnTitle = `<text class="column-crate" x="${x + 2}" y="18">${title}</text>`;
+      const rowTitle = `<text class="row-crate" x="4" y="${y + 11}">${crate}</text>`;
+      return `
+        <rect class="hexagon" x="${x}" y="${y}" width="${size}" height="${size}"/>
+        <line class="grid-line" x1="0" y1="${y}" x2="${NAMES_WIDTH + side}" y2="${y}"/>
+        <line class="grid-line" x1="${x}" y1="${HEADER_HEIGHT}" x2="${x}" y2="${HEADER_HEIGHT + side}"/>
+        ${count > 2 ? columnTitle : ''}
+        ${count > 1 ? rowTitle : ''}`;
+    }
+
+    function drawMatrixRow(file, index, cell, focus) {
+      const y = HEADER_HEIGHT + index * cell;
+      const name = ['lib', 'main'].includes(file.name) ? fullName(file) : file.name;
+      return `
+        <g class="${fileClasses(file, focus)}" data-file="${file.id}"
+          tabindex="0" role="button" aria-label="${fullName(file)}">
+          <rect x="112" y="${y}" width="${NAMES_WIDTH - 116}" height="${cell}" rx="3"/>
+          <text class="row-file" x="${NAMES_WIDTH - 8}" y="${y + cell * 0.78}"
+            font-size="${Math.min(13, cell)}">${name}</text>
+        </g>`;
+    }
+
+    function markColor(edge, role, isAboveDiagonal) {
+      if (role === 'outgoing') {
+        return 'blue';
+      }
+      if (role === 'incoming') {
+        return 'green';
+      }
+      if (deviates(edge)) {
+        return 'red';
+      }
+      return role === 'cycle' || (isAboveDiagonal && !edge.test) ? 'amber' : 'ink';
+    }
+
+    function drawMarks(position, cell, focus) {
+      const pair = (edge) => `${edge.from}>${edge.to}`;
+      const production = new Set(data.imports.filter((edge) => !edge.test).map(pair));
+      return data.imports.map((edge, index) => {
+        if (!isVisible(edge) || (edge.test && production.has(pair(edge)))) {
+          return '';
+        }
+        const row = position[edge.from];
+        const column = position[edge.to];
+        const role = focus?.role(edge);
+        const names = classes('mark', markColor(edge, role, column > row), focus && !role && 'dimmed');
+        return `
+          <rect class="${names}" data-edge="${index}"
+            x="${NAMES_WIDTH + column * cell + 0.75}" y="${HEADER_HEIGHT + row * cell + 0.75}"
+            width="${cell - 1.5}" height="${cell - 1.5}" rx="2"/>`;
+      });
+    }
+
+    function drawMatrix() {
+      const focus = getFocus();
+      const files = visibleFiles().sort((a, b) => a.matrixOrder - b.matrixOrder);
+      const position = Object.fromEntries(files.map((file, index) => [file.id, index]));
+      const width = Math.max(760, drawingArea.clientWidth);
+      const cell = Math.max(9, Math.min(16, (width - NAMES_WIDTH - 6) / files.length));
+      const side = files.length * cell;
+      const diagonal = `
+        <line class="diagonal" x1="${NAMES_WIDTH}" y1="${HEADER_HEIGHT}"
+          x2="${NAMES_WIDTH + side}" y2="${HEADER_HEIGHT + side}"/>`;
+      svg.setAttribute('width', NAMES_WIDTH + side + 4);
+      svg.setAttribute('height', HEADER_HEIGHT + side + 6);
+      svg.innerHTML = [
+        ...crateRuns(files).map((run) => drawCrateRun(run, cell, side)),
+        diagonal,
+        ...files.map((file, index) => drawMatrixRow(file, index, cell, focus)),
+        ...drawMarks(position, cell, focus),
+      ].join('');
+      element('color-legend').innerHTML = `
+        <li>
+          A mark means the file in the row imports the file in the column. Rows go from the domain
+          outward.
+        </li>
+        ${MATRIX_LEGEND.map(legendEntry).join('')}`;
+    }
+
+    // ----------------------------------------------------------------------
+    // Findings
+    // ----------------------------------------------------------------------
+
+    function drawFinding(finding, color) {
+      return `
+        <details name="finding" class="${color}" data-finding="${data.findings.indexOf(finding)}">
+          <summary>${finding.title}</summary>
+          <p>${finding.text}</p>
+          <p><b>Fix.</b> ${finding.fix}</p>
+        </details>`;
+    }
+
+    function drawFindings() {
+      findingList.innerHTML = Object.entries(FINDING_GROUPS).map(([group, { title, color }]) => {
+        const findings = data.findings.filter((finding) => finding.group === group);
+        if (!findings.length) {
+          return '';
+        }
+        return `
+          <div class="finding-group">${title}</div>
+          ${findings.map((finding) => drawFinding(finding, color)).join('')}`;
+      }).join('');
+    }
+
+    // ----------------------------------------------------------------------
+    // Details of the selection
+    // ----------------------------------------------------------------------
+
+    function importNote(edge) {
+      if (!deviates(edge)) {
+        return edge.test ? ' (tests)' : '';
+      }
+      const note = isException(edge) ? 'documented exception' : 'breaks the rule';
+      return ` <span class="deviation">${note}</span>`;
+    }
+
+    function describeImport(edge, other) {
+      const names = Object.entries(edge.names)
+        .map(([name, line]) => `${escapeHtml(name)}:${line}`)
+        .join(', ');
+      return `
+        <li>
+          <button data-file="${other}">${fullName(fileById[other])}</button>${importNote(edge)}
+          <small>${names}</small>
+        </li>`;
+    }
+
+    function describeFile(id) {
+      const file = fileById[id];
+      const imports = data.imports.filter((edge) => isVisible(edge) && edge.from === id);
+      const importers = data.imports.filter((edge) => isVisible(edge) && edge.to === id);
+      const facts = [
+        file.id,
+        `${file.lines} lines${file.testLines ? `, plus ${file.testLines} of tests` : ''}`,
+        file.externalCrates.length && `External crates: ${file.externalCrates.join(', ')}`,
+        id in cycleOf && 'Part of an import cycle',
+      ];
+      return `
+        <h2>${file.name}</h2>
+        <p>${facts.filter(Boolean).join('<br>')}</p>
+        <h3>Imports ${imports.length}</h3>
+        <ul>${imports.map((edge) => describeImport(edge, edge.to)).join('')}</ul>
+        <h3>Imported by ${importers.length}</h3>
+        <ul>${importers.map((edge) => describeImport(edge, edge.from)).join('')}</ul>
+        <p>The number after a name is the line of the import.</p>`;
+    }
+
+    function describeCounts(counts) {
+      const items = Object.entries(counts)
+        .sort(([, a], [, b]) => b - a)
+        .map(([crate, count]) => `
+          <li>
+            <button data-crate="${crate}">${crate}</button> ${count} import${count > 1 ? 's' : ''}
+          </li>`);
+      return `<ul>${items.join('')}</ul>`;
+    }
+
+    function describeCrate(crate) {
+      const files = data.files.filter((file) => file.crate === crate);
+      const lines = files.reduce((sum, file) => sum + file.lines, 0);
+      const external = [...new Set(files.flatMap((file) => file.externalCrates))].sort();
+      const imports = {};
+      const importers = {};
+      for (const edge of data.imports.filter(isVisible)) {
+        const from = crateOf(edge.from);
+        const to = crateOf(edge.to);
+        if (from === crate && to !== crate) {
+          imports[to] = (imports[to] ?? 0) + 1;
+        } else if (to === crate && from !== crate) {
+          importers[from] = (importers[from] ?? 0) + 1;
+        }
+      }
+      return `
+        <h2>${crate}</h2>
+        <p>
+          ${files.length} file${files.length > 1 ? 's' : ''}, ${lines} lines without tests<br>
+          External crates: ${external.join(', ') || 'none'}
+        </p>
+        <h3>Imports from</h3>
+        ${describeCounts(imports)}
+        <h3>Imported by</h3>
+        ${describeCounts(importers)}`;
+    }
+
+    function drawDetails() {
+      const panel = element('selection-details');
+      const { selected } = state;
+      panel.hidden = !selected || 'finding' in selected;
+      if (!panel.hidden) {
+        panel.innerHTML = `
+          <button class="clear">Clear</button>
+          ${selected.file ? describeFile(selected.file) : describeCrate(selected.crate)}`;
+      }
+    }
+
+    // ----------------------------------------------------------------------
+    // Description on hover
+    // ----------------------------------------------------------------------
+
+    function hideTooltip() {
+      tooltip.classList.remove('visible');
+    }
+
+    function tooltipText({ edge: index, file: id, crate }) {
+      if (index) {
+        const edge = data.imports[index];
+        const title = `${fullName(fileById[edge.from])} → ${fullName(fileById[edge.to])}`;
+        const names = escapeHtml(Object.keys(edge.names).join(', '));
+        return `<b>${title}</b>${names}${edge.test ? ' (tests)' : ''}`;
+      }
+      if (id) {
+        return `<b>${fullName(fileById[id])}</b>${escapeHtml(fileById[id].description)}`;
+      }
+      const { label, text } = data.crates[crate];
+      return `<b>${crate}: ${escapeHtml(label.toLowerCase())}</b>${escapeHtml(text)}`;
+    }
+
+    function showTooltip(target, x, y) {
+      tooltip.innerHTML = tooltipText(target.dataset);
+      tooltip.classList.add('visible');
+      const { width, height } = tooltip.getBoundingClientRect();
+      const left = Math.max(8, Math.min(x + 14, innerWidth - width - 8));
+      const fitsBelow = y + 18 + height <= innerHeight;
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${fitsBelow ? y + 18 : y - height - 12}px`;
+    }
+
+    // ----------------------------------------------------------------------
+    // Drawing and selecting
+    // ----------------------------------------------------------------------
+
+    function draw() {
+      const focused = document.activeElement?.closest?.('.node')?.dataset;
+      const isMap = state.view === 'map';
+      if (isMap) {
+        drawMap();
+      } else {
+        drawMatrix();
+      }
+      element('show-map').setAttribute('aria-pressed', isMap);
+      element('show-matrix').setAttribute('aria-pressed', !isMap);
+      element('inside-crates').checked = state.insideCrates;
+      element('inside-crates').disabled = !isMap;
+      element('test-code').checked = state.testCode;
+      drawDetails();
+      if (focused) {
+        // The drawing is new, so the keyboard focus has to move to the same node.
+        const selector = focused.file
+          ? `[data-file="${focused.file}"]`
+          : `[data-crate="${focused.crate}"]`;
+        svg.querySelector(selector)?.focus({ preventScroll: true });
+      }
+    }
+
+    const isTestCode = (selected) =>
+      Boolean(fileById[selected?.file]?.test) || testCrates.includes(selected?.crate);
+
+    /** Selects a file or a crate, or nothing. */
+    function select(selected) {
+      state.selected = selected;
+      state.testCode ||= isTestCode(selected);
+      for (const finding of findingList.querySelectorAll('[open]')) {
+        finding.open = false;
+      }
+      draw();
+    }
+
+    function toggle({ file, crate }) {
+      const { selected } = state;
+      const isSelected = selected && selected.file === file && selected.crate === crate;
+      if (isSelected) {
+        select(null);
+      } else {
+        select(file ? { file } : { crate });
+      }
+    }
+
+    function findFile(text) {
+      const files = data.files;
+      return files.find((file) => file.name === text)
+        ?? files.find((file) => file.name.startsWith(text) && !file.test)
+        ?? files.find((file) => fullName(file).includes(text));
+    }
+
+    // ----------------------------------------------------------------------
+    // Events
+    // ----------------------------------------------------------------------
+
+    svg.addEventListener('click', (event) => {
+      const node = event.target.closest('.node');
+      const { edge } = event.target.dataset;
+      hideTooltip();
+      if (node) {
+        toggle(node.dataset);
+      } else if (edge) {
+        select({ file: data.imports[edge].from });
+      } else if (state.selected) {
+        select(null);
+      }
+    });
+
+    svg.addEventListener('keydown', (event) => {
+      const node = event.target.closest('.node');
+      if (node && ['Enter', ' '].includes(event.key)) {
+        event.preventDefault();
+        node.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      }
+    });
+
+    svg.addEventListener('pointermove', (event) => {
+      const target = event.target.closest('.node, [data-edge]');
+      if (target) {
+        showTooltip(target, event.clientX, event.clientY);
+      } else {
+        hideTooltip();
+      }
+    });
+
+    svg.addEventListener('pointerleave', hideTooltip);
+
+    svg.addEventListener('focusin', (event) => {
+      const node = event.target.closest('.node');
+      if (node?.matches(':focus-visible')) {
+        const { left, bottom } = node.getBoundingClientRect();
+        showTooltip(node, left, bottom - 12);
+      }
+    });
+
+    svg.addEventListener('focusout', hideTooltip);
+
+    addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        hideTooltip();
+        if (state.selected) {
+          select(null);
+        }
+      }
+    });
+
+    element('selection-details').addEventListener('click', (event) => {
+      const { file, crate } = event.target.dataset;
+      if (event.target.matches('.clear')) {
+        select(null);
+      } else if (file) {
+        select({ file });
+      } else if (crate) {
+        select({ crate });
+      }
+    });
+
+    // `toggle` events do not bubble, so this listens while they go down.
+    findingList.addEventListener('toggle', (event) => {
+      const finding = Number(event.target.dataset.finding);
+      const isSelected = state.selected?.finding === finding;
+      if (event.target.open && !isSelected) {
+        state.testCode ||= data.findings[finding].tests;
+        state.selected = { finding };
+        draw();
+        if (innerWidth < 1080) {
+          drawingArea.scrollIntoView({ block: 'start' });
+        }
+      } else if (!event.target.open && isSelected) {
+        select(null);
+      }
+    }, true);
+
+    element('show-map').addEventListener('click', () => {
+      state.view = 'map';
+      draw();
+    });
+
+    element('show-matrix').addEventListener('click', () => {
+      state.view = 'matrix';
+      draw();
+    });
+
+    element('inside-crates').addEventListener('change', (event) => {
+      state.insideCrates = event.target.checked;
+      draw();
+    });
+
+    element('test-code').addEventListener('change', (event) => {
+      state.testCode = event.target.checked;
+      if (!state.testCode && isTestCode(state.selected)) {
+        state.selected = null;
+      }
+      draw();
+    });
+
+    element('file-search').addEventListener('input', (event) => {
+      const text = event.target.value.trim().toLowerCase();
+      const file = text && findFile(text);
+      if (file) {
+        select({ file: file.id });
+      } else if (!text) {
+        select(null);
+      }
+    });
+
+    let drawnWidth = 0;
+    new ResizeObserver(() => {
+      if (drawingArea.clientWidth !== drawnWidth) {
+        drawnWidth = drawingArea.clientWidth;
+        draw();
+      }
+    }).observe(drawingArea);
+
+    // ----------------------------------------------------------------------
+    // Start
+    // ----------------------------------------------------------------------
+
+    function start(saved) {
+      if (saved?.view) {
+        Object.assign(state, saved);
+      }
+      draw();
+    }
+
+    drawFindings();
+
+    // On claude.ai, a new version of the page keeps what the user selected.
+    const hot = window.claude?.hot;
+    hot?.snapshot?.(() => ({ ...state }));
+    if (hot?.ready) {
+      hot.ready(start);
+    } else {
+      start(hot?.data);
+    }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>__TITLE__</h1>
+    <p>
+      Every line is a real import between two files. The rule in the domain crate says all arrows
+      point to the domain: UI, UI core, application, domain, and adapters into the domain. Pick a
+      file, a crate or a finding to trace it.
+    </p>
+    <div class="controls">
+      <div class="views">
+        <button id="show-map" aria-pressed="true">Map</button>
+        <button id="show-matrix" aria-pressed="false">Matrix</button>
+      </div>
+      <input
+        id="file-search"
+        type="search"
+        placeholder="Find a file"
+        aria-label="Find a file"
+        autocomplete="off">
+      <label>
+        <input id="inside-crates" type="checkbox">
+        Imports inside a crate
+      </label>
+      <label>
+        <input id="test-code" type="checkbox">
+        Test code
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div id="drawing-area" class="drawing">
+        <svg id="import-drawing" role="group" aria-label="Import map"></svg>
+      </div>
+      <ul id="color-legend" class="legend"></ul>
+    </section>
+    <aside>
+      <div id="selection-details" class="selection" aria-live="polite" hidden></div>
+      <h2>Findings</h2>
+      <div id="finding-list"></div>
+    </aside>
+  </main>
+
+  <footer>
+    <p>
+      Built from commit __COMMIT__: __FILES__ files, __IMPORTS__ production imports and __TESTS__
+      test imports between them, counted once per pair of files. Names re-exported by a
+      <code>lib.rs</code> lead to the file that defines them, so the <code>lib.rs</code> files are
+      not drawn, except in a crate where it holds all the code. Imports of what a
+      <code>lib.rs</code> defines itself are left out (__LEFT_OUT__). Imports written as full paths
+      inside the code count too. Calls on a value that a file got from elsewhere need no import, so
+      no import map can show them; the findings marked “hidden from imports” come from reading the
+      code.
+    </p>
+  </footer>
+
+  <div id="hover-description" class="tooltip" role="tooltip"></div>
+
+  <!-- Data: files, imports, cycles, crates and findings -->
+  <script id="import-data" type="application/json">
+__DATA__
+  </script>
+</body>
+</html>

@@ -10,6 +10,10 @@ tell: the layer of each crate, one description per file, and the findings.
 `page.html` is the page itself. Do not write the page by hand or change its
 design, unless the user asks for that.
 
+If the user asks for a change of the page, keep it easy to review: style, script,
+page and data in this order, no `style` attributes, full words as names, and the
+rules of the [Google HTML/CSS Style Guide](https://google.github.io/styleguide/htmlcssguide.html).
+
 ## Steps
 
 1. Run the generator from the repository root. It needs only Python 3.11 or later:
