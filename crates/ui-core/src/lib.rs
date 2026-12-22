@@ -22,6 +22,7 @@ mod workbench;
 #[cfg(test)]
 mod fixtures;
 
+pub use export::ExportJob;
 pub use jobs::{Jobs, Polled, Wake};
 pub use stitch_domain::{PanoramaId, RollItem};
 pub use stitching::{StitchJob, StitchedPanorama};

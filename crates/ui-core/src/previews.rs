@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use stitch_domain::{
-    fit_preview, sample_color, CoreError, CoreResult, CropRect, EditSettings, Histogram, ImageId,
-    RgbaImage, TonePoint,
+    fit_preview, sample_color, CoreError, CoreResult, CropRect, EditSettings, Histogram, RgbaImage,
+    RollItem, Scan, TonePoint,
 };
 
 use crate::view::{CropPreview, PreviewInfo, PreviewTarget};
@@ -153,20 +153,20 @@ impl Workbench {
         self.revision += 1;
     }
 
-    /// The unedited image of the preview target. A frame gives its cached
-    /// preview, which is smaller than the scan.
+    /// The unedited image of the preview target: its cached preview, which is
+    /// smaller than the scan, or its thumbnail until the preview is ready.
     pub(crate) fn unedited_image(&self) -> Option<UneditedImage> {
         match self.preview_target {
             PreviewTarget::Stitched => {
                 let id = self.active?;
                 let label = self.roll.panorama_name(id)?;
-                let scan = &self.panorama_result(id)?.scan;
-                let image = scan
-                    .preview(self.preview_size)
-                    .map_err(|error| log::warn!("cannot read {label}: {error}"))
-                    .ok()?;
+                let panorama = self.panorama_result(id)?;
+                let image = panorama
+                    .scan
+                    .cached_preview(self.preview_size)
+                    .unwrap_or_else(|| panorama.thumbnail.clone());
                 Some(UneditedImage {
-                    photo_size: (scan.width(), scan.height()),
+                    photo_size: (panorama.scan.width(), panorama.scan.height()),
                     image,
                     label,
                 })
@@ -186,20 +186,26 @@ impl Workbench {
         }
     }
 
-    /// The full-resolution image of the preview target, for export.
-    pub(crate) fn full_image(&self) -> CoreResult<Arc<RgbaImage>> {
+    /// The full-resolution scan of the preview target, for export.
+    pub(crate) fn shown_scan(&self) -> CoreResult<&Scan> {
         match self.preview_target {
             PreviewTarget::Stitched => self
                 .result()
-                .ok_or(CoreError::NoStitchResult)?
-                .scan
-                .decode(),
+                .map(|panorama| &panorama.scan)
+                .ok_or(CoreError::NoStitchResult),
             PreviewTarget::Image(id) => self
                 .roll
                 .get(id)
-                .ok_or(CoreError::UnknownImage(id.0))?
-                .scan
-                .decode(),
+                .map(|frame| &frame.scan)
+                .ok_or(CoreError::UnknownImage(id.0)),
+        }
+    }
+
+    /// The photo on the canvas.
+    fn shown_item(&self) -> Option<RollItem> {
+        match self.preview_target {
+            PreviewTarget::Stitched => self.active.map(RollItem::Panorama),
+            PreviewTarget::Image(id) => Some(RollItem::Single(id)),
         }
     }
 
@@ -211,32 +217,29 @@ impl Workbench {
         Some((unedited, self.current_edits().scaled(scale)))
     }
 
-    /// The frame on the canvas when its preview is not in memory: the frame,
+    /// The photo on the canvas when its preview is not in memory: the photo,
     /// its scan and the preview size to decode. The canvas shows the
     /// thumbnail until [`Self::preview_ready`].
-    pub fn pending_preview(&self) -> Option<(ImageId, stitch_domain::Scan, u32)> {
-        let PreviewTarget::Image(id) = self.preview_target else {
-            return None;
-        };
-        let frame = self.roll.get(id)?;
+    pub fn pending_preview(&self) -> Option<(RollItem, Scan, u32)> {
+        let item = self.shown_item()?;
+        let scan = self.shown_scan().ok()?;
         let size = self.preview_size;
-        (frame.scan.cached_preview(size).is_none()
-            && !self.unreadable_previews.contains(&(id, size)))
-        .then(|| (id, frame.scan.clone(), size))
+        (scan.cached_preview(size).is_none() && !self.unreadable_previews.contains(&(item, size)))
+            .then(|| (item, scan.clone(), size))
     }
 
-    /// Shows the preview of frame `id` that a worker decoded in place of its
+    /// Shows the preview of `item` that a worker decoded in place of its
     /// thumbnail.
-    pub fn preview_ready(&mut self, id: ImageId) {
-        if self.preview_target == PreviewTarget::Image(id) {
+    pub fn preview_ready(&mut self, item: RollItem) {
+        if self.shown_item() == Some(item) {
             self.bump_revision();
         }
     }
 
-    /// Keeps the thumbnail of frame `id` on the canvas because its file
-    /// could not be decoded at `size`.
-    pub fn preview_failed(&mut self, id: ImageId, size: u32) {
-        self.unreadable_previews.insert((id, size));
+    /// Keeps the thumbnail of `item` on the canvas because its file could
+    /// not be decoded at `size`.
+    pub fn preview_failed(&mut self, item: RollItem, size: u32) {
+        self.unreadable_previews.insert((item, size));
     }
 
     /// Whether the viewport has a photo to show.
@@ -985,7 +988,7 @@ mod tests {
     fn a_stale_preview_does_not_refresh_the_canvas() {
         let mut workbench = workbench_with(RgbaImage::filled(50, 50, [9, 9, 9, 255]));
         let revision = workbench.preview().unwrap().revision;
-        workbench.preview_ready(ImageId(99));
+        workbench.preview_ready(RollItem::Single(ImageId(99)));
         assert_eq!(workbench.preview().unwrap().revision, revision);
     }
 

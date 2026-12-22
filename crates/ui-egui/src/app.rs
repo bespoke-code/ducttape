@@ -25,7 +25,7 @@ use crate::settings::Settings;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style;
 
-/// A roll export that waits for the user to confirm replacing files.
+/// A roll export that may need the user to confirm replacing files.
 pub(crate) struct PendingExport {
     pub(crate) folder: PathBuf,
     pub(crate) format: SaveFormat,
@@ -59,6 +59,8 @@ pub struct DucttapeApp {
     pub(crate) show_inspector: bool,
     pub(crate) inspector_tab: InspectorTab,
     pub(crate) export_sheet: ExportSheet,
+    /// The running roll export, until its files are known to be new.
+    pub(crate) pending_export: Option<PendingExport>,
     pub(crate) replace_alert: Option<(ReplaceAlert, PendingExport)>,
     pub(crate) photo_format: SaveFormat,
     pub(crate) roll_title: Option<String>,
@@ -74,11 +76,24 @@ pub struct DucttapeApp {
 }
 
 impl eframe::App for DucttapeApp {
+    fn on_exit(&mut self) {
+        self.jobs.finish_export();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
-        if self.jobs.poll(&mut self.workbench).import_started {
+        let polled = self.jobs.poll(&mut self.workbench);
+        if polled.import_started {
             self.close_arrange();
+        }
+        if let Some(export) = self
+            .pending_export
+            .take_if(|_| !polled.files_to_replace.is_empty())
+        {
+            let alert =
+                ReplaceAlert::new(self.workbench.roll_folder_name(), polled.files_to_replace);
+            self.replace_alert = Some((alert, export));
         }
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
@@ -89,7 +104,7 @@ impl eframe::App for DucttapeApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.add_paths(dropped);
+            self.jobs.add(dropped);
         }
 
         for command in self.pending_commands(&ctx) {
@@ -114,11 +129,13 @@ impl eframe::App for DucttapeApp {
         let roll_name = self.workbench.roll_name().to_owned();
         let folder_name = self.workbench.roll_folder_name();
         let workbench = &self.workbench;
-        let action = self
-            .export_sheet
-            .show(&ctx, &roll_name, &folder_name, &|extension| {
-                workbench.export_plan(extension)
-            });
+        let action = self.export_sheet.show(
+            &ctx,
+            &roll_name,
+            &folder_name,
+            !workbench.is_busy(),
+            &|extension| workbench.export_plan(extension),
+        );
         match action {
             Some(ExportSheetAction::ChooseFolder) => self.request_file(DialogMode::SaveFolder),
             Some(ExportSheetAction::Export {
@@ -127,18 +144,21 @@ impl eframe::App for DucttapeApp {
                 quality,
             }) => {
                 let folder = self.workbench.export_folder(&parent);
-                self.begin_roll_export(PendingExport {
-                    folder,
-                    format,
-                    quality,
-                });
+                self.export_roll(
+                    PendingExport {
+                        folder,
+                        format,
+                        quality,
+                    },
+                    false,
+                );
             }
             None => {}
         }
         if let Some((mut alert, export)) = self.replace_alert.take() {
             match alert.show(&ctx) {
-                Some(true) => self.export_roll(export),
-                Some(false) => self.export_sheet.open(),
+                Some(true) if !self.workbench.is_busy() => self.export_roll(export, true),
+                Some(_) => self.export_sheet.open(),
                 None => self.replace_alert = Some((alert, export)),
             }
         }
@@ -275,7 +295,7 @@ impl DucttapeApp {
             Arc::new(move || ctx.request_repaint()),
             Arc::new(stitch_imaging::release_free_memory),
         );
-        jobs.add(&mut workbench, pending_paths);
+        jobs.add(pending_paths);
         Self {
             workbench,
             jobs,
@@ -300,6 +320,7 @@ impl DucttapeApp {
             show_inspector: true,
             inspector_tab: InspectorTab::Adjust,
             export_sheet: ExportSheet::new(),
+            pending_export: None,
             replace_alert: None,
             photo_format: SaveFormat::Jpeg,
             roll_title: None,
@@ -347,14 +368,6 @@ impl DucttapeApp {
             return;
         }
         self.dialog.open_in(mode, start, filename);
-    }
-
-    /// Adds scans and folders to the roll; Rough Arrange closes when the
-    /// import starts.
-    fn add_paths(&mut self, paths: Vec<PathBuf>) {
-        if self.jobs.add(&mut self.workbench, paths) {
-            self.close_arrange();
-        }
     }
 
     pub(crate) fn remove(&mut self, frames: Vec<ImageId>) {
@@ -443,12 +456,8 @@ impl DucttapeApp {
 
     fn handle_dialog_outcome(&mut self, outcome: DialogOutcome) {
         match outcome {
-            DialogOutcome::AddImages(paths) => self.add_paths(paths),
-            DialogOutcome::OpenFolder(folder) => {
-                if self.jobs.open_folder(&mut self.workbench, &folder) {
-                    self.close_arrange();
-                }
-            }
+            DialogOutcome::AddImages(paths) => self.jobs.add(paths),
+            DialogOutcome::OpenFolder(folder) => self.jobs.open_folder(&folder),
             DialogOutcome::SaveImage(mut path) => {
                 match SaveFormat::from_path(&path) {
                     Some(format) => self.photo_format = format,
@@ -467,20 +476,9 @@ impl DucttapeApp {
         }
     }
 
-    /// Checks for files the export would replace and asks first.
-    fn begin_roll_export(&mut self, export: PendingExport) {
-        let existing =
-            self.jobs
-                .files_to_replace(&self.workbench, &export.folder, export.format.extension());
-        if existing.is_empty() {
-            self.export_roll(export);
-        } else {
-            let alert = ReplaceAlert::new(self.workbench.roll_folder_name(), existing);
-            self.replace_alert = Some((alert, export));
-        }
-    }
-
-    fn export_roll(&mut self, export: PendingExport) {
+    /// Exports the roll in the background. Without `replace`, an alert asks
+    /// before files are replaced.
+    fn export_roll(&mut self, export: PendingExport, replace: bool) {
         let options = SaveOptions {
             jpeg_quality: export.quality,
         };
@@ -488,8 +486,10 @@ impl DucttapeApp {
             &mut self.workbench,
             &export.folder,
             export.format.extension(),
-            &options,
+            options,
+            replace,
         );
+        self.pending_export = Some(export);
     }
 
     pub(crate) fn thumbnail(

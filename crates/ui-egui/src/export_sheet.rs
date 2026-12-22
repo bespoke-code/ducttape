@@ -116,6 +116,7 @@ impl ExportSheet {
         ctx: &Context,
         roll_name: &str,
         folder_name: &str,
+        idle: bool,
         plan: &dyn Fn(&str) -> Vec<ExportEntry>,
     ) -> Option<ExportSheetAction> {
         if !self.open {
@@ -123,7 +124,7 @@ impl ExportSheet {
         }
         let entries = plan(self.format.extension());
         let parent = self.location.path();
-        let can_export = parent.is_some() && entries.iter().any(|entry| entry.ready);
+        let can_export = idle && parent.is_some() && entries.iter().any(|entry| entry.ready);
 
         let area = Modal::default_area(Id::unique("export-sheet"))
             .anchor(Align2::CENTER_TOP, vec2(0.0, SHEET_TOP));
