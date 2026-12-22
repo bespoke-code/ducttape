@@ -62,6 +62,18 @@ fn serve(socket: Option<AgentSocket>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The command that starts the MCP server of this program.
+pub(crate) fn server_command() -> Result<ServerCommand, String> {
+    std::env::current_exe()
+        .map(|program| vec![program.to_string_lossy().into_owned(), "mcp".to_owned()])
+        .map_err(|error| format!("ducttape does not know its own path: {error}"))
+}
+
+/// Claude Code, then OpenCode, installed or not.
+pub(crate) fn find_agents() -> Vec<Box<dyn AgentRegistry>> {
+    vec![Box::new(ClaudeCode::locate()), Box::new(OpenCode::locate())]
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Setup {
     claude: bool,
@@ -84,28 +96,26 @@ impl Setup {
     }
 
     fn run(&self) -> ExitCode {
-        let command = match std::env::current_exe() {
-            Ok(program) => vec![program.to_string_lossy().into_owned(), "mcp".to_owned()],
+        let command = match server_command() {
+            Ok(command) => command,
             Err(error) => {
-                eprintln!("ducttape does not know its own path: {error}");
+                eprintln!("{error}");
                 return ExitCode::FAILURE;
             }
         };
         let all = !self.claude && !self.opencode;
-        let (claude, opencode) = (ClaudeCode::locate(), OpenCode::locate());
-        let agents: [(bool, &dyn AgentRegistry); 2] =
-            [(self.claude, &claude), (self.opencode, &opencode)];
+        let named = [self.claude, self.opencode];
         let mut done = true;
         let mut found = false;
-        for (named, agent) in agents {
+        for (named, agent) in named.into_iter().zip(find_agents()) {
             if !named && !(all && agent.is_installed()) {
                 continue;
             }
             found = true;
-            done &= self.set_up(agent, &command);
+            done &= self.set_up(agent.as_ref(), &command);
         }
         if !found {
-            eprintln!("Found neither Claude Code nor OpenCode in PATH.");
+            eprintln!("Found neither Claude Code nor OpenCode.");
         }
         if done && found {
             ExitCode::SUCCESS
@@ -129,7 +139,7 @@ impl Setup {
                 return false;
             }
             Ok(Registration::NotInstalled) => {
-                eprintln!("{name}: not found in PATH");
+                eprintln!("{name}: not found");
                 return false;
             }
             Ok(Registration::UpToDate) => {

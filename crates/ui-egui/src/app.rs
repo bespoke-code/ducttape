@@ -10,8 +10,8 @@ use stitch_application::{FileService, RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    Agent, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake, Workbench,
-    WorkbenchStatus,
+    Agent, AgentSetup, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake,
+    Workbench, WorkbenchStatus,
 };
 
 use crate::arrange::ArrangeState;
@@ -44,6 +44,7 @@ pub struct Services {
     /// Gives freed image memory back to the system. Runs on the UI thread.
     pub release_memory: Wake,
     pub agent: Agent,
+    pub agent_setup: AgentSetup,
 }
 
 /// The egui application shell.
@@ -51,6 +52,9 @@ pub struct DucttapeApp {
     pub(crate) workbench: Workbench,
     pub(crate) jobs: Jobs,
     pub(crate) agent: Agent,
+    pub(crate) agent_setup: AgentSetup,
+    /// The agent menu asks which agent to set up.
+    pub(crate) choosing_agent: bool,
     pub(crate) dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     pub(crate) folder_for_export: bool,
@@ -302,6 +306,7 @@ impl DucttapeApp {
             files,
             release_memory,
             agent,
+            agent_setup,
         } = services;
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
             let renderer = PreviewRenderer::new(&state.device, state.target_format, 1);
@@ -327,6 +332,8 @@ impl DucttapeApp {
             workbench,
             jobs,
             agent,
+            agent_setup,
+            choosing_agent: false,
             dialog: FileDialog::new(FilePanel::new(files, wake)),
             folder_for_export: false,
             thumbnails: HashMap::new(),

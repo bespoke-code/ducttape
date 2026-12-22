@@ -15,7 +15,7 @@ use stitch_imaging::{
     JpegPictures,
 };
 use stitch_storage::{AgentSocket, ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
-use stitch_ui_core::agent_channel;
+use stitch_ui_core::{agent_channel, AgentSetup, Wake};
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
@@ -129,11 +129,10 @@ fn main() -> ExitCode {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
 
-            let (agent, door) = agent_channel(
-                agent_config,
-                Arc::new(move || ctx.request_repaint()),
-                Arc::new(JpegPictures),
-            );
+            let wake: Wake = Arc::new(move || ctx.request_repaint());
+            let (agent, door) = agent_channel(agent_config, wake.clone(), Arc::new(JpegPictures));
+            let agent_setup =
+                AgentSetup::new(Arc::new(mcp::find_agents), mcp::server_command(), wake);
             if let Some(listener) = agent_listener {
                 stitch_agent::serve(listener, Arc::new(door));
             }
@@ -145,6 +144,7 @@ fn main() -> ExitCode {
                     files,
                     release_memory: Arc::new(release_free_memory),
                     agent,
+                    agent_setup,
                 },
                 settings,
                 fonts,

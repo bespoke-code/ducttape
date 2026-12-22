@@ -1,0 +1,260 @@
+//! Which agents on this computer can start ducttape's MCP server, and their
+//! set-up from the window.
+//!
+//! The programs of the agents can take seconds, so they run on a worker
+//! thread. The UI calls [`AgentSetup::poll`] once per frame.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+
+use stitch_application::{
+    check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
+};
+
+use crate::jobs::Wake;
+
+/// Looks for the agents again at each call, because the user can install one
+/// while the window is open.
+pub type FindAgents = Arc<dyn Fn() -> Vec<Box<dyn AgentRegistry>> + Send + Sync>;
+
+/// An agent that is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledAgent {
+    pub name: &'static str,
+    pub registration: Result<Registration, String>,
+}
+
+impl InstalledAgent {
+    pub fn is_ready(&self) -> bool {
+        self.registration == Ok(Registration::UpToDate)
+    }
+}
+
+pub struct AgentSetup {
+    find: FindAgents,
+    command: Result<ServerCommand, String>,
+    wake: Wake,
+    agents: Vec<InstalledAgent>,
+    work: Option<Receiver<Vec<InstalledAgent>>>,
+}
+
+impl AgentSetup {
+    /// `command` starts the MCP server.
+    pub fn new(find: FindAgents, command: Result<ServerCommand, String>, wake: Wake) -> Self {
+        Self {
+            find,
+            command,
+            wake,
+            agents: Vec::new(),
+            work: None,
+        }
+    }
+
+    /// The installed agents, as the last work found them.
+    pub fn agents(&self) -> &[InstalledAgent] {
+        &self.agents
+    }
+
+    /// The names of the agents that cannot start the MCP server yet.
+    pub fn waiting(&self) -> Vec<&'static str> {
+        let waiting = self.agents.iter().filter(|agent| !agent.is_ready());
+        waiting.map(|agent| agent.name).collect()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.work.is_some()
+    }
+
+    /// Reads the settings of the agents. Changes nothing.
+    pub fn check(&mut self) {
+        self.start(Vec::new());
+    }
+
+    /// Adds ducttape to the agents with these names, or updates their entries.
+    pub fn set_up(&mut self, names: Vec<&'static str>) {
+        self.start(names);
+    }
+
+    /// Takes the result of work that ended.
+    pub fn poll(&mut self) {
+        let Some(work) = &self.work else { return };
+        match work.try_recv() {
+            Ok(agents) => self.agents = agents,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => log::error!("the set-up of agents stopped"),
+        }
+        self.work = None;
+    }
+
+    fn start(&mut self, set_up: Vec<&'static str>) {
+        if self.is_busy() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let (find, command, wake) = (self.find.clone(), self.command.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let agents = find()
+                .iter()
+                .filter(|agent| agent.is_installed())
+                .map(|agent| InstalledAgent {
+                    name: agent.name(),
+                    registration: command.as_ref().map_err(Clone::clone).and_then(|command| {
+                        registration(agent.as_ref(), command, set_up.contains(&agent.name()))
+                    }),
+                })
+                .collect();
+            let _ = sender.send(agents);
+            wake();
+        });
+        self.work = Some(receiver);
+    }
+}
+
+fn registration(
+    agent: &dyn AgentRegistry,
+    command: &ServerCommand,
+    set_up: bool,
+) -> Result<Registration, String> {
+    if !set_up {
+        return check_registration(agent, command);
+    }
+    ensure_registered(agent, command)
+        .inspect(|_| log::info!("{} can start {}", agent.name(), command.join(" ")))
+        .inspect_err(|error| log::warn!("cannot set up {}: {error}", agent.name()))?;
+    Ok(Registration::UpToDate)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    type Entry = Arc<Mutex<Option<ServerCommand>>>;
+
+    struct Fake {
+        name: &'static str,
+        installed: bool,
+        /// `None` when the program of the agent fails.
+        entry: Option<Entry>,
+    }
+
+    impl AgentRegistry for Fake {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn is_installed(&self) -> bool {
+            self.installed
+        }
+
+        fn registered(&self) -> Result<Option<ServerCommand>, String> {
+            Ok(self.entry.as_ref().and_then(|e| e.lock().unwrap().clone()))
+        }
+
+        fn register(
+            &self,
+            command: &ServerCommand,
+            _: Option<&ServerCommand>,
+        ) -> Result<(), String> {
+            let entry = self.entry.as_ref().ok_or("failed")?;
+            *entry.lock().unwrap() = Some(command.clone());
+            Ok(())
+        }
+    }
+
+    fn command() -> ServerCommand {
+        vec!["/ducttape".to_owned(), "mcp".to_owned()]
+    }
+
+    /// The agents One and Two, a broken one, and one that is not installed.
+    fn setup(command: Result<ServerCommand, String>) -> (AgentSetup, [Entry; 2]) {
+        let entries = [Entry::default(), Entry::default()];
+        let [one, two] = entries.clone();
+        let find: FindAgents = Arc::new(move || {
+            [
+                ("One", true, Some(one.clone())),
+                ("Two", true, Some(two.clone())),
+                ("Broken", true, None),
+                ("Absent", false, None),
+            ]
+            .map(|(name, installed, entry)| {
+                Box::new(Fake {
+                    name,
+                    installed,
+                    entry,
+                }) as Box<dyn AgentRegistry>
+            })
+            .into()
+        });
+        (AgentSetup::new(find, command, Arc::new(|| {})), entries)
+    }
+
+    fn finish(setup: &mut AgentSetup) {
+        let start = Instant::now();
+        while setup.is_busy() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+            setup.poll();
+        }
+    }
+
+    fn registrations(setup: &AgentSetup) -> Vec<(&str, Result<Registration, String>)> {
+        let agents = setup.agents().iter();
+        agents.map(|a| (a.name, a.registration.clone())).collect()
+    }
+
+    #[test]
+    fn a_check_lists_installed_agents_and_changes_nothing() {
+        let (mut setup, entries) = setup(Ok(command()));
+        setup.check();
+        assert!(setup.is_busy());
+        finish(&mut setup);
+        assert_eq!(
+            registrations(&setup),
+            [
+                ("One", Ok(Registration::Missing)),
+                ("Two", Ok(Registration::Missing)),
+                ("Broken", Ok(Registration::Missing)),
+            ]
+        );
+        assert_eq!(setup.waiting(), ["One", "Two", "Broken"]);
+        assert!(entries.iter().all(|entry| entry.lock().unwrap().is_none()));
+    }
+
+    #[test]
+    fn only_the_named_agents_are_set_up() {
+        let (mut setup, [one, two]) = setup(Ok(command()));
+        *two.lock().unwrap() = Some(vec!["/old".to_owned()]);
+        setup.set_up(vec!["Two"]);
+        finish(&mut setup);
+        assert_eq!(setup.agents()[1].registration, Ok(Registration::UpToDate));
+        assert_eq!(*two.lock().unwrap(), Some(command()));
+        assert_eq!(*one.lock().unwrap(), None);
+        assert_eq!(setup.waiting(), ["One", "Broken"]);
+
+        setup.set_up(vec!["One", "Two"]);
+        finish(&mut setup);
+        assert_eq!(setup.waiting(), ["Broken"]);
+    }
+
+    #[test]
+    fn a_failed_set_up_shows_its_error_and_can_run_again() {
+        let (mut setup, _) = setup(Ok(command()));
+        for _ in 0..2 {
+            setup.set_up(vec!["Broken"]);
+            finish(&mut setup);
+            assert_eq!(setup.agents()[2].registration, Err("failed".to_owned()));
+        }
+    }
+
+    #[test]
+    fn nothing_is_set_up_without_a_command() {
+        let (mut setup, [one, _]) = setup(Err("no path".to_owned()));
+        setup.set_up(vec!["One"]);
+        finish(&mut setup);
+        assert_eq!(setup.agents()[0].registration, Err("no path".to_owned()));
+        assert_eq!(*one.lock().unwrap(), None);
+    }
+}

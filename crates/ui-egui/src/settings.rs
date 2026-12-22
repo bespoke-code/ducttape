@@ -117,8 +117,7 @@ impl Settings {
         let agents = &mut self.config.agents;
         let before = *agents;
         ui.strong("Agents");
-        ui.checkbox(&mut agents.allowed, "Allow agents")
-            .on_hover_text("Agents on this computer can work on the open roll");
+        allow_checkbox(ui, &mut agents.allowed);
         ui.add_enabled_ui(agents.allowed, |ui| {
             follow_checkbox(ui, &mut agents.follow);
             choice_row(
@@ -172,6 +171,12 @@ impl Settings {
         });
         *agents != before
     }
+}
+
+/// The same option in Settings and in the agent menu of the toolbar.
+pub(crate) fn allow_checkbox(ui: &mut egui::Ui, allowed: &mut bool) -> egui::Response {
+    ui.checkbox(allowed, "Allow agents")
+        .on_hover_text("Agents on this computer can work on the open roll")
 }
 
 /// The same option in Settings and in the agent menu of the toolbar.
