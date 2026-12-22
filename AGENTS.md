@@ -22,6 +22,7 @@
 ## Commits and pull requests
 - Conventional commits. The message body explains WHY, then up to 10 bullets on what changed.
 - A pull request description gives only why, what changed, and how to test when that is not obvious.
+- A pull request description must include screenshots when the change affects the UI, or when a picture explains the behavior more easily than text.
 - In descriptions and commit messages, never write internal work details (base commit, other pull requests, merge or rebase notes, agent notes, chat context), and never repeat what the diff shows (names of tests, functions, types, fields or files). Describe behavior, reason and effect.
 - Run `just install-hooks` once per clone: it checks every push and removes merged branches and worktrees after every pull.
 
