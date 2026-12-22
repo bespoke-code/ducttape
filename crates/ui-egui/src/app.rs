@@ -10,8 +10,8 @@ use stitch_application::{FileService, RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    Agent, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake, Workbench,
-    WorkbenchStatus,
+    Agent, AgentSetup, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake,
+    Workbench, WorkbenchStatus,
 };
 
 use crate::arrange::ArrangeState;
@@ -24,7 +24,7 @@ use crate::inspector::{InspectorTab, LevelChannel, Picker};
 use crate::menu;
 #[cfg(target_os = "macos")]
 use crate::native;
-use crate::settings::Settings;
+use crate::settings::{advanced_section, pane_list, setup_sections, Settings, SettingsPane};
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
@@ -44,6 +44,7 @@ pub struct Services {
     /// Gives freed image memory back to the system. Runs on the UI thread.
     pub release_memory: Wake,
     pub agent: Agent,
+    pub agent_setup: AgentSetup,
 }
 
 /// The egui application shell.
@@ -51,6 +52,7 @@ pub struct DucttapeApp {
     pub(crate) workbench: Workbench,
     pub(crate) jobs: Jobs,
     pub(crate) agent: Agent,
+    pub(crate) agent_setup: AgentSetup,
     pub(crate) dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     pub(crate) folder_for_export: bool,
@@ -81,6 +83,7 @@ pub struct DucttapeApp {
     pub(crate) roll_title: Option<String>,
     pub(crate) settings: Settings,
     pub(crate) settings_open: bool,
+    pub(crate) settings_pane: SettingsPane,
     /// Settings ▸ Advanced: show stitch diagnostics and tuning in the
     /// inspector. Off by default; the details always go to the log.
     pub(crate) show_stitching_details: bool,
@@ -302,6 +305,7 @@ impl DucttapeApp {
             files,
             release_memory,
             agent,
+            agent_setup,
         } = services;
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
             let renderer = PreviewRenderer::new(&state.device, state.target_format, 1);
@@ -327,6 +331,7 @@ impl DucttapeApp {
             workbench,
             jobs,
             agent,
+            agent_setup,
             dialog: FileDialog::new(FilePanel::new(files, wake)),
             folder_for_export: false,
             thumbnails: HashMap::new(),
@@ -354,6 +359,7 @@ impl DucttapeApp {
             roll_title: None,
             settings,
             settings_open: false,
+            settings_pane: SettingsPane::Memory,
             show_stitching_details: std::env::var_os("DUCTTAPE_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
@@ -538,30 +544,59 @@ impl DucttapeApp {
         Some(self.thumbnail(ctx, &image))
     }
 
+    pub(crate) fn open_settings(&mut self, pane: SettingsPane) {
+        self.settings_open = true;
+        self.settings_pane = pane;
+        self.agent_setup.check();
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
         }
-        let mut open = true;
-        sheet::window(ctx, "Settings")
-            .resizable(false)
-            .default_width(360.0)
-            .show(ctx, |ui| {
-                open = !sheet::window_title(ui, "Settings");
-                if self.settings.memory_section(ui) {
-                    self.apply_settings();
-                }
-                ui.add_space(8.0);
+        let mut shown = self.settings_pane;
+        let mut chosen = false;
+        let closed = sheet::split_window(
+            ctx,
+            "Settings",
+            egui::vec2(640.0, 520.0),
+            180.0,
+            |ui| chosen = pane_list(ui, &mut shown),
+            |ui| self.settings_pane(ui),
+        );
+        self.settings_open = !closed;
+        if chosen {
+            self.open_settings(shown);
+        }
+    }
 
-                if self.settings.agents_section(ui) {
-                    self.apply_agent_settings();
-                }
-                ui.add_space(8.0);
-                ui.strong("Advanced");
-                ui.checkbox(&mut self.show_stitching_details, "Show stitching details")
-                    .on_hover_text("Show diagnostics and tuning in the Stitch inspector");
+    fn settings_pane(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(20, 12))
+            .show(ui, |ui| ui.heading(self.settings_pane.title()));
+        egui::ScrollArea::vertical()
+            .id_salt(self.settings_pane.title())
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(20, 4))
+                    .show(ui, |ui| match self.settings_pane {
+                        SettingsPane::Memory => {
+                            if self.settings.memory_section(ui) {
+                                self.apply_settings();
+                            }
+                        }
+                        SettingsPane::Agents => {
+                            setup_sections(ui, &mut self.agent_setup);
+                            if self.settings.agents_section(ui) {
+                                self.apply_agent_settings();
+                            }
+                        }
+                        SettingsPane::Advanced => {
+                            advanced_section(ui, &mut self.show_stitching_details);
+                        }
+                    });
             });
-        self.settings_open = open;
     }
 
     /// Hands changed settings to the services and saves them.

@@ -10,6 +10,7 @@
 
 mod agent;
 mod agent_door;
+mod agent_setup;
 mod commands;
 mod config_saver;
 mod edits;
@@ -26,8 +27,9 @@ mod workbench;
 #[cfg(test)]
 mod fixtures;
 
-pub use agent::{agent_channel, Agent, AgentNews, Question};
+pub use agent::{agent_channel, Activity, Agent, AgentNews, Question};
 pub use agent_door::AgentDoor;
+pub use agent_setup::{AgentSetup, AgentStatus, FindAgents, SetupState};
 pub use config_saver::ConfigSaver;
 pub use export::ExportJob;
 pub use file_panel::{FileChoice, FilePanel, FilePanelMode, Highlight};

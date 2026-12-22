@@ -31,6 +31,8 @@ pub(crate) enum Icon {
     Fit,
     Menu,
     Agent,
+    Memory,
+    Gear,
 }
 
 const BUTTON_SIZE: Vec2 = vec2(32.0, 28.0);
@@ -214,6 +216,28 @@ pub(crate) fn shapes(rect: Rect, icon: Icon, color: Color32) -> Vec<Shape> {
                     (x - tip, y),
                     (x - waist, y - waist),
                 ]);
+            }
+        }
+        Icon::Memory => {
+            // A chip with its pins.
+            g.rect(3.5, 3.5, 12.5, 12.5, 1.5);
+            g.rect(6.2, 6.2, 9.8, 9.8, 0.5);
+            for at in [5.8, 10.2] {
+                g.seg((at, 1.5), (at, 3.5));
+                g.seg((at, 12.5), (at, 14.5));
+                g.seg((1.5, at), (3.5, at));
+                g.seg((12.5, at), (14.5, at));
+            }
+        }
+        Icon::Gear => {
+            g.circle(8.0, 8.0, 4.4);
+            g.circle(8.0, 8.0, 1.5);
+            for tooth in 0..8 {
+                let (sin, cos) = (tooth as f32 * PI / 4.0).sin_cos();
+                g.seg(
+                    (8.0 + 4.4 * cos, 8.0 + 4.4 * sin),
+                    (8.0 + 6.4 * cos, 8.0 + 6.4 * sin),
+                );
             }
         }
         Icon::Warning => {
@@ -414,6 +438,8 @@ mod tests {
         Icon::Fit,
         Icon::Menu,
         Icon::Agent,
+        Icon::Memory,
+        Icon::Gear,
     ];
 
     #[test]

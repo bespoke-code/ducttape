@@ -140,7 +140,32 @@ fn variable(name: &str) -> Option<PathBuf> {
 }
 
 fn program(name: &str) -> Option<PathBuf> {
-    find_program(&std::env::var_os("PATH")?, name)
+    find_program(&search_path(), name).filter(|program| answers(program))
+}
+
+/// False for a program that is there but does not start.
+fn answers(program: &Path) -> bool {
+    run(Some(program), &["--version"])
+        .inspect_err(|error| log::warn!("{}: {error}", program.display()))
+        .is_ok()
+}
+
+/// PATH, then the folders where the agents install themselves. An app that
+/// starts from the Finder or a dock does not get the PATH of the shell.
+fn search_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    with_install_folders(&path, variable("HOME").as_deref())
+}
+
+fn with_install_folders(path: &OsStr, home: Option<&Path>) -> OsString {
+    let in_home = [".local/bin", ".opencode/bin", ".bun/bin", ".npm-global/bin"];
+    let folders = std::env::split_paths(path)
+        .chain(
+            home.into_iter()
+                .flat_map(|home| in_home.map(|bin| home.join(bin))),
+        )
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    std::env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
 }
 
 fn find_program(path: &OsStr, name: &str) -> Option<PathBuf> {
@@ -200,6 +225,8 @@ fn run(program: Option<&Path>, arguments: &[&str]) -> Result<(), String> {
     let program = program.ok_or("the program is not installed")?;
     let output = Command::new(program)
         .args(arguments.iter().map(OsString::from))
+        // An agent from npm is a script that needs `node`.
+        .env("PATH", search_path())
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("{}: {error}", program.display()))?;
@@ -319,5 +346,24 @@ mod tests {
         let path = std::env::join_paths([Path::new("/nowhere"), folder.path()]).unwrap();
         assert_eq!(find_program(&path, "tool"), Some(program));
         assert_eq!(find_program(&path, "other"), None);
+    }
+
+    #[test]
+    fn a_program_outside_the_path_is_found_after_those_in_it() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let (installed, _) = recorder(&bin);
+        let path = with_install_folders(OsStr::new("/nowhere"), Some(home.path()));
+        assert_eq!(find_program(&path, "tool"), Some(installed.clone()));
+
+        assert!(answers(&installed));
+        fs::write(&installed, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(!answers(&installed));
+
+        let first = tempfile::tempdir().unwrap();
+        let (preferred, _) = recorder(first.path());
+        let path = with_install_folders(first.path().as_os_str(), Some(home.path()));
+        assert_eq!(find_program(&path, "tool"), Some(preferred));
     }
 }

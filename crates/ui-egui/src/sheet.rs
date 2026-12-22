@@ -3,11 +3,11 @@
 //! sides, and its curve grows with its size.
 
 use egui::{
-    vec2, Align2, Button, Color32, Context, FontId, Frame, Id, Margin, Modal, ModalResponse,
-    RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, Window,
+    vec2, Align2, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Modal,
+    ModalResponse, RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, Window,
 };
 
-use crate::style::ACCENT;
+use crate::style::{self, ACCENT};
 
 /// At least the largest radius, so that text never reaches into a corner.
 const MARGIN: u8 = 20;
@@ -87,6 +87,53 @@ pub(crate) fn window(ctx: &Context, name: &str) -> Window<'static> {
         .default_pos(ctx.content_rect().center())
 }
 
+/// A window of a fixed `size` with a sidebar, as in System Settings. The panes
+/// scroll, so nothing moves when another one is shown. True when closed.
+pub(crate) fn split_window(
+    ctx: &Context,
+    name: &str,
+    size: Vec2,
+    sidebar_width: f32,
+    sidebar: impl FnOnce(&mut Ui),
+    pane: impl FnOnce(&mut Ui),
+) -> bool {
+    let radius = radius(size);
+    let frame = Frame::window(&ctx.global_style())
+        .corner_radius(radius)
+        .inner_margin(Margin::ZERO);
+    let mut closed = false;
+    window(ctx, name)
+        .frame(frame)
+        .resizable(false)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let (left, right) = rect.split_left_right_at_x(rect.left() + sidebar_width);
+            let palette = style::palette(ui.visuals());
+            let corners = CornerRadius {
+                nw: radius,
+                sw: radius,
+                ne: 0,
+                se: 0,
+            };
+            ui.painter().rect_filled(left, corners, palette.sidebar);
+            let edge = Stroke::new(1.0, palette.separator);
+            ui.painter().vline(left.right(), left.y_range(), edge);
+            let close = left.left_top() + vec2(20.0, 20.0);
+            closed = close_button(ui, close);
+            let below = egui::Rect::from_min_max(left.min + vec2(0.0, 40.0), left.max);
+            let inside = |rect: egui::Rect| UiBuilder::new().max_rect(rect);
+            ui.scope_builder(inside(below.shrink2(vec2(10.0, 0.0))), sidebar);
+            // Clear of the round corner, which does not clip what scrolls.
+            let clear = Vec2::splat(f32::from(radius) * 0.3);
+            let right = egui::Rect::from_min_max(right.min, right.max - clear);
+            ui.scope_builder(inside(right), |ui| {
+                ui.set_clip_rect(right.intersect(ui.clip_rect()));
+                pane(ui);
+            });
+        });
+    closed
+}
+
 /// The title with the close button on its leading side. True when closed.
 pub(crate) fn window_title(ui: &mut Ui, title: &str) -> bool {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
@@ -97,7 +144,12 @@ pub(crate) fn window_title(ui: &mut Ui, title: &str) -> bool {
         FontId::proportional(13.0),
         ui.visuals().strong_text_color(),
     );
-    let center = bar.left_center() + vec2(7.0, 0.0);
+    let closed = close_button(ui, bar.left_center() + vec2(7.0, 0.0));
+    ui.add_space(6.0);
+    closed
+}
+
+fn close_button(ui: &mut Ui, center: egui::Pos2) -> bool {
     let button = egui::Rect::from_center_size(center, vec2(20.0, 20.0));
     let close = ui.interact(button, ui.scope_id().with("close"), Sense::click());
     close.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
@@ -110,13 +162,43 @@ pub(crate) fn window_title(ui: &mut Ui, title: &str) -> bool {
                 .line_segment([center - tip, center + tip], stroke);
         }
     }
-    ui.add_space(6.0);
     close.clicked()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_with_a_sidebar_stays_in_place_when_the_pane_changes() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 600.0));
+        let size = vec2(640.0, 520.0);
+        let shown = |height: f32| {
+            // A window has its final size after a few frames.
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..egui::RawInput::default()
+                };
+                let pane = |ui: &mut Ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.allocate_space(vec2(200.0, height));
+                    });
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    split_window(ui.ctx(), "Panes", size, 180.0, |_| {}, pane);
+                });
+                output.textures_delta.clear();
+            }
+            ctx.memory(|memory| memory.area_rect(Id::unique("Panes")))
+                .unwrap()
+        };
+        let long = shown(2000.0);
+        assert!(screen.contains_rect(long), "{long:?}");
+        assert!((long.size() - size).abs().max_elem() <= 2.0, "{long:?}");
+        assert_eq!(shown(50.0), long);
+    }
 
     #[test]
     fn the_curve_grows_with_the_window_and_stays_clear_of_the_text() {
