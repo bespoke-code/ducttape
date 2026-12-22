@@ -31,6 +31,8 @@ pub struct AppConfig {
 pub struct AgentConfig {
     /// Agents may work on the open roll.
     pub allowed: bool,
+    /// The canvas shows each photo that an agent works on.
+    pub follow: bool,
     /// Longest side of a picture for an agent, in pixels.
     pub picture_size: u32,
     /// JPEG quality of the pictures for an agent.
@@ -50,6 +52,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             allowed: true,
+            follow: false,
             picture_size: 1280,
             picture_quality: 85,
             sheet_frames: 48,
@@ -256,6 +259,7 @@ impl AppConfig {
                 .map_or_else(|| NONE.to_owned(), |size| size.to_string()),
             "thumbnail_size" => self.scan.thumbnail_size.to_string(),
             "agents_allowed" => agents.allowed.to_string(),
+            "agents_follow" => agents.follow.to_string(),
             "agents_picture_size" => agents.picture_size.to_string(),
             "agents_picture_quality" => agents.picture_quality.to_string(),
             "agents_sheet_frames" => agents.sheet_frames.to_string(),
@@ -296,12 +300,8 @@ impl AppConfig {
                 };
             }
             "thumbnail_size" => self.scan.thumbnail_size = number(value, 64..=1024)?,
-            "agents_allowed" => {
-                self.agents.allowed = value
-                    .to_ascii_lowercase()
-                    .parse()
-                    .map_err(|_| format!("{value:?} is not true or false"))?;
-            }
+            "agents_allowed" => self.agents.allowed = truth(value)?,
+            "agents_follow" => self.agents.follow = truth(value)?,
             "agents_picture_size" => {
                 self.agents.picture_size = number(value, AgentConfig::PICTURE_SIZES)?;
             }
@@ -345,6 +345,7 @@ const KEYS: [(&str, &[&str]); 2] = [
         "agents",
         &[
             "allowed",
+            "follow",
             "picture_size",
             "picture_quality",
             "sheet_frames",
@@ -369,6 +370,13 @@ const NONE: &str = "none";
 
 fn automatic(value: &str) -> bool {
     value.eq_ignore_ascii_case(AUTOMATIC)
+}
+
+fn truth(value: &str) -> Result<bool, String> {
+    value
+        .to_ascii_lowercase()
+        .parse()
+        .map_err(|_| format!("{value:?} is not true or false"))
 }
 
 fn number<T>(
@@ -400,6 +408,7 @@ mod tests {
         config.scan.max_size = None;
         config.agents = AgentConfig {
             allowed: false,
+            follow: true,
             picture_size: 2048,
             picture_quality: 70,
             sheet_frames: 12,

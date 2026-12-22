@@ -120,6 +120,7 @@ impl Settings {
         ui.checkbox(&mut agents.allowed, "Allow agents")
             .on_hover_text("Agents on this computer can work on the open roll");
         ui.add_enabled_ui(agents.allowed, |ui| {
+            follow_checkbox(ui, &mut agents.follow);
             choice_row(
                 ui,
                 "Picture size",
@@ -171,6 +172,12 @@ impl Settings {
         });
         *agents != before
     }
+}
+
+/// The same option in Settings and in the agent menu of the toolbar.
+pub(crate) fn follow_checkbox(ui: &mut egui::Ui, follow: &mut bool) -> egui::Response {
+    ui.checkbox(follow, "Follow agent")
+        .on_hover_text("Show each photo that an agent works on. If off, your photo stays.")
 }
 
 /// A pull-down menu with `choices` and the current value.

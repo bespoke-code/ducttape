@@ -3,11 +3,13 @@
 
 use eframe::egui;
 use egui::{Align, Key, Layout, Modifiers, RichText};
+use stitch_domain::ImageId;
 use stitch_ui_core::{AgentNews, Polled, PreviewTarget, Question};
 
 use crate::app::DucttapeApp;
 use crate::export_sheet::ReplaceAlert;
 use crate::icons::{self, Icon};
+use crate::settings::follow_checkbox;
 use crate::sheet;
 use crate::sidebar::Sidebar;
 
@@ -15,8 +17,8 @@ use crate::sidebar::Sidebar;
 const ACTIVITY_WIDTH: f32 = 220.0;
 
 impl DucttapeApp {
-    /// Answers agents. The canvas follows them unless the user is in the
-    /// middle of something.
+    /// Answers agents. Even if the canvas follows them, it stays while the
+    /// user is in the middle of something.
     pub(crate) fn serve_agents(&mut self, ctx: &egui::Context, polled: &mut Polled) {
         self.agent.take_news(&self.workbench, &self.jobs, polled);
         let user_works = self.crop_mode
@@ -28,19 +30,34 @@ impl DucttapeApp {
             || ctx.input(|input| input.pointer.any_down())
             || ctx.egui_wants_keyboard_input();
         let shown = self.workbench.preview_target();
+        let arranged = self.arranged();
         let news = self
             .agent
-            .serve(&mut self.workbench, &mut self.jobs, !user_works);
+            .serve(&mut self.workbench, &mut self.jobs, user_works);
         let now = self.workbench.preview_target();
         if now != shown && now == PreviewTarget::Stitched {
             // The sidebar marks the panorama only without selected frames.
             self.sidebar.selection.clear();
         }
-        self.follow_news(news);
+        self.follow_news(news, &arranged);
+    }
+
+    pub(crate) fn apply_agent_settings(&mut self) {
+        self.agent.configure(self.settings.config.agents);
+        self.settings.save();
+    }
+
+    /// The frames in Rough Arrange while it is open.
+    fn arranged(&self) -> Vec<ImageId> {
+        if self.arrange_open {
+            self.workbench.arrange_frames()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Drops what the window holds of frames that moved or left.
-    fn follow_news(&mut self, news: AgentNews) {
+    fn follow_news(&mut self, news: AgentNews, arranged: &[ImageId]) {
         if !news.new_roll && !news.frames_moved {
             return;
         }
@@ -50,7 +67,9 @@ impl DucttapeApp {
         let roll = self.workbench.roll();
         self.thumbnails.retain(|id, _| roll.get(*id).is_some());
         self.sidebar.selection.retain(|id| roll.get(*id).is_some());
-        self.close_arrange();
+        if self.arranged() != arranged {
+            self.close_arrange();
+        }
         if self.crop_mode && !self.workbench.can_edit() {
             self.toggle_crop();
         }
@@ -66,10 +85,11 @@ impl DucttapeApp {
             None => None,
         };
         if let Some(agreed) = answer {
+            let arranged = self.arranged();
             let news = self
                 .agent
                 .answer(agreed, &mut self.workbench, &mut self.jobs);
-            self.follow_news(news);
+            self.follow_news(news, &arranged);
         }
     }
 
@@ -96,6 +116,9 @@ impl DucttapeApp {
                     ui.add(egui::Label::new(RichText::new(action).small().weak()).truncate());
                 }
                 ui.separator();
+                if follow_checkbox(ui, &mut self.settings.config.agents.follow).changed() {
+                    self.apply_agent_settings();
+                }
                 let label = if paused { "Resume" } else { "Pause" };
                 if ui.button(label).clicked() {
                     self.agent.set_paused(!paused);

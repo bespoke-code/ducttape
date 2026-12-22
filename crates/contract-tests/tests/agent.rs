@@ -174,7 +174,7 @@ fn an_agent_takes_negatives_to_finished_photos() {
         while !done.load(Ordering::Acquire) {
             let mut polled = jobs.poll(&mut workbench);
             agents.take_news(&workbench, &jobs, &mut polled);
-            agents.serve(&mut workbench, &mut jobs, true);
+            agents.serve(&mut workbench, &mut jobs, false);
             std::thread::sleep(Duration::from_millis(1));
         }
         if let Err(panic) = work.join().unwrap() {

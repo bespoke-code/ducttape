@@ -101,7 +101,7 @@ impl eframe::App for DucttapeApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut polled = self.jobs.poll(&mut self.workbench);
         self.serve_agents(ctx, &mut polled);
-        if polled.import_started {
+        if polled.import_started && !self.workbench.holds_canvas() {
             self.close_arrange();
         }
         if let Some(export) = self
@@ -554,8 +554,7 @@ impl DucttapeApp {
                 ui.add_space(8.0);
 
                 if self.settings.agents_section(ui) {
-                    self.agent.configure(self.settings.config.agents);
-                    self.settings.save();
+                    self.apply_agent_settings();
                 }
                 ui.add_space(8.0);
                 ui.strong("Advanced");

@@ -63,6 +63,8 @@ pub struct Agent {
     /// The name of the roll that starts when the user agrees.
     new_roll_name: Option<String>,
     export: Option<Export>,
+    /// An import or a stitch of an agent runs.
+    works: bool,
 }
 
 /// The two ends: the window keeps the [`Agent`], an adapter calls the door.
@@ -83,6 +85,7 @@ pub fn agent_channel(
         question: None,
         new_roll_name: None,
         export: None,
+        works: false,
     };
     (agent, AgentDoor::new(config, sender, wake, encoder))
 }
@@ -158,9 +161,17 @@ impl Agent {
         AgentNews::default()
     }
 
-    /// Answers the calls that wait. With `follow`, the canvas shows the photo
-    /// an agent works on; without, it stays because the user works on it.
-    pub fn serve(&mut self, workbench: &mut Workbench, jobs: &mut Jobs, follow: bool) -> AgentNews {
+    /// Answers the calls that wait. The canvas shows the photo an agent works
+    /// on if the user wants to follow. While `user_works`, it always stays.
+    pub fn serve(
+        &mut self,
+        workbench: &mut Workbench,
+        jobs: &mut Jobs,
+        user_works: bool,
+    ) -> AgentNews {
+        let hold = user_works || !self.config.get().follow;
+        workbench.hold_canvas(hold);
+        self.works &= !jobs.is_idle(workbench);
         let mut news = AgentNews::default();
         while let Ok(call) = self.calls.try_recv() {
             // The caller gave up, and was told that nothing happened.
@@ -172,12 +183,13 @@ impl Agent {
                 agent: self,
                 workbench,
                 jobs,
-                follow,
                 news: &mut news,
             };
             let answer = desk.handle(call.request);
             let _ = call.reply.send(answer);
         }
+        // The work of an agent goes on after its call, that of the user shows.
+        workbench.hold_canvas(hold && self.works);
         news
     }
 
@@ -217,7 +229,6 @@ struct Desk<'a> {
     agent: &'a mut Agent,
     workbench: &'a mut Workbench,
     jobs: &'a mut Jobs,
-    follow: bool,
     news: &'a mut AgentNews,
 }
 
@@ -331,7 +342,7 @@ impl Desk<'_> {
     }
 
     fn show(&mut self, photo: RollItem) {
-        if self.follow && self.workbench.shown_photo() != Some(photo) {
+        if !self.workbench.holds_canvas() && self.workbench.shown_photo() != Some(photo) {
             let _ = match photo {
                 RollItem::Panorama(id) => self.workbench.select_panorama(id),
                 RollItem::Single(id) => self.workbench.select_image(id),
@@ -357,6 +368,7 @@ impl Desk<'_> {
             count => format!("Added {count} files and folders"),
         });
         self.jobs.add(paths);
+        self.agent.works = true;
         Ok(())
     }
 
@@ -439,6 +451,7 @@ impl Desk<'_> {
             plural(ids.len())
         ));
         self.jobs.stitch_panoramas(self.workbench, ids);
+        self.agent.works = true;
         self.show(RollItem::Panorama(first));
         Ok(())
     }
@@ -744,7 +757,7 @@ mod tests {
         agent: Agent,
         door: AgentDoor,
         pictures: Arc<Pictures>,
-        follow: bool,
+        user_works: bool,
         /// How the user answers a question.
         agrees: Option<bool>,
         asked: Vec<Question>,
@@ -779,7 +792,7 @@ mod tests {
             agent,
             door,
             pictures,
-            follow: true,
+            user_works: false,
             agrees: None,
             asked: Vec::new(),
         }
@@ -793,7 +806,7 @@ mod tests {
                 jobs,
                 agent,
                 door,
-                follow,
+                user_works,
                 agrees,
                 asked,
                 ..
@@ -804,7 +817,7 @@ mod tests {
                     let mut polled = jobs.poll(workbench);
                     agent.take_news(workbench, jobs, &mut polled);
                     assert!(polled.files_to_replace.is_empty());
-                    agent.serve(workbench, jobs, *follow);
+                    agent.serve(workbench, jobs, *user_works);
                     if let (Some(question), Some(agreed)) = (agent.question(), *agrees) {
                         asked.push(question.clone());
                         agent.answer(agreed, workbench, jobs);
@@ -820,6 +833,22 @@ mod tests {
                 RollReply::State(state) => state,
                 other => panic!("no state: {other:?}"),
             }
+        }
+
+        /// Stitches a panorama. Its flat frames need rough placements.
+        fn stitch(&mut self, id: u64) -> RollState {
+            let panorama = self.workbench.roll().panorama(PanoramaId(id)).unwrap();
+            let frames = panorama.frames().to_vec();
+            for frame in frames.into_iter().skip(1) {
+                let right = stitch_domain::Homography::translation(30.0, 0.0);
+                self.workbench.manual.insert(frame, right);
+            }
+            let state = self.state(RollRequest::Stitch {
+                panoramas: vec![id],
+            });
+            let panorama = state.panoramas.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(panorama.stitch, StitchState::Stitched);
+            state
         }
 
         fn view(&mut self, request: ViewRequest) -> PhotoView {
@@ -906,6 +935,7 @@ mod tests {
     #[test]
     fn frames_group_and_separate_by_their_numbers() {
         let mut window = window(4);
+        follow(&window);
         let state = window.state(group(&[2, 3]));
         assert_eq!(state.panoramas[0].frames, [2, 3]);
         assert_eq!(state.shown, Some(PhotoRef::Panorama(state.panoramas[0].id)));
@@ -1099,14 +1129,139 @@ mod tests {
         assert_eq!(window.call(LOOK), Err(Refusal::NotAllowed));
     }
 
+    fn follow(window: &Window) {
+        window.agent.configure(AgentConfig {
+            follow: true,
+            ..AgentConfig::default()
+        });
+    }
+
     #[test]
-    fn the_canvas_stays_while_the_user_works() {
-        let mut window = window(3);
+    fn the_canvas_follows_only_if_the_user_wants_and_does_not_work() {
+        let mut window = window(4);
+        let start = window.state(LOOK).shown;
+        window.view(view(PhotoRef::Frame(3)));
+        assert_eq!(window.state(LOOK).shown, start);
+
+        follow(&window);
         window.view(view(PhotoRef::Frame(3)));
         assert_eq!(window.state(LOOK).shown, Some(PhotoRef::Frame(3)));
-        window.follow = false;
+        let id = window.state(group(&[1, 2])).panoramas[0].id;
+        assert_eq!(window.stitch(id).shown, Some(PhotoRef::Panorama(id)));
+
+        window.user_works = true;
         window.view(view(PhotoRef::Frame(1)));
-        assert_eq!(window.state(LOOK).shown, Some(PhotoRef::Frame(3)));
+        assert_eq!(window.state(LOOK).shown, Some(PhotoRef::Panorama(id)));
+    }
+
+    #[test]
+    fn agents_work_on_other_photos_while_the_user_looks_at_a_frame() {
+        let mut window = window(5);
+        let shown = window.workbench.roll().images()[4].id;
+        window.workbench.select_image(shown).unwrap();
+
+        let id = window.state(group(&[1, 2])).panoramas[0].id;
+        window.stitch(id);
+        let invert = EditChange {
+            invert: Some(true),
+            ..EditChange::default()
+        };
+        window.adjust(invert, CropChange::Keep).unwrap();
+        window.view(view(PhotoRef::Panorama(id)));
+        window.state(RollRequest::Remove { frames: vec![3] });
+        let new = "/scans/new.png";
+        let mut images = window.repo.images.lock().unwrap();
+        let scan = images["image-0.png"].clone();
+        images.insert(new.to_owned(), scan);
+        drop(images);
+        let state = window.state(RollRequest::Import {
+            paths: vec![new.into()],
+            roll_name: None,
+        });
+        assert_eq!(state.frames.len(), 5);
+
+        let photo = RollItem::Single(shown);
+        assert_eq!(window.workbench.shown_photo(), Some(photo));
+        assert_eq!(window.workbench.active_panorama(), None);
+        assert!(!window.workbench.current_edits().invert);
+    }
+
+    #[test]
+    fn agents_work_on_other_photos_while_the_user_looks_at_a_panorama() {
+        let mut window = window(6);
+        let ids: Vec<_> = window
+            .workbench
+            .roll()
+            .images()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        let own = window.workbench.group_frames(&ids[..2]).unwrap();
+        // Before and after it is stitched.
+        for stitched in [false, true] {
+            if stitched {
+                window.stitch(own.0);
+            }
+            window.workbench.select_panorama(own).unwrap();
+            let photo = Some(RollItem::Panorama(own));
+            window.state(group(&[3, 4]));
+            assert_eq!(window.workbench.shown_photo(), photo);
+            window.state(RollRequest::Ungroup { frames: vec![3, 4] });
+            window.state(RollRequest::Remove { frames: vec![5] });
+            assert_eq!(window.workbench.shown_photo(), photo);
+        }
+        let other = window.state(group(&[3, 4])).panoramas[1].id;
+        window.stitch(other);
+        assert_eq!(
+            window.workbench.shown_photo(),
+            Some(RollItem::Panorama(own))
+        );
+    }
+
+    #[test]
+    fn a_stitch_of_an_agent_does_not_replace_a_frame_of_that_panorama() {
+        let mut window = window(3);
+        let shown = window.workbench.roll().images()[0].id;
+        window.workbench.select_image(shown).unwrap();
+        let id = window.state(group(&[1, 2])).panoramas[0].id;
+        // The commands of the user work on the panorama of the frame.
+        assert_eq!(window.workbench.active_panorama(), Some(PanoramaId(id)));
+        window.stitch(id);
+        let photo = RollItem::Single(shown);
+        assert_eq!(window.workbench.shown_photo(), Some(photo));
+
+        // The stitch of the user still shows its result.
+        let Window {
+            workbench,
+            jobs,
+            agent,
+            ..
+        } = &mut window;
+        jobs.stitch(workbench);
+        while !jobs.is_idle(workbench) {
+            jobs.poll(workbench);
+            agent.serve(workbench, jobs, false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let active = workbench.active_panorama().map(RollItem::Panorama);
+        assert!(active.is_some());
+        assert_eq!(workbench.shown_photo(), active);
+    }
+
+    #[test]
+    fn the_canvas_moves_on_when_an_agent_removes_its_photo() {
+        let mut window = window(3);
+        let ids: Vec<_> = window
+            .workbench
+            .roll()
+            .images()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        window.workbench.select_image(ids[1]).unwrap();
+        window.state(RollRequest::Remove { frames: vec![2] });
+        let first = RollItem::Single(ids[0]);
+        assert_eq!(window.workbench.shown_photo(), Some(first));
     }
 
     #[test]

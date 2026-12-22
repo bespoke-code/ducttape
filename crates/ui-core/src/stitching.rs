@@ -309,7 +309,7 @@ impl Workbench {
         work.state = StitchState::Stitched;
         self.unreadable_previews
             .retain(|(item, _)| *item != RollItem::Panorama(id));
-        if self.active.is_none() || self.active == Some(id) {
+        if !self.canvas_held && (self.active.is_none() || self.active == Some(id)) {
             self.active = Some(id);
             self.preview_target = PreviewTarget::Stitched;
         }

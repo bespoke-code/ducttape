@@ -32,6 +32,8 @@ Crop the film border first, because it changes the tone range.
 the panorama. These tools cannot remove them, so tell the user.
 - The film base and the arrangement of frames by hand are for the user. If a panorama does not \
 stitch, tell the user to use Rough Arrange in the window.
+- The user can work on one photo while you work on the others. on_canvas in get_roll is the \
+photo that the user looks at. If the user keeps a photo for themself, do not change it.
 - Source scans are never changed.";
 
 /// The definitions for `tools/list`, always in this order.
