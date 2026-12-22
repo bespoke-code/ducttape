@@ -62,27 +62,29 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
 
-      - name: Restore the build cache
-        id: cache
-        uses: actions/cache/restore@v6
+      # The tests run for seconds, so optimized dependencies cost more than they save.
+      - name: Use fast build settings
+        run: |
+          cat >> ~/.cargo/config.toml <<'EOF'
+          [profile.dev]
+          debug = false
+          [profile.dev.package."*"]
+          opt-level = 0
+          debug = false
+          [profile.test]
+          debug = false
+          EOF
+
+      # Every pull request can read the cache of main, and its own.
+      - name: Cache the build
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ matrix.task }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ matrix.task }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.github/workflows/ci.yml') }}
           restore-keys: ${{ matrix.task }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-
 
       - name: Run just ${{ matrix.task }}
         run: just ${{ matrix.task }}
-
-      # Pull requests can read the cache of main, but not each other's.
-      - name: Save the build cache
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
