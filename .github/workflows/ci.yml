@@ -22,7 +22,7 @@ env:
 
 jobs:
   format:
-    name: Format
+    name: Code formatting
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,7 +32,7 @@ jobs:
       - run: just fmt-check
 
   check:
-    name: ${{ matrix.task }} (${{ matrix.os }})
+    name: ${{ matrix.title }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -40,6 +40,11 @@ jobs:
       matrix:
         task: [lint, test]
         os: [ubuntu-latest, macos-latest]
+        include:
+          - { task: lint, title: Clippy lint }
+          - { task: test, title: Unit and integration tests }
+          - { os: ubuntu-latest, platform: Linux x86-64 }
+          - { os: macos-latest, platform: macOS ARM }
     steps:
       - uses: actions/checkout@v7
 
