@@ -145,9 +145,9 @@ impl DucttapeApp {
         }
 
         let trailing_width = if cfg!(target_os = "macos") {
-            220.0
-        } else {
             260.0
+        } else {
+            300.0
         };
         let trailing = egui::Rect::from_min_max(
             egui::pos2(full.right() - trailing_width, full.top()),
@@ -194,6 +194,8 @@ impl DucttapeApp {
                         chosen = Some(Command::ShowOriginal);
                     }
                 });
+                ui.add_space(6.0);
+                self.agent_button(ui);
             })
             .response
         });

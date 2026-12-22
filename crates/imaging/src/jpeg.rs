@@ -1,4 +1,47 @@
-//! Reads the encoder quality from a JPEG without decoding its pixels.
+//! JPEG pictures in memory, and the encoder quality of a JPEG read without
+//! decoding its pixels.
+
+use image::codecs::jpeg::JpegEncoder;
+use image::ExtendedColorType;
+use stitch_domain::{CoreError, CoreResult, PhotoEncoder, RgbaImage};
+
+/// Encodes pictures for the screen of someone else, small and without
+/// metadata.
+#[derive(Clone, Copy, Debug)]
+pub struct JpegPictures {
+    pub quality: u8,
+}
+
+impl Default for JpegPictures {
+    fn default() -> Self {
+        Self { quality: 85 }
+    }
+}
+
+impl PhotoEncoder for JpegPictures {
+    fn encode(&self, picture: &RgbaImage) -> CoreResult<Vec<u8>> {
+        let rgb: Vec<u8> = picture
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
+            .collect();
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, self.quality)
+            .encode(
+                &rgb,
+                picture.width(),
+                picture.height(),
+                ExtendedColorType::Rgb8,
+            )
+            .map_err(|error| CoreError::Encode {
+                name: "picture".to_owned(),
+                message: error.to_string(),
+            })?;
+        Ok(bytes)
+    }
+}
 
 /// Luminance quantization table from ITU-T T.81, Annex K.1.
 #[rustfmt::skip]
@@ -128,6 +171,19 @@ fn luma_table(payload: &[u8]) -> Option<[u8; 64]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_encodes_to_a_jpeg_of_its_size() {
+        let picture = RgbaImage::filled(60, 40, [200, 100, 50, 255]);
+        let bytes = JpegPictures::default().encode(&picture).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (60, 40));
+        let pixel = decoded.get_pixel(30, 20).0;
+        assert!(pixel
+            .iter()
+            .zip([200u8, 100, 50])
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 4));
+    }
     use image::codecs::jpeg::JpegEncoder;
     use image::{ExtendedColorType, RgbImage};
 

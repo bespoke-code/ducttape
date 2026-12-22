@@ -216,3 +216,8 @@ pub(crate) fn small_panorama() -> StitchResult {
         diagnostics: stitch_domain::StitchDiagnostics::default(),
     }
 }
+
+/// The unedited preview of the photo on the canvas.
+pub(crate) fn shown_unedited(workbench: &Workbench) -> Option<PreviewInfo> {
+    workbench.unedited_preview(workbench.shown_photo()?)
+}

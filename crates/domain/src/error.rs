@@ -26,6 +26,9 @@ pub enum CoreError {
     #[error("the name '{0}' is not valid")]
     InvalidName(String),
 
+    #[error("{0}")]
+    InvalidValue(String),
+
     #[error("invalid image: {0}")]
     InvalidImage(String),
 

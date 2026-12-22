@@ -16,10 +16,22 @@ pub const ENVIRONMENT_PREFIX: &str = "DUCTTAPE_";
 const MEBIBYTE: u64 = 1 << 20;
 
 /// All settings of the application.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppConfig {
     pub memory: MemoryConfig,
     pub scan: ScanConfig,
+    /// Agents on this computer may work on the open roll.
+    pub allow_agents: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            memory: MemoryConfig::default(),
+            scan: ScanConfig::default(),
+            allow_agents: true,
+        }
+    }
 }
 
 /// How much memory the roll may use.
@@ -186,6 +198,7 @@ impl AppConfig {
                 .max_size
                 .map_or_else(|| NONE.to_owned(), |size| size.to_string()),
             "thumbnail_size" => self.scan.thumbnail_size.to_string(),
+            "allow_agents" => self.allow_agents.to_string(),
             _ => unreachable!("unknown key {key}"),
         }
     }
@@ -220,19 +233,26 @@ impl AppConfig {
                 };
             }
             "thumbnail_size" => self.scan.thumbnail_size = number(value, 64..=1024)?,
+            "allow_agents" => {
+                self.allow_agents = value
+                    .to_ascii_lowercase()
+                    .parse()
+                    .map_err(|_| format!("{value:?} is not true or false"))?;
+            }
             _ => return Err(format!("unknown key {key}")),
         }
         Ok(())
     }
 }
 
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "memory_limit_mb",
     "preview_size",
     "preview_share_percent",
     "parallel_imports",
     "scan_max_size",
     "thumbnail_size",
+    "allow_agents",
 ];
 const AUTOMATIC: &str = "auto";
 const NONE: &str = "none";

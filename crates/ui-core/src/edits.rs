@@ -1,9 +1,8 @@
 //! Edits of frames and panoramas.
 
 use stitch_domain::edit::Flip;
-use stitch_domain::{CropSelection, EditSettings, ImageId};
+use stitch_domain::{CropSelection, EditSettings, ImageId, RollItem};
 
-use crate::view::PreviewTarget;
 use crate::workbench::{plural, Workbench};
 
 impl Workbench {
@@ -19,14 +18,22 @@ impl Workbench {
         self.edits.get(&id).cloned().unwrap_or_default()
     }
 
-    pub fn current_edits(&self) -> EditSettings {
-        match self.preview_target {
-            PreviewTarget::Stitched => self
-                .active_work()
+    /// The edits of a photo, on the canvas or not.
+    pub fn photo_edits(&self, photo: RollItem) -> EditSettings {
+        match photo {
+            RollItem::Panorama(id) => self
+                .work
+                .get(&id)
                 .map(|work| work.edits.clone())
                 .unwrap_or_default(),
-            PreviewTarget::Image(id) => self.edits(id),
+            RollItem::Single(id) => self.edits(id),
         }
+    }
+
+    pub fn current_edits(&self) -> EditSettings {
+        self.shown_photo()
+            .map(|photo| self.photo_edits(photo))
+            .unwrap_or_default()
     }
 
     pub fn show_edits(&self) -> bool {
@@ -67,11 +74,12 @@ impl Workbench {
         self.bump_revision();
     }
 
-    pub fn update_current_edits(&mut self, settings: EditSettings) {
-        match self.preview_target {
-            PreviewTarget::Stitched => {
+    /// Changes the edits of a photo, on the canvas or not.
+    pub fn update_photo_edits(&mut self, photo: RollItem, settings: EditSettings) {
+        match photo {
+            RollItem::Panorama(id) => {
                 let mut settings = settings.sanitized();
-                let Some(work) = self.active_work_mut() else {
+                let Some(work) = self.work.get_mut(&id) else {
                     return;
                 };
                 if work.edits.rotation != settings.rotation {
@@ -82,7 +90,13 @@ impl Workbench {
                     self.bump_revision();
                 }
             }
-            PreviewTarget::Image(id) => self.update_edits(id, settings),
+            RollItem::Single(id) => self.update_edits(id, settings),
+        }
+    }
+
+    pub fn update_current_edits(&mut self, settings: EditSettings) {
+        if let Some(photo) = self.shown_photo() {
+            self.update_photo_edits(photo, settings);
         }
     }
 
@@ -148,18 +162,26 @@ impl Workbench {
         Some(CropSelection::of_crop(crop, self.oriented_size()?))
     }
 
-    /// Crops the current photo to `selection`. A selection smaller than
-    /// the minimum crop keeps the crop as it is.
-    pub fn apply_crop(&mut self, selection: CropSelection) {
+    /// Crops a photo to `selection`. A selection smaller than the minimum
+    /// crop keeps the crop as it is and returns false.
+    pub fn crop_photo(&mut self, photo: RollItem, selection: CropSelection) -> bool {
         let Some(crop) = self
-            .oriented_size()
+            .photo_oriented_size(photo)
             .and_then(|size| selection.to_crop(size))
         else {
-            return;
+            return false;
         };
-        let mut edits = self.current_edits();
+        let mut edits = self.photo_edits(photo);
         edits.crop = Some(crop);
-        self.update_current_edits(edits);
+        self.update_photo_edits(photo, edits);
+        true
+    }
+
+    /// Crops the current photo to `selection`, like [`Self::crop_photo`].
+    pub fn apply_crop(&mut self, selection: CropSelection) {
+        if let Some(photo) = self.shown_photo() {
+            self.crop_photo(photo, selection);
+        }
     }
 
     /// Turns the current photo to `view_rotation` degrees as the viewer
@@ -203,7 +225,7 @@ impl Workbench {
 mod tests {
     use std::sync::Arc;
 
-    use stitch_domain::{CropRect, EditSettings, PhotoMetadata, RgbaImage, StitchResult};
+    use stitch_domain::{CropRect, EditSettings, PhotoMetadata, RgbaImage, RollItem, StitchResult};
 
     use crate::fixtures::*;
     use crate::*;
@@ -490,5 +512,74 @@ mod tests {
         let mut empty = Workbench::new();
         assert!(!empty.flip_crop(&mut selection, Flip::Vertical));
         assert!(!empty.turn_crop(&mut selection, 90.0));
+    }
+
+    #[test]
+    fn a_photo_off_the_canvas_takes_edits_and_the_canvas_stays() {
+        let repo = repo_with(4);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 4);
+        let ids = frame_ids(&workbench);
+        let panorama = workbench.group_frames(&ids[..2]).unwrap();
+        workbench.begin_stitch_panorama(panorama).unwrap();
+        workbench.finish_stitch(StitchResult {
+            image: Arc::new(RgbaImage::filled(64, 30, [10, 20, 30, 255])),
+            ..small_panorama()
+        });
+        workbench.select_image(ids[3]).unwrap();
+        let shown = workbench.current_edits();
+        let half = CropSelection {
+            left: 0.0,
+            top: 0.0,
+            right: 0.5,
+            bottom: 1.0,
+        };
+        for photo in [RollItem::Panorama(panorama), RollItem::Single(ids[2])] {
+            let (width, height) = workbench.photo_oriented_size(photo).unwrap();
+            workbench.update_photo_edits(
+                photo,
+                EditSettings {
+                    invert: true,
+                    ..EditSettings::default()
+                },
+            );
+            assert!(workbench.crop_photo(photo, half));
+            let edits = workbench.photo_edits(photo);
+            assert!(edits.invert);
+            let crop = edits.crop.unwrap();
+            assert_eq!((crop.width, crop.height), (width / 2, height));
+            assert!(!workbench.crop_photo(photo, CropSelection { right: 0.0, ..half }));
+            assert_eq!(workbench.photo_edits(photo).crop, Some(crop));
+            workbench.update_photo_metadata(
+                photo,
+                PhotoMetadata {
+                    film: "Kodak Portra 400".to_owned(),
+                    ..PhotoMetadata::default()
+                },
+            );
+            assert_eq!(workbench.photo_metadata(photo).film, "Kodak Portra 400");
+        }
+        assert_eq!(workbench.shown_photo(), Some(RollItem::Single(ids[3])));
+        assert_eq!(workbench.current_edits(), shown);
+        assert!(workbench.current_metadata().film.is_empty());
+        assert!(!workbench.edits(ids[0]).invert);
+    }
+
+    #[test]
+    fn the_film_base_comes_from_the_edge_of_the_asked_photo() {
+        let (mut workbench, id) = workbench_with_frame(
+            "negative.png",
+            RgbaImage::from_fn(100, 60, |x, y| {
+                if x < 5 || y < 5 || x >= 95 || y >= 55 {
+                    [190, 140, 100, 255]
+                } else {
+                    [20, 20, 20, 255]
+                }
+            }),
+        );
+        let photo = RollItem::Single(id);
+        assert_eq!(workbench.suggest_film_base(photo), Some([190, 140, 100]));
+        workbench.remove_image(id).unwrap();
+        assert_eq!(workbench.suggest_film_base(photo), None);
     }
 }

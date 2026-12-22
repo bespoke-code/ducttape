@@ -11,6 +11,7 @@ stitch-domain.workspace = true
 log.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
+thiserror.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -370,15 +370,6 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn active_work(&self) -> Option<&PanoramaWork> {
-        self.active.and_then(|id| self.work.get(&id))
-    }
-
-    pub(crate) fn active_work_mut(&mut self) -> Option<&mut PanoramaWork> {
-        let id = self.active?;
-        self.work.get_mut(&id)
-    }
-
     /// Frames shown in Rough Arrange: the active panorama, or the whole roll
     /// while it has no panorama.
     pub fn arrange_frames(&self) -> Vec<ImageId> {
@@ -641,7 +632,7 @@ mod tests {
             "the workbench keeps no full image"
         );
         assert_eq!(files(), 1);
-        let preview = workbench.unedited_preview().unwrap();
+        let preview = shown_unedited(&workbench).unwrap();
         assert_eq!(preview.size, (5000, 40));
         assert!(preview.image.width() < 5000);
         assert_eq!(
@@ -652,7 +643,7 @@ mod tests {
         // Without its preview in memory, the panorama shows its thumbnail
         // and never reads the file itself.
         workbench.set_preview_size(1024);
-        let thumbnail = workbench.unedited_preview().unwrap();
+        let thumbnail = shown_unedited(&workbench).unwrap();
         assert_eq!(thumbnail.image.width(), 320);
         assert_eq!(thumbnail.size, (5000, 40));
         let (item, scan, size) = workbench.pending_preview().unwrap();
@@ -661,7 +652,7 @@ mod tests {
         assert!(workbench.pending_preview().is_none());
         scan.preview(size).unwrap();
         workbench.preview_ready(item);
-        assert_eq!(workbench.unedited_preview().unwrap().image.width(), 1024);
+        assert_eq!(shown_unedited(&workbench).unwrap().image.width(), 1024);
         drop(scan);
 
         stitch_on_disk(&mut workbench, a);
@@ -705,7 +696,7 @@ mod tests {
                 ..EditSettings::default()
             },
         );
-        let preview = workbench.unedited_preview().unwrap();
+        let preview = shown_unedited(&workbench).unwrap();
         assert_eq!((preview.image.width(), preview.image.height()), (30, 40));
         let job = workbench.begin_stitch().unwrap();
         assert_eq!(job.rotations, vec![90.0, 0.0]);

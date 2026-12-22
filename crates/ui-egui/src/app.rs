@@ -10,7 +10,7 @@ use stitch_application::{FileService, RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake, Workbench,
+    Agent, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake, Workbench,
     WorkbenchStatus,
 };
 
@@ -43,12 +43,14 @@ pub struct Services {
     pub files: FileService,
     /// Gives freed image memory back to the system. Runs on the UI thread.
     pub release_memory: Wake,
+    pub agent: Agent,
 }
 
 /// The egui application shell.
 pub struct DucttapeApp {
     pub(crate) workbench: Workbench,
     pub(crate) jobs: Jobs,
+    pub(crate) agent: Agent,
     pub(crate) dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     pub(crate) folder_for_export: bool,
@@ -94,10 +96,11 @@ impl eframe::App for DucttapeApp {
         self.settings.finish_saving();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.follow_full_screen(&ctx);
-        let polled = self.jobs.poll(&mut self.workbench);
+    /// Runs before each `ui`, and also while the window is hidden, so that a
+    /// batch goes on in a minimized window.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut polled = self.jobs.poll(&mut self.workbench);
+        self.serve_agents(ctx, &mut polled);
         if polled.import_started {
             self.close_arrange();
         }
@@ -109,6 +112,11 @@ impl eframe::App for DucttapeApp {
                 ReplaceAlert::new(self.workbench.roll_folder_name(), polled.files_to_replace);
             self.replace_alert = Some((alert, export));
         }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.follow_full_screen(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -139,6 +147,7 @@ impl eframe::App for DucttapeApp {
         self.arrange_window(&ctx);
         self.settings_window(&ctx);
         self.error_alert(&ctx);
+        self.agent_alert(&ctx);
 
         let roll_name = self.workbench.roll_name().to_owned();
         let folder_name = self.workbench.roll_folder_name();
@@ -292,6 +301,7 @@ impl DucttapeApp {
             stitch,
             files,
             release_memory,
+            agent,
         } = services;
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
             let renderer = PreviewRenderer::new(&state.device, state.target_format, 1);
@@ -316,6 +326,7 @@ impl DucttapeApp {
         Self {
             workbench,
             jobs,
+            agent,
             dialog: FileDialog::new(FilePanel::new(files, wake)),
             folder_for_export: false,
             thumbnails: HashMap::new(),
@@ -539,6 +550,16 @@ impl DucttapeApp {
                 open = !sheet::window_title(ui, "Settings");
                 if self.settings.memory_section(ui) {
                     self.apply_settings();
+                }
+                ui.add_space(8.0);
+                ui.strong("Agents");
+                let allow = &mut self.settings.config.allow_agents;
+                if ui
+                    .checkbox(allow, "Allow agents")
+                    .on_hover_text("Agents on this computer can work on the open roll")
+                    .changed()
+                {
+                    self.settings.save();
                 }
                 ui.add_space(8.0);
                 ui.strong("Advanced");

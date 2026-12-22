@@ -131,6 +131,11 @@ pub trait ImageRepository: Send + Sync {
     }
 }
 
+/// Turns a picture into the bytes of a JPEG file, without a file.
+pub trait PhotoEncoder: Send + Sync {
+    fn encode(&self, picture: &RgbaImage) -> CoreResult<Vec<u8>>;
+}
+
 /// Keeps full-size panoramas out of memory.
 pub trait PanoramaStore: Send + Sync {
     /// Stores `panorama` and returns where to load it from. It is deleted

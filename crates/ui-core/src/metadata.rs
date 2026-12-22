@@ -1,8 +1,7 @@
 //! Descriptive metadata of frames and panoramas.
 
-use stitch_domain::{ImageId, PhotoMetadata};
+use stitch_domain::{ImageId, PhotoMetadata, RollItem};
 
-use crate::view::PreviewTarget;
 use crate::workbench::{plural, Workbench};
 
 /// Camera and lens the user entered, carried over to new images because
@@ -37,15 +36,23 @@ impl Workbench {
         self.metadata.get(&id).cloned().unwrap_or_default()
     }
 
-    /// Metadata for the current preview: the panorama or the selected frame.
-    pub fn current_metadata(&self) -> PhotoMetadata {
-        match self.preview_target {
-            PreviewTarget::Stitched => self
-                .active_work()
+    /// The metadata of a photo, on the canvas or not.
+    pub fn photo_metadata(&self, photo: RollItem) -> PhotoMetadata {
+        match photo {
+            RollItem::Panorama(id) => self
+                .work
+                .get(&id)
                 .map(|work| work.metadata.clone())
                 .unwrap_or_default(),
-            PreviewTarget::Image(id) => self.image_metadata(id),
+            RollItem::Single(id) => self.image_metadata(id),
         }
+    }
+
+    /// Metadata for the current preview: the panorama or the selected frame.
+    pub fn current_metadata(&self) -> PhotoMetadata {
+        self.shown_photo()
+            .map(|photo| self.photo_metadata(photo))
+            .unwrap_or_default()
     }
 
     pub(crate) fn update_image_metadata(&mut self, id: ImageId, metadata: PhotoMetadata) {
@@ -58,17 +65,24 @@ impl Workbench {
         }
     }
 
-    pub fn update_current_metadata(&mut self, metadata: PhotoMetadata) {
-        match self.preview_target {
-            PreviewTarget::Stitched => {
+    /// Changes the metadata of a photo, on the canvas or not.
+    pub fn update_photo_metadata(&mut self, photo: RollItem, metadata: PhotoMetadata) {
+        match photo {
+            RollItem::Panorama(id) => {
                 let metadata = metadata.bounded();
-                let Some(work) = self.active_work_mut() else {
+                let Some(work) = self.work.get_mut(&id) else {
                     return;
                 };
                 let previous = std::mem::replace(&mut work.metadata, metadata.clone());
                 self.remember_gear(&previous, &metadata);
             }
-            PreviewTarget::Image(id) => self.update_image_metadata(id, metadata),
+            RollItem::Single(id) => self.update_image_metadata(id, metadata),
+        }
+    }
+
+    pub fn update_current_metadata(&mut self, metadata: PhotoMetadata) {
+        if let Some(photo) = self.shown_photo() {
+            self.update_photo_metadata(photo, metadata);
         }
     }
 

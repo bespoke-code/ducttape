@@ -1,5 +1,6 @@
 //! Native entry point: reads the settings and wires the production adapters
-//! into the egui shell.
+//! into the egui shell. `ducttape mcp` opens no window: it connects an agent
+//! to the window that is open.
 
 use std::sync::Arc;
 
@@ -8,8 +9,10 @@ use stitch_application::{
 };
 use stitch_imaging::{
     automatic_memory_limit, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
+    JpegPictures,
 };
-use stitch_storage::{ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
+use stitch_storage::{AgentSocket, ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
+use stitch_ui_core::agent_channel;
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
@@ -23,6 +26,11 @@ fn main() -> eframe::Result<()> {
 
     let initial_paths: Vec<std::path::PathBuf> =
         std::env::args_os().skip(1).map(Into::into).collect();
+    let agent_socket = AgentSocket::locate();
+    if initial_paths == [std::path::Path::new("mcp")] {
+        run_mcp(agent_socket);
+        return Ok(());
+    }
 
     // Held until the app exits; dropping it removes the cache directory.
     let _cache = match CacheDir::create() {
@@ -74,12 +82,6 @@ fn main() -> eframe::Result<()> {
     );
 
     let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
-    let services = Services {
-        roll: roll_service,
-        stitch: stitch_service,
-        files,
-        release_memory: Arc::new(release_free_memory),
-    };
     let SystemFonts { interface, symbols } = SystemFonts::load();
     let fonts = Fonts { interface, symbols };
 
@@ -105,17 +107,57 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    // Held until the app exits; dropping it removes the socket.
+    let open_socket = agent_socket.and_then(|socket| {
+        socket
+            .open()
+            .inspect_err(|error| log::warn!("agents cannot reach this window: {error}"))
+            .ok()
+    });
+    let agent_listener = open_socket
+        .as_ref()
+        .and_then(|socket| socket.listener.try_clone().ok());
+
     eframe::run_native(
         "ducttape",
         options,
         Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let (agent, door) = agent_channel(
+                Arc::new(move || ctx.request_repaint()),
+                Arc::new(JpegPictures::default()),
+            );
+            if let Some(listener) = agent_listener {
+                stitch_agent::serve(listener, Arc::new(door));
+            }
             Ok(Box::new(DucttapeApp::new(
                 cc,
-                services,
+                Services {
+                    roll: roll_service,
+                    stitch: stitch_service,
+                    files,
+                    release_memory: Arc::new(release_free_memory),
+                    agent,
+                },
                 settings,
                 fonts,
                 initial_paths,
             )))
         }),
     )
+}
+
+/// Serves an agent on standard input and output until it leaves.
+fn run_mcp(socket: Option<AgentSocket>) {
+    let connect = move || {
+        socket
+            .as_ref()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?
+            .connect()
+    };
+    if let Err(error) =
+        stitch_agent::run_bridge(std::io::stdin().lock(), std::io::stdout(), connect)
+    {
+        log::warn!("the agent left: {error}");
+    }
 }

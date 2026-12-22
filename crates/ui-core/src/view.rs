@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+pub use stitch_application::StitchState;
 use stitch_domain::{ImageId, PanoramaId, RgbaImage, RollItem, StitchStage};
 
 /// What the preview viewport is currently showing.
@@ -42,18 +43,6 @@ impl WorkbenchStatus {
             Self::Busy { .. } | Self::Loading { .. } | Self::Exporting { .. }
         )
     }
-}
-
-/// Where a panorama is in the stitching process.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum StitchState {
-    #[default]
-    NotStitched,
-    Queued,
-    Stitching,
-    Stitched,
-    /// The message is for logs and the debug view only.
-    Failed(String),
 }
 
 /// A frame as the sidebar shows it.

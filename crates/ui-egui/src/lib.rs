@@ -5,6 +5,7 @@
 //! preview goes through [`stitch_renderer_wgpu::PreviewRenderer`] inside an
 //! egui-wgpu paint callback.
 
+mod agent;
 mod app;
 mod arrange;
 mod canvas;

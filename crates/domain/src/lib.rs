@@ -12,6 +12,7 @@
 //!
 //! Nothing in this crate may depend on an adapter.
 
+pub mod change;
 pub mod edit;
 pub mod error;
 pub mod features;
@@ -26,6 +27,7 @@ pub mod roll;
 pub mod scan;
 pub mod stitch;
 
+pub use change::{ChannelLevelsChange, CropChange, EditChange, MetadataChange};
 pub use edit::{
     normalized_rotation, rotation_is_identity, sample_color, suggest_film_base, ChannelLevels,
     CropRect, CropSelection, CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve,
@@ -41,8 +43,8 @@ pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
     HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, NoProgress, PanoramaStore,
-    Places, ProgressSink, SaveOptions, SharedCompositor, SharedEstimator, SharedExtractor,
-    SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
+    PhotoEncoder, Places, ProgressSink, SaveOptions, SharedCompositor, SharedEstimator,
+    SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{
