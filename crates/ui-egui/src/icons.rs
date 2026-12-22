@@ -30,6 +30,7 @@ pub(crate) enum Icon {
     ZoomOut,
     Fit,
     Menu,
+    Agent,
 }
 
 const BUTTON_SIZE: Vec2 = vec2(32.0, 28.0);
@@ -198,6 +199,22 @@ pub(crate) fn shapes(rect: Rect, icon: Icon, color: Color32) -> Vec<Shape> {
             g.seg((2.5, 4.0), (13.5, 4.0));
             g.seg((2.5, 8.0), (13.5, 8.0));
             g.seg((2.5, 12.0), (13.5, 12.0));
+        }
+        Icon::Agent => {
+            // Two four-pointed stars.
+            for (x, y, tip) in [(6.5, 9.0, 5.0), (12.5, 3.5, 2.5)] {
+                let waist = tip * 0.25;
+                g.closed(&[
+                    (x, y - tip),
+                    (x + waist, y - waist),
+                    (x + tip, y),
+                    (x + waist, y + waist),
+                    (x, y + tip),
+                    (x - waist, y + waist),
+                    (x - tip, y),
+                    (x - waist, y - waist),
+                ]);
+            }
         }
         Icon::Warning => {
             g.circle(8.0, 8.0, 6.5);
@@ -396,6 +413,7 @@ mod tests {
         Icon::ZoomOut,
         Icon::Fit,
         Icon::Menu,
+        Icon::Agent,
     ];
 
     #[test]

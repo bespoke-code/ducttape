@@ -1,6 +1,10 @@
 //! Native entry point: reads the settings and wires the production adapters
-//! into the egui shell.
+//! into the egui shell. `ducttape mcp` opens no window: it connects
+//! an agent to the window that is open.
 
+mod mcp;
+
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use stitch_application::{
@@ -8,8 +12,10 @@ use stitch_application::{
 };
 use stitch_imaging::{
     automatic_memory_limit, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
+    JpegPictures,
 };
-use stitch_storage::{ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
+use stitch_storage::{AgentSocket, ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
+use stitch_ui_core::agent_channel;
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
@@ -18,11 +24,17 @@ use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn main() -> eframe::Result<()> {
+fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let initial_paths: Vec<std::path::PathBuf> =
-        std::env::args_os().skip(1).map(Into::into).collect();
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let agent_socket = AgentSocket::locate();
+    if let [first, rest @ ..] = arguments.as_slice() {
+        if first == "mcp" {
+            return mcp::run(rest, agent_socket);
+        }
+    }
+    let initial_paths: Vec<std::path::PathBuf> = arguments.into_iter().map(Into::into).collect();
 
     // Held until the app exits; dropping it removes the cache directory.
     let _cache = match CacheDir::create() {
@@ -74,12 +86,6 @@ fn main() -> eframe::Result<()> {
     );
 
     let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
-    let services = Services {
-        roll: roll_service,
-        stitch: stitch_service,
-        files,
-        release_memory: Arc::new(release_free_memory),
-    };
     let SystemFonts { interface, symbols } = SystemFonts::load();
     let fonts = Fonts { interface, symbols };
 
@@ -105,17 +111,50 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    // Held until the app exits; dropping it removes the socket.
+    let open_socket = agent_socket.and_then(|socket| {
+        socket
+            .open()
+            .inspect_err(|error| log::warn!("agents cannot reach this window: {error}"))
+            .ok()
+    });
+    let agent_config = settings.config.agents;
+    let agent_listener = open_socket
+        .as_ref()
+        .and_then(|socket| socket.listener.try_clone().ok());
+
+    let result = eframe::run_native(
         "ducttape",
         options,
         Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+
+            let (agent, door) = agent_channel(
+                agent_config,
+                Arc::new(move || ctx.request_repaint()),
+                Arc::new(JpegPictures),
+            );
+            if let Some(listener) = agent_listener {
+                stitch_agent::serve(listener, Arc::new(door));
+            }
             Ok(Box::new(DucttapeApp::new(
                 cc,
-                services,
+                Services {
+                    roll: roll_service,
+                    stitch: stitch_service,
+                    files,
+                    release_memory: Arc::new(release_free_memory),
+                    agent,
+                },
                 settings,
                 fonts,
                 initial_paths,
             )))
         }),
-    )
+    );
+    if let Err(error) = result {
+        log::error!("the window did not open: {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }

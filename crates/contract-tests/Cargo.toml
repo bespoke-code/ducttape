@@ -12,8 +12,11 @@ stitch-domain.workspace = true
 stitch-application.workspace = true
 stitch-vision.workspace = true
 stitch-imaging.workspace = true
+stitch-storage.workspace = true
 stitch-ui-core.workspace = true
+stitch-agent.workspace = true
 stitch-testkit.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints.rust]

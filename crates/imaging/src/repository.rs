@@ -13,7 +13,7 @@ use image::{
 };
 use stitch_domain::{
     CoreError, CoreResult, ImageLocator, ImageRepository, LoadEstimate, LoadedImage, PhotoMetadata,
-    RgbaImage, SaveOptions,
+    RgbaImage, SaveOptions, JPEG_QUALITIES,
 };
 
 use crate::jpeg::jpeg_quality;
@@ -256,7 +256,9 @@ impl FileImageRepository {
                     .iter()
                     .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                     .collect();
-                let quality = options.jpeg_quality.clamp(1, 100);
+                let quality = options
+                    .jpeg_quality
+                    .clamp(*JPEG_QUALITIES.start(), *JPEG_QUALITIES.end());
                 let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
                 encode_with_exif(
                     encoder,

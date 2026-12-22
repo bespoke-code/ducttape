@@ -26,10 +26,13 @@ pub struct LoadedImage {
 /// JPEG quality of an export unless the user picks another.
 pub const DEFAULT_JPEG_QUALITY: u8 = 95;
 
+/// The JPEG qualities, from the smallest file to the best picture.
+pub const JPEG_QUALITIES: std::ops::RangeInclusive<u8> = 1..=100;
+
 /// Encoder settings for an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SaveOptions {
-    /// JPEG quality in `1..=100`. Ignored by other formats.
+    /// JPEG quality in [`JPEG_QUALITIES`]. Ignored by other formats.
     pub jpeg_quality: u8,
 }
 
@@ -129,6 +132,12 @@ pub trait ImageRepository: Send + Sync {
         let _ = folder;
         Ok(())
     }
+}
+
+/// Turns a picture into the bytes of a JPEG file, without a file.
+pub trait PhotoEncoder: Send + Sync {
+    /// `quality` is one of [`JPEG_QUALITIES`].
+    fn encode(&self, picture: &RgbaImage, quality: u8) -> CoreResult<Vec<u8>>;
 }
 
 /// Keeps full-size panoramas out of memory.

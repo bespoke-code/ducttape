@@ -98,7 +98,7 @@ impl Workbench {
             import.added += 1;
         }
         let first_of_import = self.import.as_ref().is_some_and(|import| import.added == 1);
-        if first_of_import || self.selected.is_none() {
+        if (first_of_import && !self.canvas_held) || self.selected.is_none() {
             self.selected = Some(id);
             self.preview_selection();
         }

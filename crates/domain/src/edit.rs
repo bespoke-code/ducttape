@@ -4,13 +4,29 @@
 //! settings drive the preview, the histogram and exported files.
 
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 
 use rayon::prelude::*;
 
+use crate::error::{CoreError, CoreResult};
 use crate::image::RgbaImage;
+
+/// The ranges the tone controls accept.
+pub const EXPOSURE_RANGE: RangeInclusive<f32> = -6.0..=6.0;
+pub const CONTRAST_RANGE: RangeInclusive<f32> = -1.0..=1.0;
+pub const GAMMA_RANGE: RangeInclusive<f32> = 0.05..=10.0;
+pub const BLACK_RANGE: RangeInclusive<f32> = 0.0..=0.98;
+/// Smallest distance between the black and the white point.
+pub const MIN_LEVELS_SPAN: f32 = 0.01;
+/// The brightest tone, where the white point ends.
+pub const MAX_TONE: f32 = 1.0;
 
 /// Below this many pixels the thread-pool overhead outweighs the parallelism.
 const PARALLEL_PIXEL_THRESHOLD: usize = 1 << 16;
+
+fn clamp(value: f32, range: RangeInclusive<f32>) -> f32 {
+    value.clamp(*range.start(), *range.end())
+}
 
 /// Input and output range for one channel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,12 +48,12 @@ impl Default for ChannelLevels {
 
 impl ChannelLevels {
     pub fn sanitized(self) -> Self {
-        let black = self.black.clamp(0.0, 0.98);
-        let white = self.white.clamp(black + 0.01, 1.0);
+        let black = clamp(self.black, BLACK_RANGE);
+        let white = self.white.clamp(black + MIN_LEVELS_SPAN, 1.0);
         Self {
             black,
             white,
-            gamma: self.gamma.clamp(0.05, 10.0),
+            gamma: clamp(self.gamma, GAMMA_RANGE),
         }
     }
 
@@ -318,6 +334,42 @@ impl Histogram {
             .max(1.0)
     }
 
+    /// The histogram in `bins` equal steps from black to white, for red,
+    /// green and blue. Each value is the share of the photo in that step.
+    pub fn binned(&self, bins: usize) -> [Vec<f32>; 3] {
+        [&self.red, &self.green, &self.blue].map(|channel| {
+            let total = channel.iter().sum::<f32>().max(f32::MIN_POSITIVE);
+            let mut steps = vec![0.0; bins];
+            for (level, count) in channel.iter().enumerate() {
+                steps[level * bins / channel.len()] += count / total;
+            }
+            steps
+        })
+    }
+
+    /// Share of the darkest and of the brightest pixels that can be dust.
+    pub const DUST_SHARE: f32 = 0.001;
+
+    /// The darkest and the brightest tone of red, green and blue from 0 to 1,
+    /// without the share `ignored` at each end.
+    pub fn tone_range(&self, ignored: f32) -> [(f32, f32); 3] {
+        [&self.red, &self.green, &self.blue].map(|channel| {
+            let limit = channel.iter().sum::<f32>() * ignored;
+            let end = |level: fn(usize) -> usize| {
+                let mut seen = 0.0;
+                (0..channel.len())
+                    .map(level)
+                    .find(|level| {
+                        seen += channel[*level];
+                        seen > limit
+                    })
+                    .unwrap_or_default() as f32
+                    / 255.0
+            };
+            (end(|step| step), end(|step| 255 - step))
+        })
+    }
+
     fn channel_mut(&mut self, channel: usize) -> &mut [f32; 256] {
         match channel {
             0 => &mut self.red,
@@ -463,6 +515,35 @@ impl CropSelection {
             top: crop.y as f32 / height,
             right: (crop.x + crop.width) as f32 / width,
             bottom: (crop.y + crop.height) as f32 / height,
+        }
+    }
+
+    /// An error unless the edges lie in the photo and in the right order.
+    pub fn checked(self) -> CoreResult<Self> {
+        let ordered = |low: f32, high: f32| 0.0 <= low && low < high && high <= 1.0;
+        if ordered(self.left, self.right) && ordered(self.top, self.bottom) {
+            Ok(self)
+        } else {
+            Err(CoreError::InvalidValue(
+                "left must be less than right and top less than bottom, all from 0 to 1".to_owned(),
+            ))
+        }
+    }
+
+    /// The part of a photo of `size` pixels, at least one pixel large.
+    pub fn to_part(self, (width, height): (u32, u32)) -> CropRect {
+        let side = |low: f32, high: f32, length: u32| {
+            let start = ((low.clamp(0.0, 1.0) * length as f32) as u32).min(length - 1);
+            let end = (high.clamp(0.0, 1.0) * length as f32).round() as u32;
+            (start, end.saturating_sub(start).max(1))
+        };
+        let (x, width) = side(self.left, self.right, width.max(1));
+        let (y, height) = side(self.top, self.bottom, height.max(1));
+        CropRect {
+            x,
+            y,
+            width,
+            height,
         }
     }
 
@@ -653,12 +734,22 @@ impl Default for EditSettings {
 
 impl EditSettings {
     pub fn sanitized(mut self) -> Self {
-        self.exposure = self.exposure.clamp(-6.0, 6.0);
-        self.contrast = self.contrast.clamp(-1.0, 1.0);
+        self.exposure = clamp(self.exposure, EXPOSURE_RANGE);
+        self.contrast = clamp(self.contrast, CONTRAST_RANGE);
         self.levels = self.levels.sanitized();
         self.curves = self.curves.sanitized();
         self.rotation = normalized_rotation(self.rotation);
         self
+    }
+
+    /// These settings without levels and curves: they give the tones that
+    /// the black and white points of the levels select from.
+    pub fn before_levels(&self) -> Self {
+        Self {
+            levels: Levels::default(),
+            curves: Curves::default(),
+            ..self.clone()
+        }
     }
 
     pub fn is_identity(&self) -> bool {

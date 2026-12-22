@@ -341,6 +341,16 @@ impl Jobs {
         }
     }
 
+    /// True when no work runs or waits.
+    pub fn is_idle(&self, workbench: &Workbench) -> bool {
+        !workbench.is_busy()
+            && self.stitch.is_none()
+            && self.batch.is_none()
+            && self.import.is_none()
+            && self.export.is_none()
+            && self.planners.is_empty()
+    }
+
     pub fn is_importing(&self) -> bool {
         self.import.is_some()
     }
@@ -408,6 +418,11 @@ impl Jobs {
     /// Stitches every panorama that is not stitched, one after the other.
     pub fn stitch_all(&mut self, workbench: &mut Workbench) {
         let ids = workbench.unstitched_panoramas();
+        self.stitch_panoramas(workbench, ids);
+    }
+
+    /// Stitches `ids` one after the other.
+    pub fn stitch_panoramas(&mut self, workbench: &mut Workbench, ids: Vec<PanoramaId>) {
         if ids.is_empty() || workbench.is_busy() {
             return;
         }

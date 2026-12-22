@@ -1,0 +1,19 @@
+[package]
+name = "stitch-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "MCP adapter through which agents drive the open roll"
+
+[dependencies]
+stitch-domain.workspace = true
+stitch-application.workspace = true
+log.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

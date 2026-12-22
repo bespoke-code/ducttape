@@ -9,5 +9,6 @@ pub mod repository;
 
 pub use cache::CacheDir;
 pub use compositor::BilinearCompositor;
+pub use jpeg::JpegPictures;
 pub use memory::{automatic_memory_limit, release_free_memory, MAX_AUTOMATIC_LIMIT};
 pub use repository::FileImageRepository;

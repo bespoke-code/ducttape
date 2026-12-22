@@ -1,4 +1,39 @@
-//! Reads the encoder quality from a JPEG without decoding its pixels.
+//! JPEG pictures in memory, and the encoder quality of a JPEG read without
+//! decoding its pixels.
+
+use image::codecs::jpeg::JpegEncoder;
+use image::ExtendedColorType;
+use stitch_domain::{CoreError, CoreResult, PhotoEncoder, RgbaImage, JPEG_QUALITIES};
+
+/// Encodes pictures for the screen of someone else, small and without
+/// metadata.
+#[derive(Clone, Copy, Debug)]
+pub struct JpegPictures;
+
+impl PhotoEncoder for JpegPictures {
+    fn encode(&self, picture: &RgbaImage, quality: u8) -> CoreResult<Vec<u8>> {
+        let rgb: Vec<u8> = picture
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
+            .collect();
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, quality)
+            .encode(
+                &rgb,
+                picture.width(),
+                picture.height(),
+                ExtendedColorType::Rgb8,
+            )
+            .map_err(|error| CoreError::Encode {
+                name: "picture".to_owned(),
+                message: error.to_string(),
+            })?;
+        Ok(bytes)
+    }
+}
 
 /// Luminance quantization table from ITU-T T.81, Annex K.1.
 #[rustfmt::skip]
@@ -32,7 +67,7 @@ const UNZIGZAG: [u8; 64] = [
 pub(crate) fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
     let table = find_luma_table(bytes)?;
     let mut best = (0u8, u32::MAX);
-    for quality in 1..=100u8 {
+    for quality in JPEG_QUALITIES {
         let candidate = scaled_luma(quality);
         let score: u32 = table
             .iter()
@@ -47,7 +82,7 @@ pub(crate) fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
 }
 
 fn scaled_luma(quality: u8) -> [u8; 64] {
-    let quality = u32::from(quality.clamp(1, 100));
+    let quality = u32::from(quality.clamp(*JPEG_QUALITIES.start(), *JPEG_QUALITIES.end()));
     let scale = if quality < 50 {
         5000 / quality
     } else {
@@ -128,6 +163,19 @@ fn luma_table(payload: &[u8]) -> Option<[u8; 64]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_encodes_to_a_jpeg_of_its_size() {
+        let picture = RgbaImage::filled(60, 40, [200, 100, 50, 255]);
+        let bytes = JpegPictures.encode(&picture, 90).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (60, 40));
+        let pixel = decoded.get_pixel(30, 20).0;
+        assert!(pixel
+            .iter()
+            .zip([200u8, 100, 50])
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 4));
+    }
     use image::codecs::jpeg::JpegEncoder;
     use image::{ExtendedColorType, RgbImage};
 

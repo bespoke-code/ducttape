@@ -12,6 +12,8 @@ use crate::style::ACCENT;
 /// At least the largest radius, so that text never reaches into a corner.
 const MARGIN: u8 = 20;
 pub(crate) const GROUP_RADIUS: u8 = 8;
+/// Width of an alert with a short text.
+pub(crate) const ALERT_WIDTH: f32 = 288.0;
 const BUTTON_HEIGHT: u8 = 28;
 
 /// Shows `content`, `width` points wide, on a card in the center of the

@@ -1,17 +1,35 @@
-//! The Memory section of the Settings window. A change applies at once and
+//! The Memory and Agents sections of the Settings window. A change applies at once and
 //! is saved to the config file, as in macOS settings windows.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui;
 use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits};
 use stitch_ui_core::ConfigSaver;
 
-use crate::widgets::form_row;
+use crate::widgets::{form_row, plural};
 
 const LIMIT_CHOICES_MIB: [u64; 7] = [1024, 2048, 3072, 4096, 6144, 8192, 16_384];
 const PREVIEW_SIZE_CHOICES: [u32; 5] = [1024, 2048, 3072, 4096, 6144];
 const PARALLEL_IMPORT_CHOICES: [usize; 5] = [1, 2, 4, 8, 16];
+const PICTURE_SIZE_CHOICES: [u32; 5] = [768, 1024, 1280, 1600, 2048];
+const PICTURE_QUALITY_CHOICES: [u8; 4] = [60, 75, 85, 95];
+const SHEET_FRAMES_CHOICES: [usize; 4] = [12, 24, 48, 96];
+const HISTOGRAM_CHOICES: [usize; 5] = [16, 32, 64, 128, 256];
+const WORK_TIME_CHOICES: [Duration; 5] = [
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(45),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+const ANSWER_TIME_CHOICES: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+];
 
 /// The settings that the Settings window edits, and where they are saved.
 pub struct Settings {
@@ -69,19 +87,14 @@ impl Settings {
                     }
                 });
         });
-        form_row(ui, "Preview size", |ui| {
-            egui::ComboBox::from_id_salt("preview-size")
-                .selected_text(format!("{} px", memory.preview_size))
-                .show_ui(ui, |ui| {
-                    for choice in with_current(&PREVIEW_SIZE_CHOICES, Some(memory.preview_size)) {
-                        ui.selectable_value(
-                            &mut memory.preview_size,
-                            choice,
-                            format!("{choice} px"),
-                        );
-                    }
-                });
-        });
+        choice_row(
+            ui,
+            "Preview size",
+            "Longest side of the previews in memory",
+            &mut memory.preview_size,
+            &PREVIEW_SIZE_CHOICES,
+            |size| format!("{size} px"),
+        );
         form_row(ui, "Imports", |ui| {
             egui::ComboBox::from_id_salt("parallel-imports")
                 .selected_text(imports_label(memory.parallel_imports))
@@ -98,6 +111,100 @@ impl Settings {
         });
         *memory != before
     }
+
+    /// Shows the Agents section. Returns true when a value changed.
+    pub(crate) fn agents_section(&mut self, ui: &mut egui::Ui) -> bool {
+        let agents = &mut self.config.agents;
+        let before = *agents;
+        ui.strong("Agents");
+        ui.checkbox(&mut agents.allowed, "Allow agents")
+            .on_hover_text("Agents on this computer can work on the open roll");
+        ui.add_enabled_ui(agents.allowed, |ui| {
+            follow_checkbox(ui, &mut agents.follow);
+            choice_row(
+                ui,
+                "Picture size",
+                "Longest side of the pictures that an agent sees",
+                &mut agents.picture_size,
+                &PICTURE_SIZE_CHOICES,
+                |size| format!("{size} px"),
+            );
+            choice_row(
+                ui,
+                "JPEG quality",
+                "Quality of the pictures that an agent sees",
+                &mut agents.picture_quality,
+                &PICTURE_QUALITY_CHOICES,
+                |quality| quality.to_string(),
+            );
+            choice_row(
+                ui,
+                "Contact sheet",
+                "Most frames in one contact sheet",
+                &mut agents.sheet_frames,
+                &SHEET_FRAMES_CHOICES,
+                |frames| format!("{frames} frame{}", plural(frames)),
+            );
+            choice_row(
+                ui,
+                "Histogram",
+                "Steps of the histogram that an agent reads",
+                &mut agents.histogram_steps,
+                &HISTOGRAM_CHOICES,
+                |steps| format!("{steps} steps"),
+            );
+            choice_row(
+                ui,
+                "Work time",
+                "How long an agent waits for an import, a stitch or an export before it asks again",
+                &mut agents.work_time,
+                &WORK_TIME_CHOICES,
+                seconds_label,
+            );
+            choice_row(
+                ui,
+                "Answer time",
+                "How long an agent waits for the window to answer",
+                &mut agents.answer_time,
+                &ANSWER_TIME_CHOICES,
+                seconds_label,
+            );
+        });
+        *agents != before
+    }
+}
+
+/// The same option in Settings and in the agent menu of the toolbar.
+pub(crate) fn follow_checkbox(ui: &mut egui::Ui, follow: &mut bool) -> egui::Response {
+    ui.checkbox(follow, "Follow agent")
+        .on_hover_text("Show each photo that an agent works on. If off, your photo stays.")
+}
+
+/// A pull-down menu with `choices` and the current value.
+fn choice_row<T: Copy + Ord>(
+    ui: &mut egui::Ui,
+    label: &str,
+    about: &str,
+    value: &mut T,
+    choices: &[T],
+    text: impl Fn(T) -> String,
+) {
+    form_row(ui, label, |ui| {
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(text(*value))
+            .show_ui(ui, |ui| {
+                for choice in with_current(choices, Some(*value)) {
+                    ui.selectable_value(value, choice, text(choice));
+                }
+            })
+            .response
+            .on_hover_text(about);
+    });
+}
+
+fn seconds_label(time: Duration) -> String {
+    let seconds = time.as_secs();
+    format!("{seconds} second{}", plural(seconds as usize))
 }
 
 const fn fixed_limit(limit: MemoryLimit) -> Option<u64> {

@@ -51,15 +51,15 @@ pub(crate) struct UneditedImage {
 }
 
 impl Workbench {
-    /// The image currently selected for preview, with rotation and flips
-    /// but without the crop and tone adjustments.
-    pub fn unedited_preview(&self) -> Option<PreviewInfo> {
+    /// The preview of a photo with rotation and flips but without the crop
+    /// and tone adjustments.
+    pub(crate) fn unedited_preview(&self, photo: RollItem) -> Option<PreviewInfo> {
         let UneditedImage {
             image,
             label,
             photo_size,
-        } = self.unedited_image()?;
-        let edits = self.current_edits();
+        } = self.unedited_photo(photo)?;
+        let edits = self.photo_edits(photo);
         Some(PreviewInfo {
             image: shared_oriented(&edits, &image),
             label,
@@ -68,15 +68,25 @@ impl Workbench {
         })
     }
 
-    /// Full pixel size of the current photo after the rotation, the space
-    /// its crop is in.
-    pub fn oriented_size(&self) -> Option<(u32, u32)> {
-        let (width, height) = self.unedited_image()?.photo_size;
+    /// The film base that Auto sets, from the bright edge of the photo.
+    pub fn suggest_film_base(&self, photo: RollItem) -> Option<[u8; 3]> {
+        let preview = self.unedited_preview(photo)?;
+        Some(stitch_domain::suggest_film_base(&preview.image))
+    }
+
+    /// Full pixel size of a photo after the rotation, the space its crop is
+    /// in.
+    pub fn photo_oriented_size(&self, photo: RollItem) -> Option<(u32, u32)> {
+        let (width, height) = self.unedited_photo(photo)?.photo_size;
         Some(RgbaImage::rotated_dimensions(
             width,
             height,
-            self.current_edits().rotation,
+            self.photo_edits(photo).rotation,
         ))
+    }
+
+    pub fn oriented_size(&self) -> Option<(u32, u32)> {
+        self.photo_oriented_size(self.shown_photo()?)
     }
 
     /// The photo as the preview shows it, only without the crop, downscaled
@@ -153,12 +163,15 @@ impl Workbench {
         self.revision += 1;
     }
 
-    /// The unedited image of the preview target: its cached preview, which is
-    /// smaller than the scan, or its thumbnail until the preview is ready.
     pub(crate) fn unedited_image(&self) -> Option<UneditedImage> {
-        match self.preview_target {
-            PreviewTarget::Stitched => {
-                let id = self.active?;
+        self.unedited_photo(self.shown_photo()?)
+    }
+
+    /// The unedited image of a photo: its cached preview, which is smaller
+    /// than the scan, or its thumbnail until the preview is ready.
+    fn unedited_photo(&self, photo: RollItem) -> Option<UneditedImage> {
+        match photo {
+            RollItem::Panorama(id) => {
                 let label = self.roll.panorama_name(id)?;
                 let panorama = self.panorama_result(id)?;
                 let image = panorama
@@ -171,7 +184,7 @@ impl Workbench {
                     label,
                 })
             }
-            PreviewTarget::Image(id) => {
+            RollItem::Single(id) => {
                 let frame = self.roll.get(id)?;
                 let image = frame
                     .scan
@@ -183,6 +196,14 @@ impl Workbench {
                     photo_size: (frame.width(), frame.height()),
                 })
             }
+        }
+    }
+
+    /// The full-resolution scan of a photo.
+    pub(crate) fn scan_of(&self, photo: RollItem) -> Option<&Scan> {
+        match photo {
+            RollItem::Panorama(id) => self.panorama_result(id).map(|panorama| &panorama.scan),
+            RollItem::Single(id) => self.roll.get(id).map(|frame| &frame.scan),
         }
     }
 
@@ -202,7 +223,7 @@ impl Workbench {
     }
 
     /// The photo on the canvas.
-    fn shown_item(&self) -> Option<RollItem> {
+    pub fn shown_photo(&self) -> Option<RollItem> {
         match self.preview_target {
             PreviewTarget::Stitched => self.active.map(RollItem::Panorama),
             PreviewTarget::Image(id) => Some(RollItem::Single(id)),
@@ -221,7 +242,7 @@ impl Workbench {
     /// its scan and the preview size to decode. The canvas shows the
     /// thumbnail until [`Self::preview_ready`].
     pub fn pending_preview(&self) -> Option<(RollItem, Scan, u32)> {
-        let item = self.shown_item()?;
+        let item = self.shown_photo()?;
         let scan = self.shown_scan().ok()?;
         let size = self.preview_size;
         (scan.cached_preview(size).is_none() && !self.unreadable_previews.contains(&(item, size)))
@@ -231,7 +252,7 @@ impl Workbench {
     /// Shows the preview of `item` that a worker decoded in place of its
     /// thumbnail.
     pub fn preview_ready(&mut self, item: RollItem) {
-        if self.shown_item() == Some(item) {
+        if self.shown_photo() == Some(item) {
             self.bump_revision();
         }
     }
@@ -965,7 +986,7 @@ mod tests {
         assert!(workbench.pending_preview().is_none());
 
         workbench.set_preview_size(1024);
-        let thumbnail = workbench.unedited_preview().unwrap();
+        let thumbnail = shown_unedited(&workbench).unwrap();
         assert_eq!(thumbnail.image.width(), 8, "the fixture thumbnail");
         assert_eq!(thumbnail.size, (5000, 50));
         let crop = workbench.crop_preview().unwrap();
@@ -977,7 +998,7 @@ mod tests {
         workbench.preview_ready(id);
 
         assert!(workbench.pending_preview().is_none());
-        let preview = workbench.unedited_preview().unwrap();
+        let preview = shown_unedited(&workbench).unwrap();
         assert_eq!(preview.image.width(), 1024);
         assert_ne!(preview.revision, thumbnail.revision);
         assert_eq!(workbench.preview().unwrap().image.width(), 1024);

@@ -3,12 +3,15 @@
 //! The values come in layers: the defaults, then the config file, then the
 //! `DUCTTAPE_*` environment variables. Each later layer replaces the values
 //! it names. The file has one `key = value` pair on each line; `#` starts a
-//! comment.
+//! comment. The keys for agents are in the section `[agents]`; their variables
+//! start with `DUCTTAPE_AGENTS_`.
 
 use std::fmt::Write as _;
+use std::ops::RangeInclusive;
 use std::thread;
+use std::time::Duration;
 
-use stitch_domain::CoreResult;
+use stitch_domain::{CoreResult, JPEG_QUALITIES};
 
 /// Prefix of the environment variables that replace file values.
 pub const ENVIRONMENT_PREFIX: &str = "DUCTTAPE_";
@@ -20,6 +23,52 @@ const MEBIBYTE: u64 = 1 << 20;
 pub struct AppConfig {
     pub memory: MemoryConfig,
     pub scan: ScanConfig,
+    pub agents: AgentConfig,
+}
+
+/// What agents on this computer may do, and what they get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentConfig {
+    /// Agents may work on the open roll.
+    pub allowed: bool,
+    /// The canvas shows each photo that an agent works on.
+    pub follow: bool,
+    /// Longest side of a picture for an agent, in pixels.
+    pub picture_size: u32,
+    /// JPEG quality of the pictures for an agent.
+    pub picture_quality: u8,
+    /// Most frames in one contact sheet.
+    pub sheet_frames: usize,
+    /// Steps of the histogram that an agent reads.
+    pub histogram_steps: usize,
+    /// How long a call waits for the work that it started. Agents give up on
+    /// a call after about a minute.
+    pub work_time: Duration,
+    /// How long the window has to answer a call.
+    pub answer_time: Duration,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            allowed: true,
+            follow: false,
+            picture_size: 1280,
+            picture_quality: 85,
+            sheet_frames: 48,
+            histogram_steps: 32,
+            work_time: Duration::from_secs(45),
+            answer_time: Duration::from_secs(10),
+        }
+    }
+}
+
+impl AgentConfig {
+    pub const PICTURE_SIZES: RangeInclusive<u32> = 256..=4096;
+    pub const SHEET_FRAMES: RangeInclusive<usize> = 1..=200;
+    pub const HISTOGRAM_STEPS: RangeInclusive<usize> = 4..=256;
+    pub const WORK_SECONDS: RangeInclusive<u64> = 1..=3600;
+    pub const ANSWER_SECONDS: RangeInclusive<u64> = 1..=60;
 }
 
 /// How much memory the roll may use.
@@ -85,8 +134,8 @@ impl Default for ScanConfig {
 }
 
 impl MemoryConfig {
-    pub const PREVIEW_SIZES: std::ops::RangeInclusive<u32> = 1024..=8192;
-    pub const PREVIEW_SHARES: std::ops::RangeInclusive<u8> = 10..=75;
+    pub const PREVIEW_SIZES: RangeInclusive<u32> = 1024..=8192;
+    pub const PREVIEW_SHARES: RangeInclusive<u8> = 10..=75;
     pub const MIN_LIMIT_MIB: u64 = 512;
 
     /// The limits for this machine. `automatic` is the memory limit that
@@ -123,15 +172,29 @@ impl AppConfig {
     /// message for each line that cannot be used; those lines change nothing.
     pub fn read_file(&mut self, text: &str) -> Vec<String> {
         let mut problems = Vec::new();
+        let mut section = String::new();
         for (number, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap_or_default().trim();
             if line.is_empty() {
                 continue;
             }
-            let result = line
-                .split_once('=')
-                .ok_or_else(|| "expected key = value".to_owned())
-                .and_then(|(key, value)| self.set(key.trim(), value.trim()));
+            let header = line
+                .strip_prefix('[')
+                .and_then(|line| line.strip_suffix(']'));
+            let result = if let Some(name) = header {
+                section = name.trim().to_owned();
+                if KEYS.iter().any(|(known, _)| *known == section) {
+                    Ok(())
+                } else {
+                    Err(format!("unknown section {section}"))
+                }
+            } else {
+                line.split_once('=')
+                    .ok_or_else(|| "expected key = value".to_owned())
+                    .and_then(|(key, value)| {
+                        self.set(&full_key(&section, key.trim()), value.trim())
+                    })
+            };
             if let Err(problem) = result {
                 problems.push(format!("line {}: {problem}", number + 1));
             }
@@ -150,7 +213,10 @@ impl AppConfig {
                 continue;
             };
             let key = key.to_ascii_lowercase();
-            if !KEYS.contains(&key.as_str()) {
+            let known = |(section, keys): &(&str, &[&str])| {
+                keys.iter().any(|name| full_key(section, name) == key)
+            };
+            if !KEYS.iter().any(known) {
                 continue;
             }
             if let Err(problem) = self.set(&key, value.trim()) {
@@ -163,14 +229,20 @@ impl AppConfig {
     /// The settings as the text of a config file.
     pub fn to_file(&self) -> String {
         let mut text = String::new();
-        for key in KEYS {
-            let _ = writeln!(text, "{key} = {}", self.get(key));
+        for (section, keys) in KEYS {
+            if !section.is_empty() {
+                let _ = writeln!(text, "\n[{section}]");
+            }
+            for key in keys {
+                let _ = writeln!(text, "{key} = {}", self.get(&full_key(section, key)));
+            }
         }
         text
     }
 
     fn get(&self, key: &str) -> String {
         let memory = &self.memory;
+        let agents = &self.agents;
         match key {
             "memory_limit_mb" => match memory.limit {
                 MemoryLimit::Automatic => AUTOMATIC.to_owned(),
@@ -186,6 +258,14 @@ impl AppConfig {
                 .max_size
                 .map_or_else(|| NONE.to_owned(), |size| size.to_string()),
             "thumbnail_size" => self.scan.thumbnail_size.to_string(),
+            "agents_allowed" => agents.allowed.to_string(),
+            "agents_follow" => agents.follow.to_string(),
+            "agents_picture_size" => agents.picture_size.to_string(),
+            "agents_picture_quality" => agents.picture_quality.to_string(),
+            "agents_sheet_frames" => agents.sheet_frames.to_string(),
+            "agents_histogram_steps" => agents.histogram_steps.to_string(),
+            "agents_work_seconds" => agents.work_time.as_secs().to_string(),
+            "agents_answer_seconds" => agents.answer_time.as_secs().to_string(),
             _ => unreachable!("unknown key {key}"),
         }
     }
@@ -220,25 +300,83 @@ impl AppConfig {
                 };
             }
             "thumbnail_size" => self.scan.thumbnail_size = number(value, 64..=1024)?,
+            "agents_allowed" => self.agents.allowed = truth(value)?,
+            "agents_follow" => self.agents.follow = truth(value)?,
+            "agents_picture_size" => {
+                self.agents.picture_size = number(value, AgentConfig::PICTURE_SIZES)?;
+            }
+            "agents_picture_quality" => {
+                self.agents.picture_quality = number(value, JPEG_QUALITIES)?
+            }
+            "agents_sheet_frames" => {
+                self.agents.sheet_frames = number(value, AgentConfig::SHEET_FRAMES)?;
+            }
+            "agents_histogram_steps" => {
+                self.agents.histogram_steps = number(value, AgentConfig::HISTOGRAM_STEPS)?;
+            }
+            "agents_work_seconds" => {
+                let seconds = number(value, AgentConfig::WORK_SECONDS)?;
+                self.agents.work_time = Duration::from_secs(seconds);
+            }
+            "agents_answer_seconds" => {
+                let seconds = number(value, AgentConfig::ANSWER_SECONDS)?;
+                self.agents.answer_time = Duration::from_secs(seconds);
+            }
             _ => return Err(format!("unknown key {key}")),
         }
         Ok(())
     }
 }
 
-const KEYS: [&str; 6] = [
-    "memory_limit_mb",
-    "preview_size",
-    "preview_share_percent",
-    "parallel_imports",
-    "scan_max_size",
-    "thumbnail_size",
+/// The keys of each section. Those without a section come first in the file.
+const KEYS: [(&str, &[&str]); 2] = [
+    (
+        "",
+        &[
+            "memory_limit_mb",
+            "preview_size",
+            "preview_share_percent",
+            "parallel_imports",
+            "scan_max_size",
+            "thumbnail_size",
+        ],
+    ),
+    (
+        "agents",
+        &[
+            "allowed",
+            "follow",
+            "picture_size",
+            "picture_quality",
+            "sheet_frames",
+            "histogram_steps",
+            "work_seconds",
+            "answer_seconds",
+        ],
+    ),
 ];
+
+/// The key with its section, as in the environment variables.
+fn full_key(section: &str, key: &str) -> String {
+    if section.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{section}_{key}")
+    }
+}
+
 const AUTOMATIC: &str = "auto";
 const NONE: &str = "none";
 
 fn automatic(value: &str) -> bool {
     value.eq_ignore_ascii_case(AUTOMATIC)
+}
+
+fn truth(value: &str) -> Result<bool, String> {
+    value
+        .to_ascii_lowercase()
+        .parse()
+        .map_err(|_| format!("{value:?} is not true or false"))
 }
 
 fn number<T>(
@@ -268,6 +406,16 @@ mod tests {
         config.memory.limit = MemoryLimit::Fixed(2048);
         config.memory.parallel_imports = Some(3);
         config.scan.max_size = None;
+        config.agents = AgentConfig {
+            allowed: false,
+            follow: true,
+            picture_size: 2048,
+            picture_quality: 70,
+            sheet_frames: 12,
+            histogram_steps: 64,
+            work_time: Duration::from_secs(20),
+            answer_time: Duration::from_secs(3),
+        };
 
         let mut read = AppConfig::default();
         assert!(read.read_file(&config.to_file()).is_empty());
@@ -283,6 +431,24 @@ mod tests {
         assert_eq!(config.memory.preview_size, 2048);
         assert_eq!(problems.len(), 3);
         assert!(problems[0].starts_with("line 3:"));
+    }
+
+    #[test]
+    fn agents_have_their_own_section() {
+        let mut config = AppConfig::default();
+        let problems = config.read_file(
+            "preview_size = 2048\n[agents]\nallowed = false\npicture_size = 512\n\
+             preview_size = 4096\n[agent]\nallowed = true\n",
+        );
+        assert_eq!(config.memory.preview_size, 2048);
+        assert!(!config.agents.allowed);
+        assert_eq!(config.agents.picture_size, 512);
+        // A key of another section, an unknown section and its key.
+        assert_eq!(problems.len(), 3);
+
+        let variable = ("DUCTTAPE_AGENTS_PICTURE_SIZE".to_owned(), "640".to_owned());
+        assert!(config.read_environment([variable]).is_empty());
+        assert_eq!(config.agents.picture_size, 640);
     }
 
     #[test]

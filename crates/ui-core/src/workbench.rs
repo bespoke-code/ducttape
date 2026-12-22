@@ -31,6 +31,8 @@ pub struct Workbench {
     pub(crate) work: HashMap<PanoramaId, PanoramaWork>,
     /// The panorama the panorama commands and [`PreviewTarget::Stitched`] use.
     pub(crate) active: Option<PanoramaId>,
+    /// The canvas stays on its photo while an agent works on others.
+    pub(crate) canvas_held: bool,
     /// The panorama a worker is stitching.
     pub(crate) running: Option<PanoramaId>,
     pub(crate) import: Option<Import>,
@@ -67,6 +69,7 @@ impl Workbench {
             metadata: HashMap::new(),
             work: HashMap::new(),
             active: None,
+            canvas_held: false,
             running: None,
             import: None,
             gear: Gear::default(),
@@ -177,13 +180,28 @@ impl Workbench {
         Ok(())
     }
 
-    /// Groups frames into a new panorama and makes it active.
+    /// While held, new frames, groups and stitched panoramas do not replace
+    /// the photo on the canvas. It only changes when that photo is gone.
+    pub(crate) fn hold_canvas(&mut self, held: bool) {
+        self.canvas_held = held;
+    }
+
+    pub fn holds_canvas(&self) -> bool {
+        self.canvas_held
+    }
+
+    /// Groups frames into a new panorama and makes it active. While the
+    /// canvas is held, the panorama of the photo on it stays active.
     pub fn group_frames(&mut self, frames: &[ImageId]) -> CoreResult<PanoramaId> {
         self.ensure_idle()?;
         let references = self.references();
         let (id, changed) = self.roll.group(frames)?;
         self.after_roll_change(&references, &changed);
-        self.active = Some(id);
+        if !self.canvas_held {
+            self.active = Some(id);
+        } else if let PreviewTarget::Image(shown) = self.preview_target {
+            self.active = self.roll.panorama_of(shown).or(self.active);
+        }
         Ok(id)
     }
 
@@ -235,7 +253,9 @@ impl Workbench {
         if self.selected == Some(id) {
             self.selected = self.roll.images().first().map(|image| image.id);
         }
-        self.preview_selection();
+        if self.preview_target == PreviewTarget::Image(id) {
+            self.preview_selection();
+        }
         if self.roll.is_empty() {
             self.set_status(WorkbenchStatus::Empty);
         } else {
@@ -361,7 +381,11 @@ impl Workbench {
         {
             self.active = None;
         }
-        if self.preview_target == PreviewTarget::Stitched && self.result().is_none() {
+        let shown_changed = self.active.is_none_or(|id| changed.contains(&id));
+        if self.preview_target == PreviewTarget::Stitched
+            && self.result().is_none()
+            && (shown_changed || !self.canvas_held)
+        {
             self.preview_selection();
         } else {
             self.bump_revision();

@@ -7,6 +7,7 @@ members = [
     "crates/imaging",
     "crates/storage",
     "crates/ui-core",
+    "crates/agent",
     "crates/renderer-wgpu",
     "crates/ui-egui",
     "crates/testkit",
@@ -27,6 +28,7 @@ stitch-application = { path = "crates/application" }
 stitch-vision = { path = "crates/vision" }
 stitch-imaging = { path = "crates/imaging" }
 stitch-storage = { path = "crates/storage" }
+stitch-agent = { path = "crates/agent" }
 stitch-ui-core = { path = "crates/ui-core" }
 stitch-renderer-wgpu = { path = "crates/renderer-wgpu" }
 stitch-ui-egui = { path = "crates/ui-egui" }
@@ -34,6 +36,7 @@ stitch-testkit = { path = "crates/testkit" }
 
 thiserror = "2"
 log = "0.4"
+serde_json = "1"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 rayon = "1.11"
 nalgebra = { version = "0.33", default-features = false, features = ["std"] }

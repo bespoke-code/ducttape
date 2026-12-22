@@ -5,6 +5,7 @@
 //! detected, how a file is decoded or how a pixel reaches the GPU. Those are
 //! ports implemented by adapters.
 
+pub mod agent_setup;
 pub mod bundle;
 pub mod canvas;
 pub mod color;
@@ -12,12 +13,22 @@ pub mod config;
 pub mod files;
 pub mod import;
 pub mod library;
+pub mod roll_api;
 pub mod stitch_service;
 
+pub use agent_setup::{
+    check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
+};
 pub use bundle::PairLink;
 pub use canvas::CanvasPlan;
-pub use config::{AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig};
+pub use config::{
+    AgentConfig, AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig,
+};
 pub use files::{path_name, sort_entries, Choosable, FileService, FolderEntry, SortColumn};
 pub use import::{is_raw_scan, is_supported_scan, ImportPlan, RAW_EXTENSIONS, SCAN_EXTENSIONS};
 pub use library::{FrameLoad, RollService};
+pub use roll_api::{
+    Adjusted, ContactSheet, FrameState, PanoramaState, PhotoEdits, PhotoRef, PhotoView, Picture,
+    Refusal, Rendition, RollApi, RollReply, RollRequest, RollState, StitchState, ViewRequest, Work,
+};
 pub use stitch_service::{StitchFrame, StitchService, SystemClock};

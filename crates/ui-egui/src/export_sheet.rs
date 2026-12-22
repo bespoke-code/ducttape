@@ -8,7 +8,7 @@ use egui::{
     ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
 };
 use stitch_application::path_name;
-use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY};
+use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES};
 use stitch_ui_core::ExportEntry;
 
 use crate::sheet::{self, sheet};
@@ -164,7 +164,7 @@ impl ExportSheet {
         if self.format == SaveFormat::Jpeg {
             form_row(ui, "Quality", |ui| {
                 ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
-                ui.add(Slider::new(&mut self.quality, 1..=100));
+                ui.add(Slider::new(&mut self.quality, JPEG_QUALITIES));
             });
         }
 

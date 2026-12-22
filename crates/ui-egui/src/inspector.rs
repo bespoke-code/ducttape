@@ -164,8 +164,9 @@ impl DucttapeApp {
                     "Pick the film base in the photo",
                 );
                 if ui.button("Auto").clicked() {
-                    if let Some(preview) = self.workbench.unedited_preview() {
-                        edits.film_base = Some(stitch_domain::suggest_film_base(&preview.image));
+                    let photo = self.workbench.shown_photo();
+                    if let Some(base) = photo.and_then(|it| self.workbench.suggest_film_base(it)) {
+                        edits.film_base = Some(base);
                         changed = true;
                     }
                 }

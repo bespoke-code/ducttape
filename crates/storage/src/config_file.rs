@@ -11,7 +11,23 @@ use stitch_domain::{CoreError, CoreResult};
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const BUNDLE_ID: &str = "com.bespoke-code.ducttape";
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-const APP_NAME: &str = "ducttape";
+pub(crate) const APP_NAME: &str = "ducttape";
+
+/// The folder that the platform gives to the settings of this app.
+pub(crate) fn settings_folder(
+    home: Option<OsString>,
+    config_home: Option<OsString>,
+) -> Option<PathBuf> {
+    let set = |path: Option<OsString>| path.filter(|path| !path.is_empty()).map(PathBuf::from);
+    let home = set(home);
+    Some(if cfg!(target_os = "macos") {
+        home?.join("Library/Application Support").join(BUNDLE_ID)
+    } else {
+        set(config_home)
+            .or_else(|| home.map(|home| home.join(".config")))?
+            .join(APP_NAME)
+    })
+}
 
 pub struct ConfigFile {
     path: PathBuf,
@@ -29,16 +45,7 @@ impl ConfigFile {
     }
 
     fn locate_in(home: Option<OsString>, config_home: Option<OsString>) -> Option<Self> {
-        let set = |path: Option<OsString>| path.filter(|path| !path.is_empty()).map(PathBuf::from);
-        let home = set(home);
-        let folder = if cfg!(target_os = "macos") {
-            home?.join("Library/Application Support").join(BUNDLE_ID)
-        } else {
-            set(config_home)
-                .or_else(|| home.map(|home| home.join(".config")))?
-                .join(APP_NAME)
-        };
-        Some(Self::at(folder.join("config")))
+        Some(Self::at(settings_folder(home, config_home)?.join("config")))
     }
 
     pub const fn at(path: PathBuf) -> Self {

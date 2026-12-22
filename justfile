@@ -42,7 +42,7 @@ test-mutants *args:
     fi
     image=ducttape-mutants
     checkout="$(printf %s "$PWD" | shasum | cut -c1-8)"
-    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-storage stitch-ui-core ducttape)
+    crates=(stitch-domain stitch-application stitch-vision stitch-imaging stitch-storage stitch-ui-core stitch-agent ducttape)
     if [ $# -gt 0 ] && [[ "$1" == -* ]]; then
         crates=(all)
     elif [ $# -gt 0 ]; then
