@@ -6,15 +6,18 @@ use egui::{Align, Button, Id, Key, Layout, Modal, Modifiers, RichText};
 use stitch_ui_core::{AgentNews, Polled, PreviewTarget, Question};
 
 use crate::app::DucttapeApp;
-use crate::export_sheet::ReplaceAlert;
+use crate::export_sheet::{ReplaceAlert, ALERT_WIDTH, BUTTON_SIZE};
 use crate::icons::{self, Icon};
 use crate::sidebar::Sidebar;
+
+/// Width of the list of actions.
+const ACTIVITY_WIDTH: f32 = 220.0;
 
 impl DucttapeApp {
     /// Answers agents. The canvas follows them unless the user is in the
     /// middle of something.
     pub(crate) fn serve_agents(&mut self, ctx: &egui::Context, polled: &mut Polled) {
-        self.agent.set_allowed(self.settings.config.allow_agents);
+        self.agent.set_allowed(self.settings.config.agents.allowed);
         self.agent.take_news(&self.workbench, &self.jobs, polled);
         let user_works = self.crop_mode
             || self.arrange_open
@@ -87,7 +90,7 @@ impl DucttapeApp {
         egui::Popup::menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.set_width(220.0);
+                ui.set_width(ACTIVITY_WIDTH);
                 ui.strong(tooltip);
                 for action in self.agent.actions() {
                     ui.add(egui::Label::new(RichText::new(action).small().weak()).truncate());
@@ -104,7 +107,7 @@ impl DucttapeApp {
 /// `Some(true)` starts the new roll, `Some(false)` keeps the open one.
 fn new_roll_alert(ctx: &egui::Context) -> Option<bool> {
     let response = Modal::new(Id::unique("agent-new-roll")).show(ctx, |ui| {
-        ui.set_width(300.0);
+        ui.set_width(ALERT_WIDTH);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Start a New Roll?").strong());
         });
@@ -115,9 +118,12 @@ fn new_roll_alert(ctx: &egui::Context) -> Option<bool> {
         );
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let size = egui::vec2(72.0, 24.0);
-            let start = ui.add(Button::new("New Roll").min_size(size)).clicked();
-            let cancel = ui.add(Button::new("Cancel").min_size(size)).clicked();
+            let start = ui
+                .add(Button::new("New Roll").min_size(BUTTON_SIZE))
+                .clicked();
+            let cancel = ui
+                .add(Button::new("Cancel").min_size(BUTTON_SIZE))
+                .clicked();
             (start, cancel)
         })
         .inner

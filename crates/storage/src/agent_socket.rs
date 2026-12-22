@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 
 use crate::config_file::{settings_folder, APP_NAME};
 
+const SOCKET_FILE: &str = "agent.sock";
+/// Permissions for the user alone.
+const PRIVATE_FOLDER: u32 = 0o700;
+const PRIVATE_FILE: u32 = 0o600;
+
 /// Only the user who runs the window can connect.
 #[derive(Clone, Debug)]
 pub struct AgentSocket {
@@ -41,7 +46,7 @@ impl AgentSocket {
             Some(runtime) if !cfg!(target_os = "macos") => PathBuf::from(runtime).join(APP_NAME),
             _ => settings?,
         };
-        Some(Self::at(folder.join("agent.sock")))
+        Some(Self::at(folder.join(SOCKET_FILE)))
     }
 
     pub const fn at(path: PathBuf) -> Self {
@@ -62,7 +67,7 @@ impl AgentSocket {
         if let Some(folder) = self.path.parent() {
             DirBuilder::new()
                 .recursive(true)
-                .mode(0o700)
+                .mode(PRIVATE_FOLDER)
                 .create(folder)?;
         }
         if self.connect().is_ok() {
@@ -75,7 +80,7 @@ impl AgentSocket {
             fs::remove_file(&self.path)?;
         }
         let listener = UnixListener::bind(&self.path)?;
-        fs::set_permissions(&self.path, Permissions::from_mode(0o600))?;
+        fs::set_permissions(&self.path, Permissions::from_mode(PRIVATE_FILE))?;
         Ok(OpenSocket {
             listener,
             path: self.path.clone(),

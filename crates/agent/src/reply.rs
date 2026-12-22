@@ -5,9 +5,10 @@ use stitch_application::{
     Adjusted, FrameState, PanoramaState, PhotoEdits, PhotoRef, PhotoView, Picture, Refusal,
     RollReply, RollState, StitchState, Work,
 };
-use stitch_domain::{ChannelLevels, CropSelection, Histogram, PhotoMetadata};
+use stitch_domain::{ChannelLevels, CropSelection, PhotoMetadata};
 
-const HISTOGRAM_STEPS: usize = 32;
+/// Four digits: enough for every control, and short to read.
+const PRECISION: f64 = 10_000.0;
 const CHANNELS: [&str; 3] = ["red", "green", "blue"];
 
 /// The result of a `tools/call`.
@@ -133,7 +134,9 @@ fn photo_view(view: &PhotoView) -> Value {
         "photo": photo_ref(view.photo),
         "size": view.size,
         "edits": edits(&view.edits),
-        "histogram": histogram(&view.histogram),
+        "histogram": channels(view.histogram.clone().map(|steps| {
+            steps.into_iter().map(rounded).collect()
+        })),
         "tone_range": channels(view.tone_range.map(|(dark, bright)| {
             json!({"darkest": rounded(dark), "brightest": rounded(bright)})
         })),
@@ -210,14 +213,6 @@ fn metadata(metadata: &PhotoMetadata) -> Map<String, Value> {
     .collect()
 }
 
-fn histogram(histogram: &Histogram) -> Value {
-    channels(
-        histogram
-            .binned(HISTOGRAM_STEPS)
-            .map(|steps| steps.into_iter().map(rounded).collect()),
-    )
-}
-
 fn channels(values: [Value; 3]) -> Value {
     CHANNELS
         .into_iter()
@@ -227,9 +222,8 @@ fn channels(values: [Value; 3]) -> Value {
         .into()
 }
 
-/// Four digits: enough for every control, and short to read.
 fn rounded(value: f32) -> Value {
-    json!((f64::from(value) * 10_000.0).round() / 10_000.0)
+    json!((f64::from(value) * PRECISION).round() / PRECISION)
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -324,8 +318,6 @@ mod tests {
 
     #[test]
     fn a_view_has_the_picture_and_the_histogram() {
-        let mut tones = Histogram::default();
-        tones.red[255] = 2.0;
         let view = PhotoView {
             photo: PhotoRef::Panorama(1),
             picture: Picture {
@@ -334,7 +326,7 @@ mod tests {
             },
             size: (100, 100),
             edits: PhotoEdits::default(),
-            histogram: tones,
+            histogram: [vec![0.0, 1.0], vec![0.5, 0.5], vec![1.0, 0.0]],
             tone_range: [(0.25, 0.75), (0.0, 1.0), (0.0, 1.0)],
         };
         let result = result(Ok(RollReply::View(Box::new(view))));
@@ -343,8 +335,7 @@ mod tests {
             json!({"type": "image", "data": "Zm9v", "mimeType": "image/jpeg"})
         );
         let value = read(&result, 1);
-        let red = value["histogram"]["red"].as_array().unwrap();
-        assert_eq!((red.len(), &red[31]), (HISTOGRAM_STEPS, &json!(1.0)));
+        assert_eq!(value["histogram"]["red"], json!([0.0, 1.0]));
         assert_eq!(value["tone_range"]["red"]["darkest"], json!(0.25));
     }
 

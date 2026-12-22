@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 
 use stitch_domain::{
-    CoreError, CropChange, CropSelection, EditChange, EditSettings, Histogram, MetadataChange,
-    PhotoMetadata, SaveFormat,
+    CoreError, CropChange, CropSelection, EditChange, EditSettings, MetadataChange, PhotoMetadata,
+    SaveFormat,
 };
 
 /// Work on the roll in the open window. A call that starts an import, a
@@ -202,8 +202,9 @@ pub struct PhotoView {
     /// Full size of the part of the photo that the picture shows.
     pub size: (u32, u32),
     pub edits: PhotoEdits,
-    /// Tones of the picture.
-    pub histogram: Histogram,
+    /// Tones of the picture in equal steps from black to white, as shares of
+    /// its pixels, for red, green and blue.
+    pub histogram: [Vec<f32>; 3],
     /// Darkest and brightest tone of red, green and blue before the levels,
     /// where the black and white points of the levels apply.
     pub tone_range: [(f32, f32); 3],

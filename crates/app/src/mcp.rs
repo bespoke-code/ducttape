@@ -18,6 +18,9 @@ Usage:
 Without a name, setup includes each agent that is installed. With --check it
 changes nothing, and exits with 1 if an agent needs set-up.";
 
+/// The usual exit code for arguments that a program does not know.
+const WRONG_USAGE: u8 = 2;
+
 pub(crate) fn run(arguments: &[OsString], socket: Option<AgentSocket>) -> ExitCode {
     let words: Vec<_> = arguments
         .iter()
@@ -40,7 +43,7 @@ pub(crate) fn run(arguments: &[OsString], socket: Option<AgentSocket>) -> ExitCo
 
 fn usage() -> ExitCode {
     eprintln!("{HELP}");
-    ExitCode::from(2)
+    ExitCode::from(WRONG_USAGE)
 }
 
 /// Serves an agent on standard input and output until it leaves.

@@ -21,7 +21,9 @@ pub use agent_setup::{
 };
 pub use bundle::PairLink;
 pub use canvas::CanvasPlan;
-pub use config::{AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig};
+pub use config::{
+    AgentConfig, AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig,
+};
 pub use files::{path_name, sort_entries, Choosable, FileService, FolderEntry, SortColumn};
 pub use import::{is_raw_scan, is_supported_scan, ImportPlan, RAW_EXTENSIONS, SCAN_EXTENSIONS};
 pub use library::{FrameLoad, RollService};

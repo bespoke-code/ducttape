@@ -3,19 +3,13 @@
 
 use image::codecs::jpeg::JpegEncoder;
 use image::ExtendedColorType;
-use stitch_domain::{CoreError, CoreResult, PhotoEncoder, RgbaImage};
+use stitch_domain::{CoreError, CoreResult, PhotoEncoder, RgbaImage, JPEG_QUALITIES};
 
 /// Encodes pictures for the screen of someone else, small and without
 /// metadata.
 #[derive(Clone, Copy, Debug)]
 pub struct JpegPictures {
     pub quality: u8,
-}
-
-impl Default for JpegPictures {
-    fn default() -> Self {
-        Self { quality: 85 }
-    }
 }
 
 impl PhotoEncoder for JpegPictures {
@@ -75,7 +69,7 @@ const UNZIGZAG: [u8; 64] = [
 pub(crate) fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
     let table = find_luma_table(bytes)?;
     let mut best = (0u8, u32::MAX);
-    for quality in 1..=100u8 {
+    for quality in JPEG_QUALITIES {
         let candidate = scaled_luma(quality);
         let score: u32 = table
             .iter()
@@ -90,7 +84,7 @@ pub(crate) fn jpeg_quality(bytes: &[u8]) -> Option<u8> {
 }
 
 fn scaled_luma(quality: u8) -> [u8; 64] {
-    let quality = u32::from(quality.clamp(1, 100));
+    let quality = u32::from(quality.clamp(*JPEG_QUALITIES.start(), *JPEG_QUALITIES.end()));
     let scale = if quality < 50 {
         5000 / quality
     } else {
@@ -175,7 +169,7 @@ mod tests {
     #[test]
     fn a_picture_encodes_to_a_jpeg_of_its_size() {
         let picture = RgbaImage::filled(60, 40, [200, 100, 50, 255]);
-        let bytes = JpegPictures::default().encode(&picture).unwrap();
+        let bytes = JpegPictures { quality: 90 }.encode(&picture).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
         assert_eq!(decoded.dimensions(), (60, 40));
         let pixel = decoded.get_pixel(30, 20).0;

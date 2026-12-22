@@ -553,7 +553,7 @@ impl DucttapeApp {
                 }
                 ui.add_space(8.0);
                 ui.strong("Agents");
-                let allow = &mut self.settings.config.allow_agents;
+                let allow = &mut self.settings.config.agents.allowed;
                 if ui
                     .checkbox(allow, "Allow agents")
                     .on_hover_text("Agents on this computer can work on the open roll")

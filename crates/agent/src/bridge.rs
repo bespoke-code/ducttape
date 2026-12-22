@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::{endpoint, reply, tools, VERSION};
 
+const JSON_RPC: &str = "2.0";
 /// The revision where each request carries its version.
 const CURRENT: &str = "2026-07-28";
 /// Revisions with a handshake, newest first.
@@ -247,7 +248,7 @@ fn success(id: Value, mut result: Value, current: bool) -> Value {
         result["resultType"] = json!("complete");
         result["_meta"] = json!({SERVER_KEY: server()});
     }
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+    json!({"jsonrpc": JSON_RPC, "id": id, "result": result})
 }
 
 fn error(id: Value, failure: Failure) -> Value {
@@ -255,7 +256,7 @@ fn error(id: Value, failure: Failure) -> Value {
     if let Some(data) = failure.data {
         error["data"] = data;
     }
-    json!({"jsonrpc": "2.0", "id": id, "error": error})
+    json!({"jsonrpc": JSON_RPC, "id": id, "error": error})
 }
 
 struct Shared<W> {

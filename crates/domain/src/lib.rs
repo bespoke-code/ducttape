@@ -31,7 +31,7 @@ pub use change::{ChannelLevelsChange, CropChange, EditChange, MetadataChange};
 pub use edit::{
     normalized_rotation, rotation_is_identity, sample_color, suggest_film_base, ChannelLevels,
     CropRect, CropSelection, CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve,
-    TonePoint, MIN_CROP_SIZE,
+    TonePoint, BLACK_RANGE, CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE, MAX_TONE, MIN_CROP_SIZE,
 };
 pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
@@ -44,7 +44,7 @@ pub use ports::{
     Clock, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
     HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, NoProgress, PanoramaStore,
     PhotoEncoder, Places, ProgressSink, SaveOptions, SharedCompositor, SharedEstimator,
-    SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY,
+    SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{

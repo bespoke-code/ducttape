@@ -1,11 +1,15 @@
 //! The tools: what an agent reads about them, and how a call becomes a
 //! [`RollRequest`].
 
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use stitch_application::{Rendition, RollRequest, ViewRequest};
-use stitch_domain::{ChannelLevelsChange, CropChange, EditChange, MetadataChange, SaveFormat};
+use stitch_domain::{
+    ChannelLevelsChange, CropChange, EditChange, MetadataChange, SaveFormat, BLACK_RANGE,
+    CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE, JPEG_QUALITIES, MAX_TONE,
+};
 
 use crate::arguments::{required, Arguments, Parsed};
 
@@ -59,9 +63,9 @@ pub(crate) fn definitions() -> Vec<Value> {
     let levels = json!({
         "type": "object",
         "properties": {
-            "black": {"type": "number", "description": "Tone that becomes black, 0 to 0.98."},
-            "white": {"type": "number", "description": "Tone that becomes white, up to 1."},
-            "gamma": {"type": "number", "description": "Midtones, 0.05 to 10. More than 1 is brighter."},
+            "black": {"type": "number", "description": format!("Tone that becomes black, {}.", span(&BLACK_RANGE))},
+            "white": {"type": "number", "description": format!("Tone that becomes white, up to {MAX_TONE}.")},
+            "gamma": {"type": "number", "description": format!("Midtones, {}. More than 1 is brighter.", span(&GAMMA_RANGE))},
         },
         "additionalProperties": false,
     });
@@ -143,7 +147,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "view_photo",
             Effect::Reads,
             "Returns a picture of a frame or of a stitched panorama, with its edits, its \
-             histogram and its tone_range. The histogram gives the share of the pixels in 32 \
+             histogram and its tone_range. The histogram gives the share of the pixels in \
              equal steps from black to white. tone_range is the darkest and brightest tone \
              before levels, for the black and white points.",
             json!({
@@ -166,8 +170,8 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "photos": photos,
                 "invert": flag("Turns a negative into a positive."),
                 "monochrome": flag("Black and white."),
-                "exposure": number("Stops, -6 to 6."),
-                "contrast": number("-1 to 1."),
+                "exposure": number(&format!("Stops, {}.", span(&EXPOSURE_RANGE))),
+                "contrast": number(&format!("{}.", span(&CONTRAST_RANGE))),
                 "levels": {
                     "type": "object",
                     "description": "Black point, white point and midtones of each channel. gray applies to monochrome photos.",
@@ -201,7 +205,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             json!({
                 "format": {"type": "string", "enum": ["jpeg", "tiff", "png"]},
                 "parent_folder": text("Full path of the folder that gets the roll folder. Default: next to the scans."),
-                "jpeg_quality": {"type": "integer", "minimum": 1, "maximum": 100},
+                "jpeg_quality": {"type": "integer", "minimum": JPEG_QUALITIES.start(), "maximum": JPEG_QUALITIES.end()},
             }),
             &["format"],
         ),
@@ -220,6 +224,10 @@ const METADATA: [&str; 10] = [
     "location",
     "notes",
 ];
+
+fn span<T: std::fmt::Display>(range: &RangeInclusive<T>) -> String {
+    format!("{} to {}", range.start(), range.end())
+}
 
 enum Effect {
     Reads,

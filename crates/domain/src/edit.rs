@@ -18,6 +18,8 @@ pub const GAMMA_RANGE: RangeInclusive<f32> = 0.05..=10.0;
 pub const BLACK_RANGE: RangeInclusive<f32> = 0.0..=0.98;
 /// Smallest distance between the black and the white point.
 pub const MIN_LEVELS_SPAN: f32 = 0.01;
+/// The brightest tone, where the white point ends.
+pub const MAX_TONE: f32 = 1.0;
 
 /// Below this many pixels the thread-pool overhead outweighs the parallelism.
 const PARALLEL_PIXEL_THRESHOLD: usize = 1 << 16;
@@ -345,8 +347,11 @@ impl Histogram {
         })
     }
 
+    /// Share of the darkest and of the brightest pixels that can be dust.
+    pub const DUST_SHARE: f32 = 0.001;
+
     /// The darkest and the brightest tone of red, green and blue from 0 to 1,
-    /// without the share `ignored` at each end, which can be dust.
+    /// without the share `ignored` at each end.
     pub fn tone_range(&self, ignored: f32) -> [(f32, f32); 3] {
         [&self.red, &self.green, &self.blue].map(|channel| {
             let limit = channel.iter().sum::<f32>() * ignored;

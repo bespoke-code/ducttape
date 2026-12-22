@@ -7,23 +7,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use stitch_application::{
-    ContactSheet, PhotoEdits, PhotoRef, PhotoView, Picture, Refusal, RollApi, RollReply,
-    RollRequest,
+    AgentConfig, ContactSheet, PhotoEdits, PhotoRef, PhotoView, Picture, Refusal, RollApi,
+    RollReply, RollRequest,
 };
 use stitch_domain::{
-    fit_preview, CoreResult, CropSelection, EditSettings, PhotoEncoder, RgbaImage, Scan,
+    fit_preview, CoreResult, CropSelection, EditSettings, Histogram, PhotoEncoder, RgbaImage, Scan,
 };
 
 use crate::jobs::Wake;
 
-/// Longest side of a picture for an agent.
-const PICTURE_SIZE: u32 = 1280;
+/// How often a call looks if its work ended.
+const WORK_CHECK: Duration = Duration::from_millis(100);
 /// Side of one frame in a contact sheet.
 const CELL_SIZE: u32 = 240;
+/// Space between two frames in a contact sheet.
+const CELL_GAP: u32 = 8;
 const MAX_COLUMNS: usize = 6;
 const SHEET_BACKGROUND: [u8; 4] = [30, 30, 30, 255];
-/// Share of the darkest and brightest pixels that can be dust.
-const IGNORED_TONES: f32 = 0.001;
 
 pub(crate) enum Answer {
     Reply(RollReply),
@@ -52,22 +52,22 @@ pub struct AgentDoor {
     encoder: Arc<dyn PhotoEncoder>,
     /// One picture at a time, because each can need a full scan in memory.
     drawing: Mutex<()>,
-    /// How long a call waits for work that it started.
-    pub patience: Duration,
-    /// How long the window has to answer.
-    pub answer_time: Duration,
+    pub(crate) config: AgentConfig,
 }
 
 impl AgentDoor {
-    pub(crate) fn new(calls: Sender<Call>, wake: Wake, encoder: Arc<dyn PhotoEncoder>) -> Self {
+    pub(crate) fn new(
+        config: AgentConfig,
+        calls: Sender<Call>,
+        wake: Wake,
+        encoder: Arc<dyn PhotoEncoder>,
+    ) -> Self {
         Self {
             calls,
             wake,
             encoder,
             drawing: Mutex::new(()),
-            // Agents give up on a call after about a minute.
-            patience: Duration::from_secs(45),
-            answer_time: Duration::from_secs(10),
+            config,
         }
     }
 
@@ -81,7 +81,7 @@ impl AgentDoor {
         };
         self.calls.send(call).map_err(|_| Refusal::Closed)?;
         (self.wake)();
-        match answer.recv_timeout(self.answer_time) {
+        match answer.recv_timeout(self.config.answer_time) {
             Ok(answer) => answer,
             Err(RecvTimeoutError::Disconnected) => Err(Refusal::Closed),
             Err(RecvTimeoutError::Timeout) if decided.swap(true, Ordering::AcqRel) => {
@@ -94,12 +94,12 @@ impl AgentDoor {
 
     /// Asks again until no work runs, or returns the state it has then.
     fn wait(&self, mut answer: Answer) -> Result<Answer, Refusal> {
-        let end = Instant::now() + self.patience;
+        let end = Instant::now() + self.config.work_time;
         while let Answer::Reply(RollReply::State(state)) = &answer {
             if state.work.is_none() || Instant::now() >= end {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(WORK_CHECK);
             answer = self.ask(RollRequest::State { wait: false })?;
         }
         Ok(answer)
@@ -125,7 +125,7 @@ impl RollApi for AgentDoor {
             Answer::Reply(reply) => reply,
             Answer::View(job) => {
                 let _one = draw();
-                RollReply::View(Box::new(job.run(self.encoder.as_ref())?))
+                RollReply::View(Box::new(job.run(&self.config, self.encoder.as_ref())?))
             }
             Answer::Sheet(job) => {
                 let _one = draw();
@@ -145,7 +145,7 @@ pub(crate) struct ViewJob {
 }
 
 impl ViewJob {
-    fn run(self, encoder: &dyn PhotoEncoder) -> CoreResult<PhotoView> {
+    fn run(self, config: &AgentConfig, encoder: &dyn PhotoEncoder) -> CoreResult<PhotoView> {
         // A region shows the detail of the full scan.
         let source = match self.region {
             Some(_) => self.scan.decode()?,
@@ -160,18 +160,18 @@ impl ViewJob {
         }
         let full = |side: u32| (f64::from(side) / scale).round() as u32;
         let size = (full(prepared.width()), full(prepared.height()));
-        let fitted = fit_preview(&Arc::new(prepared), PICTURE_SIZE);
+        let fitted = fit_preview(&Arc::new(prepared), config.picture_size);
         let picture = settings.develop_tone(&fitted);
         Ok(PhotoView {
             photo: self.photo,
             size,
-            histogram: settings.histogram(&fitted),
+            histogram: settings.histogram(&fitted).binned(config.histogram_steps),
             tone_range: self
                 .edits
                 .settings
                 .before_levels()
                 .histogram(&fitted)
-                .tone_range(IGNORED_TONES),
+                .tone_range(Histogram::DUST_SHARE),
             edits: self.edits,
             picture: encode(encoder, &picture)?,
         })
@@ -190,7 +190,7 @@ impl SheetJob {
         let cells: Vec<Arc<RgbaImage>> = self
             .thumbnails
             .iter()
-            .map(|thumbnail| fit_preview(thumbnail, CELL_SIZE - 8))
+            .map(|thumbnail| fit_preview(thumbnail, CELL_SIZE - CELL_GAP))
             .collect();
         let sheet = RgbaImage::from_fn(
             columns as u32 * CELL_SIZE,

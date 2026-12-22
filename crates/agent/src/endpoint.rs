@@ -15,6 +15,8 @@ use crate::{reply, tools, VERSION};
 const MAX_CALL: u64 = 1 << 20;
 /// How long a connection has to send its call.
 const CALL_TIME: Duration = Duration::from_secs(5);
+/// Pause after a failed connection, for example with too many open files.
+const RETRY_PAUSE: Duration = Duration::from_millis(200);
 
 /// Answers tool calls from `listener` until the process ends.
 pub fn serve(listener: UnixListener, api: Arc<dyn RollApi>) {
@@ -24,8 +26,7 @@ pub fn serve(listener: UnixListener, api: Arc<dyn RollApi>) {
                 Ok(connection) => connection,
                 Err(error) => {
                     log::warn!("agent connection: {error}");
-                    // Too many open files, for example: give it time.
-                    std::thread::sleep(Duration::from_millis(200));
+                    std::thread::sleep(RETRY_PAUSE);
                     continue;
                 }
             };

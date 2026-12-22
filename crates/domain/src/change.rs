@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use crate::edit::{
     ChannelLevels, CropSelection, EditSettings, BLACK_RANGE, CONTRAST_RANGE, EXPOSURE_RANGE,
-    GAMMA_RANGE, MIN_LEVELS_SPAN,
+    GAMMA_RANGE, MAX_TONE, MIN_LEVELS_SPAN,
 };
 use crate::{CoreError, CoreResult, PhotoMetadata};
 
@@ -24,7 +24,7 @@ impl ChannelLevelsChange {
             "white",
             self.white,
             levels.white,
-            black + MIN_LEVELS_SPAN..=1.0,
+            black + MIN_LEVELS_SPAN..=MAX_TONE,
         )?;
         // A new black point can pass the white point that was there.
         if white < black + MIN_LEVELS_SPAN {

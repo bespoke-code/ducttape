@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use stitch_application::{RollService, StitchService, SystemClock};
+use stitch_application::{AgentConfig, RollService, StitchService, SystemClock};
 use stitch_domain::{ImageLocator, ImageRepository, RgbaImage};
 use stitch_imaging::{BilinearCompositor, FileImageRepository, JpegPictures};
 use stitch_storage::AgentSocket;
@@ -155,7 +155,11 @@ fn an_agent_takes_negatives_to_finished_photos() {
         Arc::new(|| {}),
     );
     let mut workbench = Workbench::new();
-    let (mut agents, door) = agent_channel(wake, Arc::new(JpegPictures::default()));
+    let config = AgentConfig::default();
+    let pictures = JpegPictures {
+        quality: config.picture_quality,
+    };
+    let (mut agents, door) = agent_channel(config, wake, Arc::new(pictures));
     let socket = AgentSocket::at(folder.path().join("agent.sock"));
     let open = socket.open().unwrap();
     stitch_agent::serve(open.listener.try_clone().unwrap(), Arc::new(door));

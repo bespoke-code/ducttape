@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use stitch_application::{
-    Adjusted, FrameState, PanoramaState, PhotoEdits, PhotoRef, Refusal, Rendition, RollReply,
-    RollRequest, RollState, ViewRequest, Work,
+    Adjusted, AgentConfig, FrameState, PanoramaState, PhotoEdits, PhotoRef, Refusal, Rendition,
+    RollReply, RollRequest, RollState, ViewRequest, Work,
 };
 use stitch_domain::{
     CoreError, CropChange, CropSelection, EditChange, EditSettings, ImageId, MetadataChange,
     PanoramaId, PhotoEncoder, RollItem, SaveFormat, SaveOptions, DEFAULT_JPEG_QUALITY,
-    MIN_CROP_SIZE,
+    JPEG_QUALITIES, MIN_CROP_SIZE,
 };
 
 use crate::agent_door::{AgentDoor, Answer, Call, SheetJob, ViewJob};
@@ -25,8 +25,6 @@ use crate::jobs::{Jobs, Polled, Wake};
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
 
-/// Most frames in one contact sheet.
-const MAX_SHEET_FRAMES: usize = 48;
 /// Actions the window lists.
 const MAX_ACTIONS: usize = 6;
 /// An agent counts as active for this long after its last call.
@@ -57,7 +55,7 @@ pub struct AgentNews {
 /// The agents of one window.
 pub struct Agent {
     calls: Receiver<Call>,
-    allowed: bool,
+    config: AgentConfig,
     paused: bool,
     actions: VecDeque<String>,
     last_call: Option<Instant>,
@@ -69,11 +67,15 @@ pub struct Agent {
 
 /// The two ends: the window keeps the [`Agent`], an adapter calls the door.
 /// `wake` asks the window for a new frame.
-pub fn agent_channel(wake: Wake, encoder: Arc<dyn PhotoEncoder>) -> (Agent, AgentDoor) {
+pub fn agent_channel(
+    config: AgentConfig,
+    wake: Wake,
+    encoder: Arc<dyn PhotoEncoder>,
+) -> (Agent, AgentDoor) {
     let (sender, calls) = mpsc::channel();
     let agent = Agent {
         calls,
-        allowed: true,
+        config: config.clone(),
         paused: false,
         actions: VecDeque::new(),
         last_call: None,
@@ -81,12 +83,12 @@ pub fn agent_channel(wake: Wake, encoder: Arc<dyn PhotoEncoder>) -> (Agent, Agen
         new_roll_name: None,
         export: None,
     };
-    (agent, AgentDoor::new(sender, wake, encoder))
+    (agent, AgentDoor::new(config, sender, wake, encoder))
 }
 
 impl Agent {
     pub fn set_allowed(&mut self, allowed: bool) {
-        self.allowed = allowed;
+        self.config.allowed = allowed;
     }
 
     pub fn is_paused(&self) -> bool {
@@ -219,7 +221,7 @@ struct Desk<'a> {
 
 impl Desk<'_> {
     fn handle(&mut self, request: RollRequest) -> Result<Answer, Refusal> {
-        if !self.agent.allowed {
+        if !self.agent.config.allowed {
             return Err(Refusal::NotAllowed);
         }
         match request {
@@ -446,9 +448,11 @@ impl Desk<'_> {
         jpeg_quality: Option<u8>,
     ) -> Result<(), Refusal> {
         let quality = jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
-        if !(1..=100).contains(&quality) {
+        if !JPEG_QUALITIES.contains(&quality) {
             return Err(Refusal::Invalid(format!(
-                "JPEG quality {quality} is not between 1 and 100."
+                "JPEG quality {quality} is not between {} and {}.",
+                JPEG_QUALITIES.start(),
+                JPEG_QUALITIES.end()
             )));
         }
         let parent = parent
@@ -570,9 +574,10 @@ impl Desk<'_> {
         if numbers.is_empty() {
             return Err(CoreError::EmptyRoll.into());
         }
-        if numbers.len() > MAX_SHEET_FRAMES {
+        let most = self.agent.config.sheet_frames;
+        if numbers.len() > most {
             return Err(Refusal::Invalid(format!(
-                "A contact sheet shows at most {MAX_SHEET_FRAMES} frames. The roll has {}. \
+                "A contact sheet shows at most {most} frames. The roll has {}. \
                  Name the frames to show.",
                 images.len()
             )));
@@ -755,7 +760,7 @@ mod tests {
         );
         let wake: Wake = Arc::new(|| {});
         let pictures = Arc::new(Pictures::default());
-        let (agent, door) = agent_channel(wake.clone(), pictures.clone());
+        let (agent, door) = agent_channel(AgentConfig::default(), wake.clone(), pictures.clone());
         let mut workbench = Workbench::new();
         if count > 0 {
             add(&mut workbench, &repo, count);
@@ -1015,7 +1020,7 @@ mod tests {
         // The scan is 40×30 with a red of 1, so 254 after inversion.
         let edited = window.view(view(photo));
         assert_eq!(edited.size, (20, 30));
-        assert!(edited.histogram.red[254] > 0.0);
+        assert!(edited.histogram[0].last() > Some(&0.0));
         let (dark, bright) = edited.tone_range[0];
         assert!(dark >= 253.0 / 255.0 && bright >= dark, "{dark} {bright}");
         let uncropped = window.view(ViewRequest {
@@ -1029,7 +1034,7 @@ mod tests {
             ..view(photo)
         });
         assert_eq!(original.size, (20, 30));
-        assert!(original.histogram.red[1] > 0.0);
+        assert!(original.histogram[0].first() > Some(&0.0));
 
         let pictures = window.pictures.0.lock().unwrap();
         let shown: Vec<_> = pictures.iter().map(|p| p.pixel(5, 5)[0]).collect();
@@ -1118,7 +1123,7 @@ mod tests {
     #[test]
     fn a_change_is_refused_while_a_question_is_open() {
         let mut window = window(2);
-        window.door.patience = Duration::ZERO;
+        window.door.config.work_time = Duration::ZERO;
         let state = window.state(RollRequest::NewRoll { name: None });
         assert_eq!(state.work, Some(Work::WaitingForUser));
         assert_eq!(
@@ -1130,7 +1135,7 @@ mod tests {
     #[test]
     fn a_call_that_gave_up_changes_nothing_later() {
         let mut window = window(2);
-        window.door.answer_time = Duration::from_millis(5);
+        window.door.config.answer_time = Duration::from_millis(5);
         assert_eq!(window.door.call(group(&[1, 2])), Err(Refusal::NoAnswer));
         window
             .agent
