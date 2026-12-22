@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Draws the imports between the files of the workspace as one HTML page.
 
-Usage: build.py [output.html]    (default: docs/draft/architecture.html)
+Writes docs/draft/architecture.html. A page that is there stays, unless
+--overwrite is given. --new writes a page next to it, with the date as prefix.
 
 Reads the code, and the texts in map.json. It writes no page while the two
 disagree; it lists what to correct instead.
 """
-import collections, json, re, subprocess, sys, tomllib
+import argparse, collections, datetime, json, re, subprocess, sys, tomllib
 from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument('--new', action='store_true', help='write docs/draft/YYYYmmdd-architecture.html')
+parser.add_argument('--overwrite', action='store_true', help='replace the page that is there')
+options = parser.parse_args()
 
 HERE = Path(__file__).resolve().parent
 git = lambda *a: subprocess.run(['git', *a], text=True, capture_output=True)
@@ -315,6 +321,11 @@ for title, items in (('Read again', notes), ('Correct in map.json', problems)):
         print(f'{title}:', *(f'  - {i}' for i in items), sep='\n')
 if problems:
     sys.exit('No page was written.')
+prefix = f'{datetime.date.today():%Y%m%d}-' if options.new else ''
+out = ROOT / f'docs/draft/{prefix}architecture.html'
+if out.exists() and not options.overwrite:
+    sys.exit(f'No page was written: {out} exists. Ask the user: --overwrite replaces it'
+             + ('.' if options.new else ', --new writes one next to it.'))
 
 
 # ----- the page -----
@@ -370,7 +381,6 @@ for key, value in {
     '__DATA__': json.dumps(data, separators=(',', ':')).replace('<', '\\u003c'),
 }.items():
     page = page.replace(key, value)
-out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'docs/draft/architecture.html'
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(page)
 print(f'{out}: {len(drawn)} files, {imports} imports, {len(edges) - imports} in tests, '

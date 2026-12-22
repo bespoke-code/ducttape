@@ -18,16 +18,24 @@ design, unless the user asks for that.
    python3 .claude/skills/architecture-map/build.py
    ```
 
-   It writes `docs/draft/architecture.html`, which git ignores. Another path can
-   be the first argument.
+   It writes `docs/draft/architecture.html`, which git ignores. If that page
+   exists, the generator stops. Ask the user if you may overwrite it or must put
+   a new one next to it, and then add one of these:
+   - `--overwrite` replaces the page.
+   - `--new` keeps it and writes `docs/draft/YYYYmmdd-architecture.html`, with the
+     date of today. If that one exists too, ask again before you add
+     `--overwrite` to `--new`.
+
+   Do not ask again for a page that you wrote in the same task.
 
 2. If it lists something under "Correct in map.json", it wrote no page. Read the
    code in question, correct `map.json`, and run it again.
    - New file: write a description of one short sentence that says what the file
      does. It shows only on hover.
-   - New crate: add it with its layer. The order of `crates` is the order of the
-     boxes on the map from top to bottom, and of the
-     matrix from the domain outward.
+   - New crate: add it with its layer: `domain`, `application`, `ui-core`,
+     `driving` (window, agents), `driven` (imaging, storage), `app` or `tests`.
+     The order of `crates` is the order of the boxes on the map from top to
+     bottom, and of the matrix from the domain outward.
    - New deviation or cycle: add a finding with its cause and a fix.
    - A finding whose import or cycle is gone: make sure that the code is fixed,
      then remove the finding.
@@ -47,34 +55,23 @@ design, unless the user asks for that.
    the findings that you changed, and hover over a new file.
 
 7. Tell the user what changed since the last map: findings that are gone, new, or
-   different. Give the path of the page. If the user has an artifact named
-   "Ducttape import map", or asks for one, update it from the same file and keep
-   it private.
+   different. Give the full path of the page, and the command that opens it in
+   their browser (`open` on macOS, `xdg-open` on Linux). If the user has an
+   artifact named "Ducttape import map", or asks for one, update it from the same
+   file and keep it private.
 
-Do not fix the code as part of this skill. Do not commit unless the user asks.
+Do not fix the code as part of this skill.
 
 ## Rule and colors
 
-Each layer may import only these layers:
-
-| Layer | May import |
-|---|---|
-| `domain` | nothing |
-| `application` | `domain` |
-| `ui-core` | `application`, `domain` |
-| `driving` (window, agents) | `ui-core`, `application`, `domain` |
-| `driven` (imaging, storage, ...) | `domain` |
-| `app` | everything but tests |
-| `tests` | everything |
+`ALLOWED` in `build.py` says which layers each layer may import. If the user
+changes the architecture rule, change it there.
 
 - Red: an import against this rule, found automatically.
 - Red and dashed: also against the rule, but accepted. List the pair of crates
   in `exceptions`, and only when the user or the code documentation accepts it.
 - Amber: part of an import cycle between files, found automatically.
 - Blue and green: what the selected file imports, and what imports it.
-
-If the user changes the architecture rule itself, change `ALLOWED` in `build.py`
-and the table above.
 
 ## Findings in map.json
 
