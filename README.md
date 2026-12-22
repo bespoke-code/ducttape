@@ -54,7 +54,7 @@ base, then fix levels and curves for each frame.
 | --- | --- |
 | 🧩 **Stitches automatically** | 2 to 16 overlapping shots per panorama, in rows or grids. Several panoramas per roll, with **Stitch All**. |
 | ✋ **Rough Arrange when matching fails** | Featureless sky or plain film grain? Drag the parts into place, and the app does the fine alignment. |
-| 🎞 **Inverts negatives** | Pick the film base, or let **Auto** find it. Colour and black-and-white. |
+| 🎞 **Inverts negatives** | Turn colour and black-and-white negatives into positives. |
 | 🎚 **Adjusts tone** | Exposure, contrast, black and white points, levels per channel and a tone curve. Live preview on the GPU. |
 | ✂️ **Crops and straightens** | Crop, rotate, flip and straighten each photo. |
 | 🏷 **Keeps your notes** | Add camera, lens, film and exposure details. JPEG and PNG exports embed them as EXIF. |
