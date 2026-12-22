@@ -8,6 +8,8 @@
     <string>ducttape</string>
     <key>CFBundleExecutable</key>
     <string>ducttape</string>
+    <key>CFBundleIconFile</key>
+    <string>ducttape</string>
     <key>CFBundleIdentifier</key>
     <string>com.bespoke-code.ducttape</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -21,7 +23,7 @@
     <key>CFBundleVersion</key>
     <string>@VERSION@</string>
     <key>LSApplicationCategoryType</key>
-    <string>public.app-category.photography</string>
+    <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>

@@ -24,6 +24,16 @@ use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// The icon of the window on X11. macOS and Wayland show the installed icon;
+/// the empty one keeps eframe from replacing it with its own logo.
+fn window_icon() -> eframe::egui::IconData {
+    if cfg!(target_os = "macos") {
+        return eframe::egui::IconData::default();
+    }
+    let png = include_bytes!("../../../packaging/icons/ducttape-256.png");
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+}
+
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -92,6 +102,7 @@ fn main() -> ExitCode {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("ducttape")
         .with_app_id("ducttape")
+        .with_icon(window_icon())
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0]);
     if cfg!(target_os = "macos") {
