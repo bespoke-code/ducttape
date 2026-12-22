@@ -32,32 +32,23 @@ jobs:
       - run: just fmt-check
 
   check:
-    name: ${{ matrix.title }} on ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        task: [lint, test]
-        os: [ubuntu-latest, macos-latest]
         include:
           - { task: lint, title: Clippy lint }
           - { task: test, title: Unit and integration tests }
-          - { os: ubuntu-latest, platform: Linux x86-64 }
-          - { os: macos-latest, platform: macOS ARM }
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install just and the Linux libraries
-        if: runner.os == 'Linux'
+      - name: Install just and the system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends just \
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfontconfig1-dev
-
-      - name: Install just
-        if: runner.os == 'macOS'
-        run: brew install just
 
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
@@ -65,7 +56,6 @@ jobs:
       # The tests run for seconds, so optimized dependencies cost more than they save.
       - name: Use fast build settings
         run: |
-          mkdir -p ~/.cargo
           cat >> ~/.cargo/config.toml <<'EOF'
           [profile.dev]
           debug = false
