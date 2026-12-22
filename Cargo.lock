@@ -3266,7 +3266,6 @@ dependencies = [
  "rfd",
  "stitch-application",
  "stitch-domain",
- "stitch-imaging",
  "stitch-renderer-wgpu",
  "stitch-ui-core",
 ]

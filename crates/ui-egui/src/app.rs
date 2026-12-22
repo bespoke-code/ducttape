@@ -36,6 +36,15 @@ pub(crate) struct PendingExport {
     pub(crate) quality: u8,
 }
 
+/// What the app needs from the outside.
+pub struct Services {
+    pub roll: RollService,
+    pub stitch: StitchService,
+    pub files: FileService,
+    /// Gives freed image memory back to the system. Runs on the UI thread.
+    pub release_memory: Wake,
+}
+
 /// The egui application shell.
 pub struct DucttapeApp {
     pub(crate) workbench: Workbench,
@@ -273,13 +282,17 @@ const MACOS_TITLE_BAR_HEIGHT: f32 = 52.0;
 impl DucttapeApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        roll_service: RollService,
-        stitch_service: StitchService,
-        files: FileService,
+        services: Services,
         settings: Settings,
         fonts: Fonts,
         pending_paths: Vec<PathBuf>,
     ) -> Self {
+        let Services {
+            roll,
+            stitch,
+            files,
+            release_memory,
+        } = services;
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
             let renderer = PreviewRenderer::new(&state.device, state.target_format, 1);
             state.renderer.write().callback_resources.insert(renderer);
@@ -294,15 +307,10 @@ impl DucttapeApp {
         native::unify_title_bar();
         let options = StitchOptions::default();
         let mut workbench = Workbench::new();
-        workbench.set_preview_size(roll_service.limits().preview_size);
+        workbench.set_preview_size(roll.limits().preview_size);
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
-        let mut jobs = Jobs::new(
-            roll_service,
-            stitch_service,
-            wake.clone(),
-            Arc::new(stitch_imaging::release_free_memory),
-        );
+        let mut jobs = Jobs::new(roll, stitch, wake.clone(), release_memory);
         jobs.add(pending_paths);
         let export_sheet = ExportSheet::new(files.home());
         Self {

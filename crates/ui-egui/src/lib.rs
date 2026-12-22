@@ -27,6 +27,6 @@ mod style;
 mod toolbar;
 mod widgets;
 
-pub use app::DucttapeApp;
+pub use app::{DucttapeApp, Services};
 pub use settings::Settings;
 pub use style::Fonts;
