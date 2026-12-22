@@ -6,9 +6,11 @@ use std::sync::Arc;
 use stitch_application::{
     AppConfig, ConfigStore, FileService, RollService, StitchService, SystemClock,
 };
-use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
+use stitch_imaging::{
+    automatic_memory_limit, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
+};
 use stitch_storage::{ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts};
-use stitch_ui_egui::{DucttapeApp, Fonts, Settings};
+use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 /// mimalloc returns freed decode buffers to the system on request and keeps
@@ -71,7 +73,12 @@ fn main() -> eframe::Result<()> {
         Arc::new(SystemClock),
     );
 
-    let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
+    let services = Services {
+        roll: roll_service,
+        stitch: stitch_service,
+        files: FileService::new(Arc::new(LocalFileRepository::of_this_user())),
+        release_memory: Arc::new(release_free_memory),
+    };
     let SystemFonts { interface, symbols } = SystemFonts::load();
     let fonts = Fonts { interface, symbols };
 
@@ -103,9 +110,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             Ok(Box::new(DucttapeApp::new(
                 cc,
-                roll_service,
-                stitch_service,
-                files,
+                services,
                 settings,
                 fonts,
                 initial_paths,
