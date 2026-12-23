@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use stitch_application::{RollService, StitchService};
 use stitch_domain::{
-    CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata, RgbaImage,
-    RollItem, RoughPlacement, SourceImage, StitchOptions, StitchProgress, StitchResult,
-    StitchStage,
+    CoreError, CoreResult, EditSettings, Homography, ImageId, NoProgress, PanoramaId,
+    PhotoMetadata, ProgressSink, RgbaImage, RollItem, RoughPlacement, SourceImage, StitchOptions,
+    StitchProgress, StitchResult, StitchStage,
 };
 
 use crate::view::{PreviewTarget, StitchState, WorkbenchStatus};
@@ -24,6 +24,26 @@ pub struct StitchJob {
     /// Clockwise rotation per image, in degrees.
     pub rotations: Vec<f32>,
     pub revision: u64,
+}
+
+impl StitchJob {
+    /// Stitches the frames and moves the full panorama out of memory, on the
+    /// thread of the caller.
+    pub fn run(
+        &self,
+        stitch_service: &StitchService,
+        roll_service: &RollService,
+        progress: &dyn ProgressSink,
+    ) -> CoreResult<StitchedPanorama> {
+        let result = stitch_service.stitch_with_rotations(
+            &self.images,
+            &self.rotations,
+            &self.manual,
+            &self.options,
+            progress,
+        )?;
+        Ok(StitchedPanorama::store(result, roll_service))
+    }
 }
 
 /// Work on one panorama of the roll: its stitched result and the edits and
@@ -60,7 +80,7 @@ pub struct StitchedPanorama {
 impl StitchedPanorama {
     /// Writes the full image to the cache directory of `service` and drops
     /// it from memory. When the write fails, the image stays in memory.
-    pub fn store(result: StitchResult, service: &RollService) -> Self {
+    fn store(result: StitchResult, service: &RollService) -> Self {
         let thumbnail = Arc::new(result.image.resized_to_fit(THUMBNAIL_SIZE));
         let scan = service
             .store_panorama(&result.image)
@@ -71,18 +91,6 @@ impl StitchedPanorama {
         Self {
             scan,
             thumbnail,
-            placements: result.placements,
-            diagnostics: result.diagnostics,
-        }
-    }
-}
-
-/// Keeps the full image in memory, for headless use and tests.
-impl From<StitchResult> for StitchedPanorama {
-    fn from(result: StitchResult) -> Self {
-        Self {
-            thumbnail: Arc::new(result.image.resized_to_fit(THUMBNAIL_SIZE)),
-            scan: stitch_domain::Scan::decoded(result.image),
             placements: result.placements,
             diagnostics: result.diagnostics,
         }
@@ -348,26 +356,19 @@ impl Workbench {
         }));
     }
 
-    /// Runs the use case synchronously. Kept for tests, headless use and simple
-    /// integrations; the egui adapter uses [`Self::begin_stitch`] on a worker.
-    pub fn stitch_sync(&mut self, service: &StitchService) -> CoreResult<()> {
+    /// Runs the stitch on the calling thread, for tests and headless use. The
+    /// app runs the same job on a worker.
+    pub fn stitch_sync(
+        &mut self,
+        stitch_service: &StitchService,
+        roll_service: &RollService,
+    ) -> CoreResult<()> {
         let job = self.begin_stitch()?;
-        match service.stitch_with_rotations(
-            &job.images,
-            &job.rotations,
-            &job.manual,
-            &job.options,
-            &stitch_domain::NoProgress,
-        ) {
-            Ok(result) => {
-                self.finish_stitch(result);
-                Ok(())
-            }
-            Err(error) => {
-                self.fail_stitch_error(&error);
-                Err(error)
-            }
-        }
+        let panorama = job
+            .run(stitch_service, roll_service, &NoProgress)
+            .inspect_err(|error| self.fail_stitch_error(error))?;
+        self.finish_stitch(panorama);
+        Ok(())
     }
 
     /// Frames shown in Rough Arrange: the active panorama, or the whole roll
@@ -450,13 +451,79 @@ mod tests {
 
     use stitch_application::RollService;
     use stitch_domain::{
-        CoreError, EditSettings, Homography, ImageId, RgbaImage, StitchOptions, StitchResult,
+        CoreError, EditSettings, Homography, ImageId, ImageLocator, RgbaImage, StitchOptions,
+        StitchResult,
     };
 
     use crate::fixtures::*;
     use crate::*;
     use stitch_domain::RoughPlacement;
     use stitch_storage::PanoramaFiles;
+
+    /// Two flat frames of 40 x 30 in a panorama. They only stitch, 70 pixels
+    /// wide, with the rough placement of the second frame.
+    fn flat_pair(rough_placement: bool) -> (Workbench, Arc<MemoryRepo>) {
+        let repo = repo_with(2);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 2);
+        if rough_placement {
+            let second = frame_ids(&workbench)[1];
+            workbench.set_manual_placement(second, Homography::translation(30.0, 0.0));
+        }
+        (workbench, repo)
+    }
+
+    #[test]
+    fn a_headless_stitch_keeps_the_panorama_on_disk_and_exports_it_in_full() {
+        let (mut workbench, repo) = flat_pair(true);
+        let cache = tempfile::tempdir().unwrap();
+        let service = RollService::new(repo.clone())
+            .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
+        workbench.stitch_sync(&stitch_service(), &service).unwrap();
+
+        let id = workbench.active_panorama().unwrap();
+        assert_eq!(workbench.panorama_state(id), Some(StitchState::Stitched));
+        assert!(!workbench.is_busy());
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
+        let scan = &workbench.result().unwrap().scan;
+        assert!(scan.cached_preview(70).is_none(), "no full image in memory");
+        workbench
+            .export(&service, &ImageLocator::new("panorama.png"))
+            .unwrap();
+        let saved = repo.saved.lock().unwrap();
+        assert_eq!((saved[0].1.width(), saved[0].1.height()), (70, 30));
+    }
+
+    #[test]
+    fn a_failed_headless_stitch_reports_why_and_stores_nothing() {
+        let (mut workbench, repo) = flat_pair(false);
+        let cache = tempfile::tempdir().unwrap();
+        let service = RollService::new(repo)
+            .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
+        let error = workbench
+            .stitch_sync(&stitch_service(), &service)
+            .unwrap_err();
+
+        let id = workbench.active_panorama().unwrap();
+        assert_eq!(
+            workbench.panorama_state(id),
+            Some(StitchState::Failed(error.to_string()))
+        );
+        assert!(!workbench.is_busy());
+        assert!(workbench.result().is_none());
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_panorama_stays_in_memory_when_its_file_cannot_be_written() {
+        let (mut workbench, repo) = flat_pair(true);
+        let not_a_folder = tempfile::NamedTempFile::new().unwrap();
+        let service = RollService::new(repo)
+            .with_panorama_store(Arc::new(PanoramaFiles::in_folder(not_a_folder.path())));
+        workbench.stitch_sync(&stitch_service(), &service).unwrap();
+        let scan = &workbench.result().unwrap().scan;
+        assert_eq!(scan.decode().unwrap().width(), 70);
+    }
 
     #[test]
     fn batch_stitch_reports_each_panorama_on_its_own() {
@@ -653,9 +720,14 @@ mod tests {
         scan.preview(size).unwrap();
         workbench.preview_ready(item);
         assert_eq!(shown_unedited(&workbench).unwrap().image.width(), 1024);
+        workbench.preview_failed(item, size);
         drop(scan);
 
         stitch_on_disk(&mut workbench, a);
+        assert!(
+            workbench.pending_preview().is_some(),
+            "a new stitch forgets that the old file was unreadable"
+        );
         assert_eq!(files(), 1, "a new stitch deletes the old file");
         stitch_on_disk(&mut workbench, b);
         assert_eq!(files(), 2);

@@ -5,10 +5,12 @@ use std::sync::Arc;
 use stitch_application::{RollService, StitchService, SystemClock};
 use stitch_domain::{CoreError, ImageLocator, NoProgress, RgbaImage};
 use stitch_imaging::BilinearCompositor;
+use stitch_storage::PanoramaFiles;
 use stitch_testkit::fixtures::{textured_rgba, warp_rgba};
 use stitch_testkit::InMemoryImageRepository;
-use stitch_ui_core::Workbench;
+use stitch_ui_core::{StitchState, Workbench};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+use tempfile::TempDir;
 
 fn production_service() -> StitchService {
     StitchService::new(
@@ -18,6 +20,16 @@ fn production_service() -> StitchService {
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),
     )
+}
+
+/// Keeps panoramas in `cache`, as the app does.
+fn roll_service(repository: Arc<InMemoryImageRepository>, cache: &TempDir) -> RollService {
+    RollService::new(repository)
+        .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())))
+}
+
+fn stored_panoramas(cache: &TempDir) -> usize {
+    std::fs::read_dir(cache.path()).unwrap().count()
 }
 
 fn crop(image: &RgbaImage, x: u32, width: u32) -> RgbaImage {
@@ -46,7 +58,8 @@ fn stitches_overlapping_scans_through_the_workbench() {
     repository.insert("left.png", left);
     repository.insert("right.png", right);
 
-    let roll_service = RollService::new(repository.clone());
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository.clone(), &cache);
     let mut workbench = Workbench::new();
     workbench
         .add_images(
@@ -59,13 +72,21 @@ fn stitches_overlapping_scans_through_the_workbench() {
         .unwrap();
     assert_eq!(workbench.roll().len(), 2);
 
-    workbench.stitch_sync(&production_service()).unwrap();
+    workbench
+        .stitch_sync(&production_service(), &roll_service)
+        .unwrap();
     let result = workbench.result().expect("a panorama must exist");
     assert!(
         result.scan.width() >= 700,
         "expected a wide panorama, got {}x{}",
         result.scan.width(),
         result.scan.height()
+    );
+    assert_eq!(stored_panoramas(&cache), 1);
+    let full_size = result.scan.width().max(result.scan.height());
+    assert!(
+        result.scan.cached_preview(full_size).is_none(),
+        "the full panorama must not stay in memory"
     );
     assert_eq!(result.placements.len(), 2);
     assert!(result
@@ -77,9 +98,10 @@ fn stitches_overlapping_scans_through_the_workbench() {
     let export = ImageLocator::new("panorama.png");
     workbench.export(&roll_service, &export).unwrap();
     assert!(repository.saved().iter().any(|name| name == "panorama.png"));
+    let exported = repository.stored("panorama.png").unwrap();
     assert_eq!(
-        repository.stored("panorama.png").unwrap().width(),
-        result.scan.width()
+        (exported.width(), exported.height()),
+        (result.scan.width(), result.scan.height())
     );
 }
 
@@ -92,7 +114,8 @@ fn color_normalization_matches_exposure_between_frames() {
     let repository = Arc::new(InMemoryImageRepository::new());
     repository.insert("left.png", left);
     repository.insert("right.png", right);
-    let roll_service = RollService::new(repository);
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
     workbench
         .add_images(
@@ -103,7 +126,9 @@ fn color_normalization_matches_exposure_between_frames() {
             ],
         )
         .unwrap();
-    workbench.stitch_sync(&production_service()).unwrap();
+    workbench
+        .stitch_sync(&production_service(), &roll_service)
+        .unwrap();
     let panorama = workbench.result().unwrap().scan.decode().unwrap();
 
     let mut output = [0u64; 3];
@@ -136,7 +161,8 @@ fn manual_placement_aligns_featureless_scans() {
     let repository = Arc::new(InMemoryImageRepository::new());
     repository.insert("left.png", left);
     repository.insert("right.png", right);
-    let roll_service = RollService::new(repository);
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
     workbench
         .add_images(
@@ -149,13 +175,46 @@ fn manual_placement_aligns_featureless_scans() {
         .unwrap();
     let right_id = workbench.roll().images()[1].id;
     workbench.set_manual_placement(right_id, stitch_domain::Homography::translation(60.0, 0.0));
-    workbench.stitch_sync(&production_service()).unwrap();
+    workbench
+        .stitch_sync(&production_service(), &roll_service)
+        .unwrap();
     let result = workbench.result().unwrap();
     assert_eq!((result.scan.width(), result.scan.height()), (180, 80));
     assert_eq!(
         result.scan.decode().unwrap().pixel(170, 40),
         [20, 20, 20, 255]
     );
+}
+
+#[test]
+fn a_failed_stitch_reports_the_missing_overlap() {
+    let repository = Arc::new(InMemoryImageRepository::new());
+    for name in ["left.png", "right.png"] {
+        repository.insert(name, RgbaImage::filled(120, 80, [20, 20, 20, 255]));
+    }
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository, &cache);
+    let mut workbench = Workbench::new();
+    workbench
+        .add_images(
+            &roll_service,
+            &[
+                ImageLocator::new("left.png"),
+                ImageLocator::new("right.png"),
+            ],
+        )
+        .unwrap();
+    let error = workbench
+        .stitch_sync(&production_service(), &roll_service)
+        .unwrap_err();
+    assert!(matches!(error, CoreError::NotEnoughOverlap(_)), "{error}");
+    let panorama = workbench.active_panorama().unwrap();
+    assert_eq!(
+        workbench.panorama_state(panorama),
+        Some(StitchState::Failed(error.to_string()))
+    );
+    assert!(workbench.result().is_none());
+    assert_eq!(stored_panoramas(&cache), 0);
 }
 
 #[test]
@@ -167,7 +226,8 @@ fn automatic_registration_wins_over_a_rough_placement() {
     let repository = Arc::new(InMemoryImageRepository::new());
     repository.insert("left.png", left);
     repository.insert("right.png", right);
-    let roll_service = RollService::new(repository);
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
     workbench
         .add_images(
@@ -183,7 +243,9 @@ fn automatic_registration_wins_over_a_rough_placement() {
         right_id,
         stitch_domain::Homography::translation(3000.0, 900.0),
     );
-    workbench.stitch_sync(&production_service()).unwrap();
+    workbench
+        .stitch_sync(&production_service(), &roll_service)
+        .unwrap();
     let result = workbench.result().unwrap();
     assert_eq!((result.scan.width(), result.scan.height()), (760, 440));
 }
@@ -192,13 +254,14 @@ fn automatic_registration_wins_over_a_rough_placement() {
 fn a_single_scan_is_a_photo_and_the_stitcher_passes_it_through() {
     let repository = Arc::new(InMemoryImageRepository::new());
     repository.insert("single.png", textured_rgba(320, 240, 4));
-    let roll_service = RollService::new(repository);
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
     workbench
         .add_images(&roll_service, &[ImageLocator::new("single.png")])
         .unwrap();
     assert!(matches!(
-        workbench.stitch_sync(&production_service()),
+        workbench.stitch_sync(&production_service(), &roll_service),
         Err(CoreError::PanoramaSize { .. })
     ));
     assert!(workbench.roll().panoramas().is_empty());
@@ -231,7 +294,8 @@ fn registers_a_rotated_scan() {
     let repository = Arc::new(InMemoryImageRepository::new());
     repository.insert("base.png", base);
     repository.insert("rotated.png", warped);
-    let roll_service = RollService::new(repository);
+    let cache = TempDir::new().unwrap();
+    let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
     workbench
         .add_images(
@@ -242,7 +306,9 @@ fn registers_a_rotated_scan() {
             ],
         )
         .unwrap();
-    workbench.stitch_sync(&production_service()).unwrap();
+    workbench
+        .stitch_sync(&production_service(), &roll_service)
+        .unwrap();
     let result = workbench.result().unwrap();
     assert!(result
         .diagnostics
