@@ -236,8 +236,10 @@ package-deb:
     sed 's|@EXEC@|ducttape|g' packaging/ducttape.desktop > "$root/usr/share/applications/ducttape.desktop"
     just _linux-share "$root/usr/share"
     install -m644 LICENSE.md "$root/usr/share/doc/ducttape/copyright"
-    sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" packaging/debian/control.in > "$root/DEBIAN/control"
-    dpkg-deb --build --root-owner-group "$root" "dist/ducttape_${version}_${arch}.deb"
+    # The newest glibc symbol in the binary is the oldest glibc it runs on.
+    libc="$(grep -aoE 'GLIBC_[0-9]+\.[0-9]+' target/release/ducttape | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+    sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" -e "s|@LIBC@|$libc|g" packaging/debian/control.in > "$root/DEBIAN/control"
+    dpkg-deb -Zxz --build --root-owner-group "$root" "dist/ducttape_${version}_${arch}.deb"
 
 # Build an Arch/Omarchy package.
 package-arch:
@@ -257,10 +259,11 @@ package-arch:
     cp packaging/ducttape.svg packaging/icons/ducttape-*.svg packaging/icons/ducttape-*.png packaging/com.bespoke_code.ducttape.metainfo.xml "$work/"
     cp LICENSE.md "$work/LICENSE.md"
     sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" packaging/arch/PKGBUILD.in > "$work/PKGBUILD"
-    ( cd "$work" && makepkg --force --nodeps --noconfirm )
+    # xz makes a smaller package than the zstd and gzip defaults.
+    ( cd "$work" && PKGEXT=.pkg.tar.xz makepkg --force --nodeps --noconfirm )
     cp "$work"/ducttape-${version}-1-${arch}.pkg.tar.* dist/
 
-# Build a macOS application bundle, disk image and zip archive.
+# Build a macOS application bundle, installer package, disk image and zip archive.
 package-macos:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -280,6 +283,16 @@ package-macos:
     else
         codesign --force --sign - "$app"
     fi
+    # The installer also links the command into the default PATH; dragging the
+    # app out of the disk image cannot do that.
+    root="dist/macos/root"
+    ditto --noextattr "$app" "$root"
+    # The package has only what is inside the app, so it cannot change the
+    # owner or the permissions of /Applications.
+    pkgbuild --root "$root" --install-location /Applications/ducttape.app \
+        --scripts packaging/macos/scripts \
+        --identifier com.bespoke-code.ducttape --version "$version" \
+        "dist/ducttape-${version}-macos-${arch}.pkg"
     staging="dist/macos/dmg"
     mkdir -p "$staging"
     cp -R "$app" "$staging/"
@@ -457,7 +470,7 @@ uninstall prefix="":
 # Remove generated release artifacts. Other files in dist/ stay.
 clean-dist:
     rm -rf dist/deb dist/arch dist/portable dist/macos
-    rm -f dist/ducttape-*.{dmg,zip,tar.gz} dist/ducttape-*.pkg.tar.* dist/ducttape_*.deb dist/SHA256SUMS
+    rm -f dist/ducttape-*.{pkg,dmg,zip,tar.gz} dist/ducttape-*.pkg.tar.* dist/ducttape_*.deb dist/SHA256SUMS
     rmdir dist 2>/dev/null || true
 
 # Full local pipeline.

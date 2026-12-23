@@ -833,6 +833,7 @@ dependencies = [
  "stitch-ui-core",
  "stitch-ui-egui",
  "stitch-vision",
+ "tempfile",
 ]
 
 [[package]]
@@ -3209,6 +3210,7 @@ dependencies = [
  "nalgebra",
  "rayon",
  "stitch-domain",
+ "stitch-testkit",
  "thiserror 2.0.21",
 ]
 

@@ -15,6 +15,7 @@ pub mod import;
 pub mod library;
 pub mod roll_api;
 pub mod stitch_service;
+pub mod terminal_command;
 
 pub use agent_setup::{
     check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
@@ -32,3 +33,4 @@ pub use roll_api::{
     Refusal, Rendition, RollApi, RollReply, RollRequest, RollState, StitchState, ViewRequest, Work,
 };
 pub use stitch_service::{StitchFrame, StitchService, SystemClock};
+pub use terminal_command::{possible_change, CommandChange, CommandService};
