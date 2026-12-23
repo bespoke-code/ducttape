@@ -16,7 +16,6 @@ use stitch_ui_core::{
 
 use crate::arrange::ArrangeState;
 use crate::canvas::PreviewState;
-use crate::crop::{CropDraft, CropDrag};
 use crate::dialog::FileDialog;
 use crate::export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
 use crate::inspector::{InspectorTab, LevelChannel, Picker};
@@ -70,8 +69,6 @@ pub struct DucttapeApp {
     pub(crate) curve_drag: Option<usize>,
     /// True while the user drags the straighten slider.
     pub(crate) straightening: bool,
-    pub(crate) crop_draft: Option<CropDraft>,
-    pub(crate) crop_drag: Option<CropDrag>,
     pub(crate) arrange_open: bool,
     pub(crate) arrange: Option<ArrangeState>,
     pub(crate) sidebar: Sidebar,
@@ -354,8 +351,6 @@ impl DucttapeApp {
             levels_open: false,
             curve_drag: None,
             straightening: false,
-            crop_draft: None,
-            crop_drag: None,
             arrange_open: false,
             arrange: None,
             sidebar: Sidebar::new(),

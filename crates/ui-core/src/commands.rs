@@ -14,12 +14,14 @@ impl Workbench {
         !self.is_busy()
     }
 
+    /// Crop mode blocks every export: its turns, flips and selection are not
+    /// confirmed yet.
     pub fn can_export_roll(&self) -> bool {
-        !self.roll.is_empty() && !self.is_busy()
+        !self.roll.is_empty() && !self.is_busy() && !self.is_cropping()
     }
 
     pub fn can_export_photo(&self) -> bool {
-        self.can_export() && self.has_preview()
+        self.can_export() && self.has_preview() && !self.is_cropping()
     }
 
     /// True when `frames` can become a new panorama.
@@ -95,6 +97,26 @@ mod tests {
         stitch_panorama(&mut workbench, id);
         assert!(!workbench.can_stitch_all());
         assert!(workbench.can_show_panorama());
+    }
+
+    #[test]
+    fn crop_mode_blocks_exports_until_it_closes() {
+        let repo = repo_with(1);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 1);
+        let closings: [fn(&mut Workbench); 2] = [Workbench::cancel_crop, |workbench| {
+            workbench.finish_crop(None)
+        }];
+        for close in closings {
+            workbench.begin_crop();
+            workbench.turn_crop(90.0);
+            assert!(!workbench.can_export_roll());
+            assert!(!workbench.can_export_photo());
+            assert!(workbench.can_edit());
+            close(&mut workbench);
+            assert!(workbench.can_export_roll());
+            assert!(workbench.can_export_photo());
+        }
     }
 
     #[test]

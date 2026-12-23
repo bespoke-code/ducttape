@@ -1,15 +1,15 @@
 //! The canvas: the photo on the GPU, zoom and pan, and the overlays.
 
 use eframe::egui;
-use stitch_domain::{ImageId, RgbaImage};
+use stitch_domain::{CropHandle, ImageId, RgbaImage};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{PreviewTarget, StitchState};
 
 use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::crop::{
-    crop_cursor, crop_hit, draw_crop_grid, draw_crop_rect, normalized_rect_to_screen,
-    screen_to_normalized, update_crop_draft, CropDrag, CropHandle,
+    crop_cursor, crop_hit, draw_crop_grid, draw_crop_rect, position_in_photo, selection_on_screen,
+    smallest_selection,
 };
 use crate::icons::{self, Icon};
 use crate::inspector::Picker;
@@ -372,20 +372,22 @@ impl DucttapeApp {
             let pointer = ui
                 .input(|input| input.pointer.latest_pos())
                 .filter(|position| !straighten_rect.contains(*position));
-            if let Some(draft) = self.crop_draft {
+            let selection = self
+                .workbench
+                .crop_selection()
+                .map(|selection| selection_on_screen(selection, image_rect));
+            if let Some(rect) = selection {
                 if let Some(position) = pointer {
-                    let screen = normalized_rect_to_screen(draft, image_rect);
-                    let cursor = crop_hit(screen, position)
+                    let cursor = crop_hit(rect, position)
                         .map(crop_cursor)
                         .unwrap_or(egui::CursorIcon::Crosshair);
                     if response.hovered() {
                         ui.ctx().set_cursor_icon(cursor);
                     }
                 }
-                let rect = normalized_rect_to_screen(draft, image_rect);
                 if self.straightening {
                     draw_crop_grid(&painter, rect, 9);
-                } else if self.crop_drag.is_some() {
+                } else if self.workbench.is_dragging_crop() {
                     draw_crop_grid(&painter, rect, 3);
                 }
                 draw_crop_rect(&painter, rect, true);
@@ -396,32 +398,20 @@ impl DucttapeApp {
             let pressed = response.hovered() && ui.input(|input| input.pointer.primary_pressed());
             if pressed {
                 if let Some(position) = pointer.filter(|position| image_rect.contains(*position)) {
-                    let handle = self
-                        .crop_draft
-                        .map(|draft| normalized_rect_to_screen(draft, image_rect))
-                        .and_then(|screen| crop_hit(screen, position))
+                    let handle = selection
+                        .and_then(|rect| crop_hit(rect, position))
                         .unwrap_or(CropHandle::New);
-                    let anchor = screen_to_normalized(position, image_rect);
-                    self.crop_drag = Some(CropDrag {
-                        handle,
-                        origin: self
-                            .crop_draft
-                            .unwrap_or_else(|| egui::Rect::from_min_size(anchor, egui::Vec2::ZERO)),
-                        anchor,
-                    });
-                    if handle == CropHandle::New {
-                        self.crop_draft = Some(egui::Rect::from_min_size(anchor, egui::Vec2::ZERO));
-                    }
+                    self.workbench
+                        .begin_crop_drag(handle, position_in_photo(position, image_rect));
                 }
             }
-            if let Some(drag) = self.crop_drag {
-                if ui.input(|input| input.pointer.primary_down()) {
-                    if let Some(position) = pointer {
-                        self.crop_draft = Some(update_crop_draft(drag, position, image_rect));
-                    }
-                } else {
-                    self.crop_drag = None;
-                }
+            if !ui.input(|input| input.pointer.primary_down()) {
+                self.workbench.end_crop_drag();
+            } else if let Some(position) = pointer {
+                self.workbench.drag_crop(
+                    position_in_photo(position, image_rect),
+                    smallest_selection(image_rect),
+                );
             }
             self.straighten_bar(ui, straighten_rect);
         } else if response.dragged() {
