@@ -32,21 +32,48 @@ pub(crate) fn rule(ui: &mut egui::Ui, inset: f32) {
     ui.add_space(1.0);
 }
 
+/// Height of a segmented control, and of the form row that holds one. A form
+/// row lower than its control puts the label above the control's center.
+pub(crate) const SEGMENTED_HEIGHT: f32 = 28.0;
+const SEGMENTED_MARGIN: f32 = 2.0;
+const SEGMENT_GAP: f32 = 2.0;
+
 /// A segmented control: one choice of a few, drawn as joined buttons.
 pub(crate) fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     value: &mut T,
     options: &[(T, &str)],
 ) -> bool {
+    segments(ui, value, options, 52.0)
+}
+
+/// A segmented control with equal segments across the available width.
+pub(crate) fn wide_segmented<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let count = options.len() as f32;
+    let gaps = 2.0 * SEGMENTED_MARGIN + SEGMENT_GAP * (count - 1.0);
+    let width = (ui.available_width() - gaps) / count;
+    segments(ui, value, options, width)
+}
+
+fn segments<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+    min_width: f32,
+) -> bool {
     let palette = style::palette(ui.visuals());
     let mut changed = false;
     egui::Frame::new()
         .fill(palette.control)
         .corner_radius(7)
-        .inner_margin(2.0)
+        .inner_margin(SEGMENTED_MARGIN)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = SEGMENT_GAP;
                 for (option, label) in options {
                     let selected = *value == *option;
                     let button = egui::Button::new(egui::RichText::new(*label).size(12.0))
@@ -56,7 +83,7 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
                             egui::Color32::TRANSPARENT
                         })
                         .corner_radius(5)
-                        .min_size(egui::vec2(52.0, 20.0));
+                        .min_size(egui::vec2(min_width, 20.0));
                     if ui.add(button).clicked() && !selected {
                         *value = *option;
                         changed = true;
@@ -68,16 +95,33 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
 }
 
 /// A row of the inspector: a right-aligned label column, then the controls.
-pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn form_row<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let label_size = egui::vec2(FORM_LABEL_WIDTH, SEGMENTED_HEIGHT);
+    form_row_sized(ui, label, label_size, add)
+}
+
+/// A form row with a label column of `label_size`. Its height must be at least
+/// that of the tallest control.
+pub(crate) fn form_row_sized<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    label_size: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
+        ui.set_min_height(label_size.y);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(FORM_LABEL_WIDTH, 28.0), layout, |ui| {
-            ui.set_min_width(FORM_LABEL_WIDTH);
+        ui.allocate_ui_with_layout(label_size, layout, |ui| {
+            ui.set_min_width(label_size.x);
             ui.label(egui::RichText::new(label).size(12.0).weak());
         });
-        add(ui);
-    });
+        add(ui)
+    })
+    .inner
 }
 
 /// Rows of [`setting_row`] on one card, as in System Settings.
@@ -211,4 +255,84 @@ pub(crate) fn disclosure(
         .id_salt(title)
         .default_open(open)
         .show(ui, add);
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use egui::{Context, RawInput, Rect, Ui, WidgetRect};
+
+    use super::*;
+    use crate::icons::{toolbar_button, Icon};
+
+    /// Shows `add` until its layout is final, then finds the form rows with a
+    /// label column of `label_width`: each label with the controls beside it.
+    pub(crate) fn form_rows(label_width: f32, mut add: impl FnMut(&mut Ui)) -> Vec<Vec<Rect>> {
+        let ctx = Context::default();
+        style::apply(&ctx, style::Fonts::default());
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(RawInput::default(), &mut add);
+            output.textures_delta.clear();
+        }
+        let widgets: Vec<_> = ctx.viewport(|viewport| {
+            let layers = viewport.prev_pass.widgets.layers();
+            layers.flat_map(|(_, widgets)| widgets.to_vec()).collect()
+        });
+        let (controls, areas): (Vec<&WidgetRect>, Vec<&WidgetRect>) = widgets
+            .iter()
+            .partition(|widget| widget.sense.interactive());
+        areas
+            .iter()
+            .filter(|area| (area.rect.width() - label_width).abs() < 0.1)
+            .filter_map(|column| {
+                let label = controls
+                    .iter()
+                    .find(|widget| column.rect.contains_rect(widget.rect))?;
+                let beside = controls.iter().filter(|widget| {
+                    widget.rect.left() >= column.rect.right()
+                        && widget.rect.y_range().contains(label.rect.center().y)
+                });
+                Some(
+                    [label]
+                        .into_iter()
+                        .chain(beside)
+                        .map(|it| it.rect)
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn assert_level(rows: &[Vec<Rect>]) {
+        for row in rows {
+            assert!(row.len() > 1, "a label without a control: {row:?}");
+            for control in &row[1..] {
+                let offset = control.center().y - row[0].center().y;
+                assert!(offset.abs() <= 1.0, "{offset} points off: {row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn inspector_labels_are_level_with_their_controls() {
+        let rows = form_rows(FORM_LABEL_WIDTH, |ui| {
+            form_row(ui, "Film", |ui| {
+                segmented(ui, &mut false, &[(false, "Color"), (true, "B&W")]);
+            });
+            form_row(ui, "Rotate", |ui| {
+                toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left");
+                ui.add(egui::DragValue::new(&mut 0.0));
+            });
+            form_row(ui, "Crop", |ui| {
+                let _ = ui.button("Crop…");
+            });
+            form_row(ui, "Invert", |ui| {
+                ui.checkbox(&mut false, "");
+            });
+            form_row(ui, "Name", |ui| {
+                ui.text_edit_singleline(&mut String::new());
+            });
+        });
+        assert_eq!(rows.len(), 5);
+        assert_level(&rows);
+    }
 }
