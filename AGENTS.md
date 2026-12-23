@@ -8,6 +8,7 @@
 - Tests check structure and behavior: state, types, API boundaries and lint configuration. Never test by matching strings in source or UI text; such tests go stale and add no value.
 - Tests never write or delete files outside their own temporary folder. Code that deletes the files it finds takes its folder as a parameter; its tests give it a temporary folder, never a shared one such as the system temp folder or `$HOME`.
 - Run mutation tests only isolated from the host, never directly on it, and never on push.
+- Run, click through and photograph the app only in the `app-sandbox` skill (`.claude/skills/app-sandbox/`), never on the desktop of the user. Each agent, subagent or session that does this gets its own sandbox with its own virtual screen.
 - Clean up after yourself and respect disk space. Remove the files, folders, containers and volumes your work creates once you no longer need them, also when a run stops early.
 - Naming: model code uses film digitization and panorama stitching terms (roll, frame, scan, preview, panorama, canvas, corners, crop, film base), never generic jargon such as `quad`. UI code uses Apple HIG component terms (toolbar, sidebar, inspector, segmented control, disclosure group, popover, HUD panel, sheet, pull-down button).
 
@@ -23,6 +24,7 @@
 - Conventional commits. The message body explains WHY, then up to 10 bullets on what changed.
 - A pull request description gives only why, what changed, and how to test when that is not obvious.
 - A pull request description must include screenshots when the change affects the UI, or when a picture explains the behavior more easily than text.
+- Pictures in pull requests show only photos that are already public in `docs/`, never private scans.
 - In descriptions and commit messages, never write internal work details (base commit, other pull requests, merge or rebase notes, agent notes, chat context), and never repeat what the diff shows (names of tests, functions, types, fields or files). Describe behavior, reason and effect.
 - Run `just install-hooks` once per clone: it checks every push and removes merged branches and worktrees after every pull.
 
