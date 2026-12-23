@@ -30,8 +30,9 @@ pub mod stitch;
 pub use change::{ChannelLevelsChange, CropChange, EditChange, MetadataChange};
 pub use edit::{
     normalized_rotation, rotation_is_identity, sample_color, suggest_film_base, ChannelLevels,
-    CropRect, CropSelection, CurvePoint, Curves, EditSettings, Histogram, Levels, ToneCurve,
-    TonePoint, BLACK_RANGE, CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE, MAX_TONE, MIN_CROP_SIZE,
+    CropDrag, CropHandle, CropRect, CropSelection, CurvePoint, Curves, EditSettings, Histogram,
+    Levels, ToneCurve, TonePoint, BLACK_RANGE, CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE,
+    MAX_TONE, MIN_CROP_SIZE,
 };
 pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};

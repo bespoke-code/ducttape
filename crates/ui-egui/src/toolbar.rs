@@ -162,10 +162,7 @@ impl DucttapeApp {
                 }
                 let export = prominent("Export");
                 if ui
-                    .add_enabled(
-                        self.can_run(Command::Export) && !self.workbench.is_cropping(),
-                        export,
-                    )
+                    .add_enabled(self.can_run(Command::Export), export)
                     .on_hover_text(self.tooltip(Command::Export))
                     .clicked()
                 {

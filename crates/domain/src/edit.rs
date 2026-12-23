@@ -596,6 +596,22 @@ impl CropSelection {
         self
     }
 
+    /// The selection after the photo changes from the rotation and flips of
+    /// `before` to those of `after`, so that it keeps its content.
+    /// `photo_size` is the size before any rotation.
+    pub fn oriented_like(
+        self,
+        photo_size: (u32, u32),
+        before: &EditSettings,
+        after: &EditSettings,
+    ) -> Self {
+        let mut selection = self.flipped_like(before);
+        if before.rotation != after.rotation {
+            selection = selection.turned(photo_size, before.rotation, after.rotation);
+        }
+        selection.flipped_like(after)
+    }
+
     /// The selection after the photo turns from `before` to `after` degrees
     /// clockwise, as the viewer sees it. `photo_size` is the size before
     /// any rotation. The selection keeps its size in photo pixels and
@@ -671,6 +687,94 @@ impl CropSelection {
             right: edge(center.0, size.0 / 2.0, new_canvas.0),
             bottom: edge(center.1, size.1 / 2.0, new_canvas.1),
         }
+    }
+}
+
+/// The part of a crop selection that a drag moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CropHandle {
+    /// No part: the drag draws a new selection.
+    New,
+    /// The whole selection.
+    Move,
+    NorthWest,
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+}
+
+/// A drag that changes a crop selection. Positions are fractions of the
+/// rotated photo, as in [`CropSelection`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropDrag {
+    pub handle: CropHandle,
+    /// The selection before the drag.
+    pub origin: Option<CropSelection>,
+    /// Where the drag started.
+    pub anchor: (f32, f32),
+}
+
+impl CropDrag {
+    /// The selection when the drag is at `pointer`. It stays inside the photo
+    /// and is not smaller than `smallest`. A new selection starts only after
+    /// the drag covers half of `smallest` in one direction; before that it is
+    /// a click, which changes nothing.
+    pub fn selection_at(self, pointer: (f32, f32), smallest: (f32, f32)) -> Option<CropSelection> {
+        use CropHandle::*;
+        let pointer = (pointer.0.clamp(0.0, 1.0), pointer.1.clamp(0.0, 1.0));
+        let smallest = (smallest.0.min(0.5), smallest.1.min(0.5));
+        let delta = (pointer.0 - self.anchor.0, pointer.1 - self.anchor.1);
+        let mut selection = match (self.handle, self.origin) {
+            (New, _) | (_, None) => {
+                if delta.0.abs() < smallest.0 / 2.0 && delta.1.abs() < smallest.1 / 2.0 {
+                    return self.origin;
+                }
+                CropSelection {
+                    left: self.anchor.0,
+                    top: self.anchor.1,
+                    right: pointer.0,
+                    bottom: pointer.1,
+                }
+            }
+            (Move, Some(origin)) => {
+                let across = delta.0.clamp(-origin.left, 1.0 - origin.right);
+                let down = delta.1.clamp(-origin.top, 1.0 - origin.bottom);
+                CropSelection {
+                    left: origin.left + across,
+                    top: origin.top + down,
+                    right: origin.right + across,
+                    bottom: origin.bottom + down,
+                }
+            }
+            (handle, Some(mut selection)) => {
+                if matches!(handle, NorthWest | West | SouthWest) {
+                    selection.left = pointer.0;
+                }
+                if matches!(handle, NorthEast | East | SouthEast) {
+                    selection.right = pointer.0;
+                }
+                if matches!(handle, NorthWest | North | NorthEast) {
+                    selection.top = pointer.1;
+                }
+                if matches!(handle, SouthWest | South | SouthEast) {
+                    selection.bottom = pointer.1;
+                }
+                selection
+            }
+        };
+        let side = |from: f32, to: f32, smallest: f32| {
+            let (low, high) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
+            let length = (high - low).max(smallest);
+            let low = low.min(1.0 - length);
+            (low, low + length)
+        };
+        (selection.left, selection.right) = side(selection.left, selection.right, smallest.0);
+        (selection.top, selection.bottom) = side(selection.top, selection.bottom, smallest.1);
+        Some(selection)
     }
 }
 
@@ -808,10 +912,7 @@ impl EditSettings {
         let size = |edits: &Self| RgbaImage::rotated_dimensions(width, height, edits.rotation);
         let (before, after) = (size(self), size(other));
         let crop = self.crop?.clamped(before.0, before.1)?;
-        let selection = CropSelection::of_crop(crop, before)
-            .flipped_like(self)
-            .turned(photo_size, self.rotation, other.rotation)
-            .flipped_like(other);
+        let selection = CropSelection::of_crop(crop, before).oriented_like(photo_size, self, other);
         Some(
             selection
                 .to_crop(after)
@@ -2309,6 +2410,89 @@ mod crop_selection_tests {
             selection(0.6, 0.2, 0.9, 0.9),
         );
         assert_near(part.flipped(Flip::Vertical), selection(0.1, 0.1, 0.4, 0.8));
+    }
+
+    fn drag(handle: CropHandle, origin: Option<CropSelection>, anchor: (f32, f32)) -> CropDrag {
+        CropDrag {
+            handle,
+            origin,
+            anchor,
+        }
+    }
+
+    #[test]
+    fn a_click_does_not_start_a_new_selection() {
+        let smallest = (0.1, 0.2);
+        for origin in [None, Some(selection(0.4, 0.4, 0.8, 0.8))] {
+            let click = drag(CropHandle::New, origin, (0.2, 0.2));
+            assert_eq!(click.selection_at((0.2, 0.2), smallest), origin);
+            assert_eq!(click.selection_at((0.24, 0.11), smallest), origin);
+            for pointer in [(0.26, 0.2), (0.2, 0.31), (0.14, 0.2), (0.2, 0.09)] {
+                let drawn = click.selection_at(pointer, smallest);
+                assert!(drawn.is_some() && drawn != origin, "{pointer:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_selection_spans_the_drag_and_keeps_a_minimum_size() {
+        let origin = Some(selection(0.4, 0.4, 0.8, 0.8));
+        let new = drag(CropHandle::New, origin, (0.3, 0.3));
+        let smallest = (0.1, 0.1);
+        let at = |pointer| new.selection_at(pointer, smallest).unwrap();
+        assert_near(at((0.7, 0.9)), selection(0.3, 0.3, 0.7, 0.9));
+        assert_near(at((0.1, 0.2)), selection(0.1, 0.2, 0.3, 0.3));
+        assert_near(at((9.0, -9.0)), selection(0.3, 0.0, 1.0, 0.3));
+        assert_near(at((0.36, 0.3)), selection(0.3, 0.3, 0.4, 0.4));
+        let corner = drag(CropHandle::New, None, (1.0, 1.0));
+        assert_near(
+            corner.selection_at((0.94, 1.0), smallest).unwrap(),
+            selection(0.9, 0.9, 1.0, 1.0),
+        );
+    }
+
+    #[test]
+    fn a_moved_selection_keeps_its_size_inside_the_photo() {
+        let origin = Some(selection(0.2, 0.2, 0.6, 0.5));
+        let moved = drag(CropHandle::Move, origin, (0.4, 0.4));
+        let at = |pointer| moved.selection_at(pointer, (0.1, 0.1)).unwrap();
+        assert_near(at((0.4, 0.4)), selection(0.2, 0.2, 0.6, 0.5));
+        assert_near(at((0.41, 0.4)), selection(0.21, 0.2, 0.61, 0.5));
+        assert_near(at((9.0, -9.0)), selection(0.6, 0.0, 1.0, 0.3));
+    }
+
+    #[test]
+    fn a_handle_moves_only_its_edges() {
+        let origin = selection(0.2, 0.2, 0.6, 0.6);
+        let at = |handle, pointer| {
+            drag(handle, Some(origin), pointer)
+                .selection_at(pointer, (0.1, 0.1))
+                .unwrap()
+        };
+        let (left, top, right, bottom) = (0.1, 0.15, 0.7, 0.8);
+        for (handle, expected) in [
+            (CropHandle::NorthWest, selection(left, top, 0.6, 0.6)),
+            (CropHandle::SouthEast, selection(0.2, 0.2, right, bottom)),
+            (CropHandle::NorthEast, selection(0.2, top, right, 0.6)),
+            (CropHandle::SouthWest, selection(left, 0.2, 0.6, bottom)),
+            (CropHandle::North, selection(0.2, top, 0.6, 0.6)),
+            (CropHandle::South, selection(0.2, 0.2, 0.6, bottom)),
+            (CropHandle::West, selection(left, 0.2, 0.6, 0.6)),
+            (CropHandle::East, selection(0.2, 0.2, right, 0.6)),
+        ] {
+            let x = if expected.right == right { right } else { left };
+            let y = if expected.bottom == bottom {
+                bottom
+            } else {
+                top
+            };
+            assert_near(at(handle, (x, y)), expected);
+        }
+        // Past the opposite edge the selection turns over.
+        assert_near(
+            at(CropHandle::West, (0.9, 0.4)),
+            selection(0.6, 0.2, 0.9, 0.6),
+        );
     }
 
     #[test]
