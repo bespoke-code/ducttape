@@ -156,6 +156,14 @@ fn fit_size(texture: egui::Vec2, bounds: egui::Vec2) -> egui::Vec2 {
     texture * scale
 }
 
+/// winit has no file drops on Wayland. It selects Wayland by these variables.
+fn on_wayland() -> bool {
+    cfg!(target_os = "linux")
+        && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 impl DucttapeApp {
     /// What the canvas shows when there is no photo to preview: the frames of
     /// an unstitched panorama, or several selected frames, with a card that
@@ -309,6 +317,8 @@ impl DucttapeApp {
             ui.centered_and_justified(|ui| {
                 ui.weak(if cfg!(target_os = "macos") {
                     "Drag scans here, or choose File ▸ Add Images."
+                } else if on_wayland() {
+                    "Click Add Images in the toolbar."
                 } else {
                     "Drag scans here, or click Add Images in the toolbar."
                 });
