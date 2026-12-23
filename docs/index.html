@@ -8,7 +8,8 @@
 <meta property="og:title" content="ducttape">
 <meta property="og:description" content="From camera scans of your negatives to finished photos, in one fast desktop app.">
 <meta property="og:image" content="screenshots/ducttape-ui-medium-format-shot-stitched.jpeg">
-<link rel="icon" href="ducttape.svg" type="image/svg+xml">
+<link rel="icon" href="ducttape-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="ducttape.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
 <style>
   :root {
     --bg: #111110;
@@ -214,7 +215,7 @@
 
 <header class="nav">
   <div class="wrap">
-    <a class="brand" href="#top"><img src="ducttape.svg" alt="">ducttape</a>
+    <a class="brand" href="#top"><picture><source srcset="ducttape-dark.svg" media="(prefers-color-scheme: dark)"><img src="ducttape.svg" alt=""></picture>ducttape</a>
     <nav aria-label="Sections">
       <a href="#who">Who it's for</a>
       <a href="#how">How it works</a>

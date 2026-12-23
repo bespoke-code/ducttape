@@ -140,7 +140,7 @@ clean-mutants:
     #!/usr/bin/env bash
     docker info >/dev/null 2>&1 || exit 0
     docker container prune -f --filter label=ducttape-mutants >/dev/null
-    for work in $(docker volume ls -q --filter name=ducttape-work); do
+    for work in $(docker volume ls -q --filter name=^ducttape-work-); do
         docker volume rm "$work" >/dev/null 2>&1 || true
     done
 
@@ -195,6 +195,31 @@ package:
     rm -rf dist/deb dist/arch dist/portable dist/macos
     just checksums
 
+# The desktop shows `ducttape`; the other appearances sit next to it under
+# their own names (`ducttape-dark`, ...) for a desktop entry or theme to use.
+# Put the icons and the software center entry below a share folder.
+_linux-share share:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    theme="$1/icons/hicolor"
+    mkdir -p "$theme/scalable/apps" "$theme/48x48/apps" "$theme/256x256/apps"
+    install -m644 packaging/ducttape.svg packaging/icons/ducttape-*.svg "$theme/scalable/apps/"
+    for size in 48 256; do
+        install -m644 "packaging/icons/ducttape-$size.png" "$theme/${size}x${size}/apps/ducttape.png"
+    done
+    mkdir -p "$1/metainfo"
+    install -m644 packaging/com.bespoke_code.ducttape.metainfo.xml "$1/metainfo/"
+
+# Desktops read icon folders without a cache, so only an existing one is updated.
+# Tell the desktop that icons and launchers below a share folder changed.
+_linux-refresh share:
+    #!/usr/bin/env bash
+    theme="$1/icons/hicolor"
+    [ -d "$theme" ] && touch "$theme"
+    [ -f "$theme/icon-theme.cache" ] && gtk-update-icon-cache -f -t "$theme" >/dev/null 2>&1
+    [ -d "$1/applications" ] && update-desktop-database "$1/applications" >/dev/null 2>&1
+    exit 0
+
 # Build an Ubuntu/Debian package.
 package-deb:
     #!/usr/bin/env bash
@@ -207,9 +232,9 @@ package-deb:
     root="dist/deb/ducttape_${version}_${arch}"
     rm -rf "$root"
     install -Dm755 target/release/ducttape "$root/usr/bin/ducttape"
-    mkdir -p "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/ducttape" "$root/DEBIAN"
+    mkdir -p "$root/usr/share/applications" "$root/usr/share/doc/ducttape" "$root/DEBIAN"
     sed 's|@EXEC@|ducttape|g' packaging/ducttape.desktop > "$root/usr/share/applications/ducttape.desktop"
-    install -m644 packaging/ducttape.svg "$root/usr/share/icons/hicolor/scalable/apps/ducttape.svg"
+    just _linux-share "$root/usr/share"
     install -m644 LICENSE.md "$root/usr/share/doc/ducttape/copyright"
     sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" packaging/debian/control.in > "$root/DEBIAN/control"
     dpkg-deb --build --root-owner-group "$root" "dist/ducttape_${version}_${arch}.deb"
@@ -229,7 +254,7 @@ package-arch:
     mkdir -p "$work"
     cp target/release/ducttape "$work/ducttape"
     sed 's|@EXEC@|ducttape|g' packaging/ducttape.desktop > "$work/ducttape.desktop"
-    cp packaging/ducttape.svg "$work/ducttape.svg"
+    cp packaging/ducttape.svg packaging/icons/ducttape-*.svg packaging/icons/ducttape-*.png packaging/com.bespoke_code.ducttape.metainfo.xml "$work/"
     cp LICENSE.md "$work/LICENSE.md"
     sed -e "s|@VERSION@|$version|g" -e "s|@ARCH@|$arch|g" packaging/arch/PKGBUILD.in > "$work/PKGBUILD"
     ( cd "$work" && makepkg --force --nodeps --noconfirm )
@@ -249,7 +274,7 @@ package-macos:
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp target/release/ducttape "$app/Contents/MacOS/ducttape"
     sed "s|@VERSION@|$version|g" packaging/macos/Info.plist.in > "$app/Contents/Info.plist"
-    cp LICENSE.md "$app/Contents/Resources/LICENSE.md"
+    cp LICENSE.md packaging/icons/ducttape.icns "$app/Contents/Resources/"
     if [ -n "${CODESIGN_IDENTITY:-}" ]; then
         codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$app"
     else
@@ -296,35 +321,71 @@ checksums:
         find . -maxdepth 1 -type f ! -name SHA256SUMS -exec shasum -a 256 {} + | sort -k2 > SHA256SUMS
     fi
 
+# Replaces only what an earlier install put there. Stops before any change
+# when another program owns one of the paths.
 # Install for the current user.
 install prefix="":
     #!/usr/bin/env bash
     set -euo pipefail
     umask 022
-    just build
-    prefix="${1:-${PREFIX:-$HOME/.local}}"
+    prefix="${1:-${PREFIX:-${HOME:?}/.local}}"
+    exists() { [ -e "$1" ] || [ -L "$1" ]; }
+    refuse() { echo "error: $1 is not from this installer; move it away first" >&2; exit 1; }
     case "$(uname -s)" in
         Darwin)
-            app="$HOME/Applications/ducttape.app"
-            rm -rf "$app" "$HOME/Applications/Scan to Image.app"
+            app="${HOME:?}/Applications/ducttape.app"
+            link="$prefix/bin/ducttape"
+            if exists "$app"; then
+                just _is-ducttape-app "$app" || refuse "$app"
+            fi
+            if exists "$link"; then
+                [ "$(readlink "$link")" = "$app/Contents/MacOS/ducttape" ] || refuse "$link"
+            fi
+            just build
+            rm -rf "$app"
             mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$prefix/bin"
             cp target/release/ducttape "$app/Contents/MacOS/ducttape"
             sed "s|@VERSION@|{{ version }}|g" packaging/macos/Info.plist.in > "$app/Contents/Info.plist"
-            cp LICENSE.md "$app/Contents/Resources/LICENSE.md"
+            cp LICENSE.md packaging/icons/ducttape.icns "$app/Contents/Resources/"
             codesign --force --sign - "$app"
-            ln -sf "$app/Contents/MacOS/ducttape" "$prefix/bin/ducttape"
+            ln -sf "$app/Contents/MacOS/ducttape" "$link"
             echo "Installed $app"
-            echo "Linked $prefix/bin/ducttape"
+            echo "Linked $link"
             ;;
         Linux)
             bin="$prefix/bin"
+            manifest="$prefix/share/doc/ducttape/installed.sha256"
+            files=(
+                bin/ducttape
+                share/applications/ducttape.desktop
+                share/icons/hicolor/scalable/apps/ducttape{,-dark,-clear-light,-clear-dark,-tinted-light,-tinted-dark}.svg
+                share/icons/hicolor/{48x48,256x256}/apps/ducttape.png
+                share/metainfo/com.bespoke_code.ducttape.metainfo.xml
+                share/doc/ducttape/LICENSE.md
+            )
+            for file in "${files[@]}"; do
+                if exists "$prefix/$file"; then
+                    sum="$(cd "$prefix" && sha256sum -- "$file")" || refuse "$prefix/$file"
+                    grep -qxF -- "$sum" "$manifest" 2>/dev/null || refuse "$prefix/$file"
+                fi
+            done
+            # The folders that are missing now are ours to remove later.
+            folders="$(cat "${manifest%/*}/installed.folders" 2>/dev/null || true)"
+            for file in "${files[@]}"; do
+                while [ "$file" != . ]; do
+                    file="$(dirname "$file")"
+                    [ -d "$prefix/$file" ] || folders+=$'\n'"$file"
+                done
+            done
+            just build
             install -Dm755 target/release/ducttape "$bin/ducttape"
-            mkdir -p "$prefix/share/applications" "$prefix/share/icons/hicolor/scalable/apps" "$prefix/share/doc/ducttape"
+            mkdir -p "$prefix/share/applications" "$prefix/share/doc/ducttape"
             sed "s|@EXEC@|\"$bin/ducttape\"|g" packaging/ducttape.desktop > "$prefix/share/applications/ducttape.desktop"
-            install -m644 packaging/ducttape.svg "$prefix/share/icons/hicolor/scalable/apps/ducttape.svg"
+            just _linux-share "$prefix/share"
             install -m644 LICENSE.md "$prefix/share/doc/ducttape/LICENSE.md"
-            command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
-            command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+            (cd "$prefix" && sha256sum -- "${files[@]}") > "$manifest"
+            printf '%s\n' "$folders" | sed '/^$/d' | LC_ALL=C sort -u > "${manifest%/*}/installed.folders"
+            just _linux-refresh "$prefix/share"
             echo "Installed $bin/ducttape"
             ;;
         *)
@@ -333,22 +394,59 @@ install prefix="":
             ;;
     esac
 
+# A real folder with our bundle identifier, not another app of the same name.
+_is-ducttape-app app:
+    #!/usr/bin/env bash
+    [ -d "$1" ] && [ ! -L "$1" ] || exit 1
+    [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null)" = com.bespoke-code.ducttape ]
+
+# Deletes only what `just install` put there and nobody changed since.
 # Remove the current user installation.
 uninstall prefix="":
     #!/usr/bin/env bash
     set -euo pipefail
-    prefix="${1:-${PREFIX:-$HOME/.local}}"
+    prefix="${1:-${PREFIX:-${HOME:?}/.local}}"
     case "$(uname -s)" in
         Darwin)
-            rm -rf "$HOME/Applications/ducttape.app"
-            rm -f "$prefix/bin/ducttape"
+            app="${HOME:?}/Applications/ducttape.app"
+            link="$prefix/bin/ducttape"
+            if [ "$(readlink "$link")" = "$app/Contents/MacOS/ducttape" ]; then
+                rm "$link"
+                echo "Removed $link"
+            fi
+            if just _is-ducttape-app "$app" 2>/dev/null; then
+                rm -rf "$app"
+                echo "Removed $app"
+            fi
             ;;
         Linux)
-            rm -f "$prefix/bin/ducttape"
-            rm -f "$prefix/share/applications/ducttape.desktop"
-            rm -f "$prefix/share/icons/hicolor/scalable/apps/ducttape.svg"
-            rm -f "$prefix/share/doc/ducttape/LICENSE.md"
-            rmdir "$prefix/share/doc/ducttape" 2>/dev/null || true
+            manifest="$prefix/share/doc/ducttape/installed.sha256"
+            if [ ! -f "$manifest" ]; then
+                echo "Nothing removed: $manifest is missing, so the installed files are unknown"
+                exit 0
+            fi
+            while read -r sum file; do
+                if (cd "$prefix" && echo "$sum  $file" | sha256sum --check --status 2>/dev/null); then
+                    rm "$prefix/$file"
+                    echo "Removed $prefix/$file"
+                elif [ -e "$prefix/$file" ]; then
+                    echo "Kept $prefix/$file: it changed after the installation"
+                fi
+            done < "$manifest"
+            folders=()
+            [ -f "${manifest%/*}/installed.folders" ] && mapfile -t folders < <(LC_ALL=C sort -r "${manifest%/*}/installed.folders")
+            rm "$manifest"
+            rm -f "${manifest%/*}/installed.folders"
+            just _linux-refresh "$prefix/share"
+            # rmdir removes only empty folders. The generated list of file types
+            # does not count as content.
+            for folder in ${folders[@]+"${folders[@]}"}; do
+                [ "$folder" = . ] && folder="" || folder="/$folder"
+                if [ "$folder" = /share/applications ] && [ "$(ls -A "$prefix$folder")" = mimeinfo.cache ]; then
+                    rm "$prefix$folder/mimeinfo.cache"
+                fi
+                rmdir "$prefix$folder" 2>/dev/null || true
+            done
             ;;
         *)
             echo "error: unsupported host: $(uname -s)" >&2
@@ -356,9 +454,11 @@ uninstall prefix="":
             ;;
     esac
 
-# Remove generated release artifacts.
+# Remove generated release artifacts. Other files in dist/ stay.
 clean-dist:
-    rm -rf dist
+    rm -rf dist/deb dist/arch dist/portable dist/macos
+    rm -f dist/ducttape-*.{dmg,zip,tar.gz} dist/ducttape-*.pkg.tar.* dist/ducttape_*.deb dist/SHA256SUMS
+    rmdir dist 2>/dev/null || true
 
 # Full local pipeline.
 check: fmt-check lint test perf

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.bespoke_code.ducttape</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>LicenseRef-proprietary=https://github.com/bespoke-code/ducttape/blob/main/LICENSE.md</project_license>
+  <name>ducttape</name>
+  <summary>Stitch and invert film scans</summary>
+  <developer id="com.bespoke_code">
+    <name>Andrej Georgievski</name>
+  </developer>
+  <description>
+    <p>
+      ducttape turns overlapping digital-camera scans of film negatives into one clean positive image.
+      It stitches, inverts, adjusts, crops and exports a whole film roll, and everything stays on your computer.
+    </p>
+  </description>
+  <launchable type="desktop-id">ducttape.desktop</launchable>
+  <icon type="stock">ducttape</icon>
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+  </categories>
+  <url type="homepage">https://bespoke-code.github.io/ducttape/</url>
+  <url type="bugtracker">https://github.com/bespoke-code/ducttape/issues</url>
+  <url type="vcs-browser">https://github.com/bespoke-code/ducttape</url>
+  <provides>
+    <binary>ducttape</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

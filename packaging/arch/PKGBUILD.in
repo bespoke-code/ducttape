@@ -7,12 +7,17 @@ url="https://github.com/bespoke-code/film-digitization-stack"
 license=('custom:Source-available')
 depends=('glibc' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader' 'fontconfig')
 optdepends=('mesa: open-source Vulkan and OpenGL drivers' 'nvidia-utils: NVIDIA Vulkan driver')
-source=('ducttape' 'ducttape.desktop' 'ducttape.svg' 'LICENSE.md')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+source=('ducttape' 'ducttape.desktop' 'LICENSE.md' 'com.bespoke_code.ducttape.metainfo.xml' ducttape{,-dark,-clear-light,-clear-dark,-tinted-light,-tinted-dark}.svg ducttape-{48,256}.png)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
     install -Dm755 "$srcdir/ducttape" "$pkgdir/usr/bin/ducttape"
     install -Dm644 "$srcdir/ducttape.desktop" "$pkgdir/usr/share/applications/ducttape.desktop"
-    install -Dm644 "$srcdir/ducttape.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/ducttape.svg"
+    local theme="$pkgdir/usr/share/icons/hicolor" size
+    install -Dm644 -t "$theme/scalable/apps" "$srcdir"/ducttape*.svg
+    for size in 48 256; do
+        install -Dm644 "$srcdir/ducttape-$size.png" "$theme/${size}x${size}/apps/ducttape.png"
+    done
+    install -Dm644 -t "$pkgdir/usr/share/metainfo" "$srcdir/com.bespoke_code.ducttape.metainfo.xml"
     install -Dm644 "$srcdir/LICENSE.md" "$pkgdir/usr/share/licenses/ducttape/LICENSE.md"
 }
