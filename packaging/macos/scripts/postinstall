@@ -1,0 +1,10 @@
+#!/bin/sh
+# Links the command into the default PATH. Replaces only a link to a copy of
+# the app: `ln` fails if anything else is there, and then that stays.
+bundled=ducttape.app/Contents/MacOS/ducttape
+link=/usr/local/bin/ducttape
+umask 022
+mkdir -p "${link%/*}"
+case "$(readlink "$link")" in */"$bundled") rm "$link" ;; esac
+[ -e "$link" ] || [ -L "$link" ] || ln -s "/Applications/$bundled" "$link"
+exit 0

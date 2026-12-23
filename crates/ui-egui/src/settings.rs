@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32};
 use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits, Registration};
-use stitch_ui_core::{AgentSetup, ConfigSaver};
+use stitch_ui_core::{AgentSetup, CommandSetup, CommandState, ConfigSaver};
 
 use crate::icons::{self, Icon};
 use crate::style;
@@ -302,6 +302,38 @@ pub(crate) fn setup_sections(ui: &mut egui::Ui, setup: &mut AgentSetup) {
     }
     if let Some(name) = chosen {
         setup.set_up(name);
+    }
+}
+
+/// The `ducttape` command, with a button if terminals do not have it.
+pub(crate) fn command_section(ui: &mut egui::Ui, setup: &mut CommandSetup) {
+    let mut install = false;
+    setting_group(ui, Some("Command Line"), |ui| {
+        setting_row(ui, "ducttape command", |ui| {
+            let action = match setup.state() {
+                CommandState::Unknown => return,
+                CommandState::Installed => {
+                    ui.label("Installed");
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), rect, Icon::Check, style::ACCENT);
+                    return;
+                }
+                CommandState::Missing => "Install",
+                CommandState::Failed(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, "Failed")
+                        .on_hover_text(error);
+                    "Try Again"
+                }
+            };
+            install = ui
+                .add_enabled(!setup.is_busy(), egui::Button::new(action))
+                .on_hover_text("Lets you run ducttape in a terminal")
+                .clicked();
+        });
+    });
+    if install {
+        setup.install();
     }
 }
 

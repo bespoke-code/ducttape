@@ -9,6 +9,7 @@ pub mod agent_setup;
 pub mod bundle;
 pub mod canvas;
 pub mod color;
+pub mod command_line;
 pub mod config;
 pub mod files;
 pub mod import;
@@ -21,6 +22,7 @@ pub use agent_setup::{
 };
 pub use bundle::PairLink;
 pub use canvas::CanvasPlan;
+pub use command_line::CommandInstaller;
 pub use config::{
     AgentConfig, AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig,
 };

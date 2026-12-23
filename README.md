@@ -93,13 +93,19 @@ Download the package for your system from
 
 | System | Package | Install |
 | --- | --- | --- |
-| Ubuntu 22.04+, Debian 12+ | `.deb` | `sudo apt install ./ducttape_*.deb` |
+| Ubuntu 24.04+, Debian 13+ | `.deb` | `sudo apt install ./ducttape_*.deb` |
 | Omarchy, Arch | `.pkg.tar.xz` | `sudo pacman -U ./ducttape-*.pkg.tar.xz` |
-| macOS | `.dmg` | Open, then drag to Applications |
+| macOS | `.pkg` | Open, then follow the installer |
 
-Apple has not notarized the app, so macOS blocks the first launch of each
-version. Open the app once, then go to **System Settings > Privacy & Security**
-and click **Open Anyway**.
+These packages also install the `ducttape` command. For macOS there is a `.dmg`
+too: drag the app to Applications. To add the command, open **Settings >
+Advanced** in the app and click **Install**. This adds one link,
+`/usr/local/bin/ducttape` (`~/.local/bin/ducttape` on Linux). To remove the
+command, delete that link.
+
+Apple has not notarized the app, so macOS blocks each version once. Open the
+package, or the app from the `.dmg`, then go to **System Settings > Privacy &
+Security** and click **Open Anyway**.
 
 ### Build from source
 
@@ -136,7 +142,7 @@ cargo build --release
 </details>
 
 <details>
-<summary><strong>Build installers (.deb, Arch package, .dmg)</strong></summary>
+<summary><strong>Build installers (.deb, Arch package, .pkg, .dmg)</strong></summary>
 
 `just release` runs all checks and writes the installers for the host into
 `dist/`, with a `SHA256SUMS` file. Run it on each system and architecture that
@@ -146,7 +152,8 @@ you publish.
 | --- | --- | --- |
 | Ubuntu/Debian | `ducttape_<version>_<arch>.deb` | `sudo apt install ./dist/...deb` |
 | Omarchy/Arch | `ducttape-<version>-1-<arch>.pkg.tar.xz` | `sudo pacman -U dist/...pkg.tar.xz` |
-| macOS | `ducttape-<version>-macos-<arch>.dmg` | Open, then drag to Applications |
+| macOS | `ducttape-<version>-macos-<arch>.pkg` | Open, then follow the installer |
+| macOS, app only | `ducttape-<version>-macos-<arch>.dmg` | Open, then drag to Applications |
 
 Ubuntu needs `dpkg-deb`. Arch needs `makepkg` from `base-devel`. The macOS app
 is ad-hoc signed. Set `CODESIGN_IDENTITY` to sign with a Developer ID.
@@ -188,7 +195,8 @@ To turn agents off, clear **Allow agents** in Settings.
 <summary><strong>Add it by hand</strong></summary>
 
 Use the full path of the program. `just install` puts it in
-`~/.local/bin/ducttape`. From the macOS disk image, it is
+`~/.local/bin/ducttape`, and the Linux packages in `/usr/bin/ducttape`. On macOS,
+the installer and the disk image use
 `/Applications/ducttape.app/Contents/MacOS/ducttape`.
 
 Claude Code:

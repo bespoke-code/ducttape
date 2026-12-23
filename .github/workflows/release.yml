@@ -23,9 +23,9 @@ jobs:
     strategy:
       matrix:
         include:
-          # The oldest Ubuntu: a package runs on its own release and newer.
-          - { title: Ubuntu x86-64, runner: ubuntu-22.04, recipe: package-deb }
-          - { title: Ubuntu ARM, runner: ubuntu-22.04-arm, recipe: package-deb }
+          # A package runs on the Ubuntu release that builds it and newer.
+          - { title: Ubuntu x86-64, runner: ubuntu-24.04, recipe: package-deb }
+          - { title: Ubuntu ARM, runner: ubuntu-24.04-arm, recipe: package-deb }
           # Omarchy is based on Arch. Its libraries are newer than Ubuntu's.
           - { title: Omarchy x86-64, runner: ubuntu-24.04, recipe: package-arch }
           - { title: Omarchy ARM, runner: ubuntu-24.04-arm, recipe: package-arch }
@@ -78,6 +78,15 @@ jobs:
           bsdtar -xf dist/*.pkg.tar.xz -C /tmp/ducttape
           /tmp/ducttape/usr/bin/ducttape mcp --help
 
+      - name: Install the macOS package
+        if: runner.os == 'macOS'
+        run: |
+          folders() { stat -f '%N %Su:%Sg %Lp' /Applications /usr/local/bin; }
+          before="$(folders)"
+          sudo installer -pkg dist/*.pkg -target /
+          [ "$(folders)" = "$before" ]
+          ducttape mcp --help
+
       - name: Check the disk image
         if: runner.os == 'macOS'
         run: |
@@ -86,10 +95,11 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.runner }}
+          name: ${{ matrix.title }}
           path: |
             dist/*.deb
             dist/*.pkg.tar.xz
+            dist/*.pkg
             dist/*.dmg
           if-no-files-found: error
 
@@ -111,13 +121,14 @@ jobs:
 
       - name: Write the checksums
         working-directory: dist
-        run: sha256sum -- *.deb *.pkg.tar.xz *.dmg | tee SHA256SUMS
+        run: sha256sum -- *.deb *.pkg.tar.xz *.pkg *.dmg | tee SHA256SUMS
 
       - uses: actions/attest@v4
         with:
           subject-path: |
             dist/*.deb
             dist/*.pkg.tar.xz
+            dist/*.pkg
             dist/*.dmg
 
       - name: Create the draft release
@@ -127,7 +138,7 @@ jobs:
           cat > notes.md <<'EOF_NOTES'
           ## Install
 
-          **Ubuntu 22.04 or newer, Debian 12 or newer:** download the `.deb`
+          **Ubuntu 24.04 or newer, Debian 13 or newer:** download the `.deb`
           (`amd64` for Intel and AMD, `arm64` for ARM), then run
           `sudo apt install ./ducttape_*.deb` in the download folder.
 
@@ -135,15 +146,17 @@ jobs:
           `aarch64`), then run `sudo pacman -U ./ducttape-*.pkg.tar.xz` in the
           download folder.
 
-          **macOS:** download the `.dmg` (`arm64` for Apple silicon, `x86_64`
-          for Intel), open it and drag ducttape to Applications.
+          **macOS:** download the `.pkg` (`arm64` for Apple silicon, `x86_64`
+          for Intel) and open it. It installs the app and the `ducttape`
+          command. The `.dmg` has only the app: open it and drag ducttape to
+          Applications.
 
-          Apple has not notarized this app, so macOS blocks the first launch
-          of each version. To allow it:
+          Apple has not notarized this app, so macOS blocks each version once.
+          To allow it:
 
-          1. Open ducttape, then close the warning.
+          1. Open the `.pkg`, or the app from the `.dmg`, then close the warning.
           2. Open System Settings > Privacy & Security and scroll down.
-          3. Click **Open Anyway** next to ducttape, then confirm.
+          3. Click **Open Anyway**, then confirm.
 
           ## Check a download
 

@@ -80,6 +80,7 @@
     "application/bundle": "Refines all frame positions together, so small errors do not add up along the panorama.",
     "application/canvas": "Works out the size of the panorama canvas and where each frame lands on it.",
     "application/color": "Matches exposure and white balance between overlapping frames.",
+    "application/command_line": "Declares the port that installs the `ducttape` command.",
     "application/config": "All user settings, their text format and the port that saves them.",
     "application/files": "Browses folders for the Open and Save panels and checks typed names.",
     "application/import": "Decides which files are scans and in which order they join the roll.",
@@ -115,6 +116,7 @@
     "renderer-wgpu/lib": "The GPU pipeline that draws the preview photo. It uses no egui types.",
     "storage/agent_socket": "The private socket through which agents on this computer reach the open window.",
     "storage/agent_tools": "Reads the MCP settings of Claude Code and OpenCode, and runs their commands to change them.",
+    "storage/command_link": "Finds the `ducttape` command for terminals, and installs it as a link to the program.",
     "storage/config_file": "Finds, reads and writes the settings file of this user.",
     "storage/local_files": "Lists the folders, drives and favorites of this computer.",
     "storage/panorama_files": "Keeps full-size panoramas in the cache folder and deletes them when unused.",
@@ -124,6 +126,7 @@
     "testkit/fixtures": "Generated test images and features.",
     "ui-core/agent": "Carries out agent requests on the same workbench and jobs as the user, and asks the user when needed.",
     "ui-core/agent_door": "The side that agents call on their own threads. It waits for the window and draws the pictures for the agent.",
+    "ui-core/command_setup": "Tells whether terminals have the `ducttape` command, and installs it in the background.",
     "ui-core/commands": "Says which roll commands can run now, so menus and buttons agree.",
     "ui-core/config_saver": "Saves changed settings on a background thread.",
     "ui-core/edits": "Applies edits to the selected frame or panorama.",
@@ -167,7 +170,8 @@
       "title": "Ports live in two crates",
       "edges": [
         "storage/config_file>application/config",
-        "storage/agent_tools>application/agent_setup"
+        "storage/agent_tools>application/agent_setup",
+        "storage/command_link>application/command_line"
       ],
       "text": "`ConfigStore` ([[application/config|pub trait ConfigStore]]) and the new `AgentRegistry` ([[application/agent_setup|pub trait AgentRegistry]]) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate, which the written rule does not allow. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
       "fix": "This looks like a choice by now, and a fair one: settings are not film rules. Change the rule in `domain/lib.rs` to allow application ports, and add the agent crate to its drawing. Let `ConfigStore` load too."

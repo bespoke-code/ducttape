@@ -26,5 +26,8 @@ env_logger.workspace = true
 log.workspace = true
 mimalloc.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints.rust]
 unsafe_code = "forbid"
