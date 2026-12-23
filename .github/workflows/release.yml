@@ -1,0 +1,155 @@
+name: Release
+
+# A version tag builds the installers and puts them in a draft release.
+# A manual run only builds and checks them.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  build:
+    name: ${{ matrix.title }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          # The oldest Ubuntu: a package runs on its own release and newer.
+          - { title: Ubuntu x86-64, runner: ubuntu-22.04, recipe: package-deb }
+          - { title: Ubuntu ARM, runner: ubuntu-22.04-arm, recipe: package-deb }
+          # Omarchy is based on Arch. Its libraries are newer than Ubuntu's.
+          - { title: Omarchy x86-64, runner: ubuntu-24.04, recipe: package-arch }
+          - { title: Omarchy ARM, runner: ubuntu-24.04-arm, recipe: package-arch }
+          - { title: macOS Intel, runner: macos-15-intel, recipe: package-macos }
+          - { title: macOS ARM, runner: macos-15, recipe: package-macos }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Install the system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfontconfig1-dev
+
+      - name: Install the Arch package tools
+        if: matrix.recipe == 'package-arch'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            makepkg pacman-package-manager libarchive-tools xz-utils
+
+      - name: Install Rust and just
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo install just --locked --version 1.60.0
+
+      - name: Build the installer
+        run: just ${{ matrix.recipe }}
+
+      - name: Install the Debian package
+        if: matrix.recipe == 'package-deb'
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          ducttape mcp --help
+
+      - name: Check the Arch package
+        if: matrix.recipe == 'package-arch'
+        run: |
+          pacman -Qip dist/*.pkg.tar.xz
+          mkdir -p /tmp/ducttape
+          bsdtar -xf dist/*.pkg.tar.xz -C /tmp/ducttape
+          /tmp/ducttape/usr/bin/ducttape mcp --help
+
+      - name: Check the disk image
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil verify dist/*.dmg
+          codesign --verify --strict dist/macos/ducttape.app
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.runner }}
+          path: |
+            dist/*.deb
+            dist/*.pkg.tar.xz
+            dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum -- *.deb *.pkg.tar.xz *.dmg | tee SHA256SUMS
+
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.pkg.tar.xz
+            dist/*.dmg
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF_NOTES'
+          ## Install
+
+          **Ubuntu 22.04 or newer, Debian 12 or newer:** download the `.deb`
+          (`amd64` for Intel and AMD, `arm64` for ARM), then run
+          `sudo apt install ./ducttape_*.deb` in the download folder.
+
+          **Omarchy and Arch Linux:** download the `.pkg.tar.xz` (`x86_64` or
+          `aarch64`), then run `sudo pacman -U ./ducttape-*.pkg.tar.xz` in the
+          download folder.
+
+          **macOS:** download the `.dmg` (`arm64` for Apple silicon, `x86_64`
+          for Intel), open it and drag ducttape to Applications.
+
+          Apple has not notarized this app, so macOS blocks the first launch
+          of each version. To allow it:
+
+          1. Open ducttape, then close the warning.
+          2. Open System Settings > Privacy & Security and scroll down.
+          3. Click **Open Anyway** next to ducttape, then confirm.
+
+          ## Check a download
+
+          `gh attestation verify <file> --repo bespoke-code/ducttape` shows
+          that GitHub built the file from this repository.
+          EOF_NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "ducttape ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md --generate-notes
