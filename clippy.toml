@@ -1,0 +1,62 @@
+# Only infrastructure (`imaging` and `storage`) reads files, starts programs
+# and opens connections. Every other crate asks through a port. A crate that
+# may do it says so in the `[lints.clippy]` table of its Cargo.toml.
+# Clippy has no wildcards, so each function is named.
+
+disallowed-types = [
+    "std::fs::DirBuilder",
+    "std::fs::File",
+    "std::fs::OpenOptions",
+    "std::process::Command",
+]
+
+disallowed-methods = [
+    "std::fs::canonicalize",
+    "std::fs::copy",
+    "std::fs::create_dir",
+    "std::fs::create_dir_all",
+    "std::fs::exists",
+    "std::fs::hard_link",
+    "std::fs::metadata",
+    "std::fs::read",
+    "std::fs::read_dir",
+    "std::fs::read_link",
+    "std::fs::read_to_string",
+    "std::fs::remove_dir",
+    "std::fs::remove_dir_all",
+    "std::fs::remove_file",
+    "std::fs::rename",
+    "std::fs::set_permissions",
+    "std::fs::set_times",
+    "std::fs::set_times_nofollow",
+    "std::fs::soft_link",
+    "std::fs::symlink_metadata",
+    "std::fs::write",
+    "std::os::unix::fs::chown",
+    "std::os::unix::fs::chroot",
+    "std::os::unix::fs::lchown",
+    "std::os::unix::fs::symlink",
+    "std::path::Path::canonicalize",
+    "std::path::Path::exists",
+    "std::path::Path::is_dir",
+    "std::path::Path::is_file",
+    "std::path::Path::is_symlink",
+    "std::path::Path::metadata",
+    "std::path::Path::read_dir",
+    "std::path::Path::read_link",
+    "std::path::Path::symlink_metadata",
+    "std::path::Path::try_exists",
+    # The types stay allowed: the agent crate talks over a connection that
+    # `storage` opened.
+    "std::net::TcpListener::bind",
+    "std::net::TcpStream::connect",
+    "std::net::TcpStream::connect_timeout",
+    "std::net::UdpSocket::bind",
+    "std::os::unix::net::UnixDatagram::bind",
+    "std::os::unix::net::UnixDatagram::bind_addr",
+    "std::os::unix::net::UnixDatagram::unbound",
+    "std::os::unix::net::UnixListener::bind",
+    "std::os::unix::net::UnixListener::bind_addr",
+    "std::os::unix::net::UnixStream::connect",
+    "std::os::unix::net::UnixStream::connect_addr",
+]

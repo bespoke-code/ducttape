@@ -15,7 +15,8 @@ use stitch_imaging::{
     JpegPictures,
 };
 use stitch_storage::{
-    AgentSocket, CommandLink, ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts,
+    this_program, AgentSocket, CommandLink, ConfigFile, LocalFileRepository, PanoramaFiles,
+    SystemFonts,
 };
 use stitch_ui_core::{agent_channel, AgentSetup, CommandSetup, Wake};
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
@@ -144,7 +145,7 @@ fn main() -> ExitCode {
 
             let wake: Wake = Arc::new(move || ctx.request_repaint());
             let (agent, door) = agent_channel(agent_config, wake.clone(), Arc::new(JpegPictures));
-            let command = CommandService::new(Arc::new(CommandLink::new(mcp::program())));
+            let command = CommandService::new(Arc::new(CommandLink::new(this_program())));
             let command_setup = CommandSetup::new(command, wake.clone());
             let agent_setup =
                 AgentSetup::new(Arc::new(mcp::find_agents), mcp::server_command(), wake);

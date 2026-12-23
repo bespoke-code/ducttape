@@ -18,3 +18,8 @@ tempfile.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Infrastructure: this crate may use the disk and start programs.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

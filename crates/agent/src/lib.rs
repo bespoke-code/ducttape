@@ -8,6 +8,9 @@
 //! [`stitch_application::RollApi`]. It holds no rules about rolls and photos;
 //! those are behind the port.
 
+// Tests may use the disk in temporary folders.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod arguments;
 mod bridge;
 mod endpoint;

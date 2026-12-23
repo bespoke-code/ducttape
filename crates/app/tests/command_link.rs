@@ -1,5 +1,8 @@
 //! The packages put `ducttape` in the PATH as a link to the installed program.
 
+// Tests may use the disk in temporary folders.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
