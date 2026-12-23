@@ -9,20 +9,19 @@ pub mod agent_setup;
 pub mod bundle;
 pub mod canvas;
 pub mod color;
-pub mod command_line;
 pub mod config;
 pub mod files;
 pub mod import;
 pub mod library;
 pub mod roll_api;
 pub mod stitch_service;
+pub mod terminal_command;
 
 pub use agent_setup::{
     check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
 };
 pub use bundle::PairLink;
 pub use canvas::CanvasPlan;
-pub use command_line::CommandInstaller;
 pub use config::{
     AgentConfig, AppConfig, ConfigStore, MemoryConfig, MemoryLimit, MemoryLimits, ScanConfig,
 };
@@ -34,3 +33,4 @@ pub use roll_api::{
     Refusal, Rendition, RollApi, RollReply, RollRequest, RollState, StitchState, ViewRequest, Work,
 };
 pub use stitch_service::{StitchFrame, StitchService, SystemClock};
+pub use terminal_command::{possible_change, CommandChange, CommandService};

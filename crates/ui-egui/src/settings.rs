@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32};
-use stitch_application::{AppConfig, ConfigStore, MemoryLimit, MemoryLimits, Registration};
+use stitch_application::{
+    AppConfig, CommandChange, ConfigStore, MemoryLimit, MemoryLimits, Registration,
+};
 use stitch_ui_core::{AgentSetup, CommandSetup, CommandState, ConfigSaver};
 
 use crate::icons::{self, Icon};
@@ -305,35 +307,40 @@ pub(crate) fn setup_sections(ui: &mut egui::Ui, setup: &mut AgentSetup) {
     }
 }
 
-/// The `ducttape` command, with a button if terminals do not have it.
+/// The `ducttape` command, with a button for the change that is offered.
 pub(crate) fn command_section(ui: &mut egui::Ui, setup: &mut CommandSetup) {
-    let mut install = false;
+    let mut accepted = false;
     setting_group(ui, Some("Command Line"), |ui| {
         setting_row(ui, "ducttape command", |ui| {
-            let action = match setup.state() {
-                CommandState::Unknown => return,
+            if let Some(change) = setup.offer() {
+                let (title, about) = match change {
+                    CommandChange::Install => ("Install", "Lets you run ducttape in a terminal"),
+                    CommandChange::Uninstall => {
+                        ("Uninstall", "Removes the command. The app stays.")
+                    }
+                };
+                accepted = ui
+                    .add_enabled(!setup.is_busy(), egui::Button::new(title))
+                    .on_hover_text(about)
+                    .clicked();
+            }
+            match setup.state() {
+                CommandState::Unknown | CommandState::Missing => {}
                 CommandState::Installed => {
                     ui.label("Installed");
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                    let size = egui::Vec2::splat(16.0);
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                     icons::paint(ui.painter(), rect, Icon::Check, style::ACCENT);
-                    return;
                 }
-                CommandState::Missing => "Install",
                 CommandState::Failed(error) => {
                     ui.colored_label(ui.visuals().error_fg_color, "Failed")
                         .on_hover_text(error);
-                    "Try Again"
                 }
-            };
-            install = ui
-                .add_enabled(!setup.is_busy(), egui::Button::new(action))
-                .on_hover_text("Lets you run ducttape in a terminal")
-                .clicked();
+            }
         });
     });
-    if install {
-        setup.install();
+    if accepted {
+        setup.accept();
     }
 }
 

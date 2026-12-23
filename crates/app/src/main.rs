@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use stitch_application::{
-    AppConfig, ConfigStore, FileService, RollService, StitchService, SystemClock,
+    AppConfig, CommandService, ConfigStore, FileService, RollService, StitchService, SystemClock,
 };
 use stitch_imaging::{
     automatic_memory_limit, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
@@ -144,8 +144,8 @@ fn main() -> ExitCode {
 
             let wake: Wake = Arc::new(move || ctx.request_repaint());
             let (agent, door) = agent_channel(agent_config, wake.clone(), Arc::new(JpegPictures));
-            let command_setup =
-                CommandSetup::new(Arc::new(CommandLink::new(mcp::program())), wake.clone());
+            let command = CommandService::new(Arc::new(CommandLink::new(mcp::program())));
+            let command_setup = CommandSetup::new(command, wake.clone());
             let agent_setup =
                 AgentSetup::new(Arc::new(mcp::find_agents), mcp::server_command(), wake);
             if let Some(listener) = agent_listener {

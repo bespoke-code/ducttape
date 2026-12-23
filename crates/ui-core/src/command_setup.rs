@@ -1,13 +1,12 @@
-//! Whether terminals have the `ducttape` command, and its installation from
-//! the window.
+//! What the window shows of the `ducttape` command for terminals.
 //!
-//! The installation can wait for a password, so it runs on a worker thread.
-//! The UI calls [`CommandSetup::poll`] once per frame.
+//! A change can wait for a password, so it runs on a worker thread. The UI
+//! calls [`CommandSetup::poll`] once per frame.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
 
-use stitch_application::CommandInstaller;
+use stitch_application::{possible_change, CommandChange, CommandService};
+use stitch_domain::CommandStatus;
 
 use crate::jobs::Wake;
 
@@ -21,25 +20,38 @@ pub enum CommandState {
 }
 
 pub struct CommandSetup {
-    installer: Arc<dyn CommandInstaller>,
+    service: CommandService,
     wake: Wake,
+    view: View,
+    work: Option<Receiver<View>>,
+}
+
+struct View {
     state: CommandState,
-    work: Option<Receiver<CommandState>>,
+    offer: Option<CommandChange>,
 }
 
 impl CommandSetup {
-    pub fn new(installer: Arc<dyn CommandInstaller>, wake: Wake) -> Self {
+    pub fn new(service: CommandService, wake: Wake) -> Self {
         Self {
-            installer,
+            service,
             wake,
-            state: CommandState::Unknown,
+            view: View {
+                state: CommandState::Unknown,
+                offer: None,
+            },
             work: None,
         }
     }
 
     /// The command, as the last work found it.
     pub fn state(&self) -> &CommandState {
-        &self.state
+        &self.view.state
+    }
+
+    /// The change that the user can make now, or try again.
+    pub fn offer(&self) -> Option<CommandChange> {
+        self.view.offer
     }
 
     pub fn is_busy(&self) -> bool {
@@ -48,115 +60,121 @@ impl CommandSetup {
 
     /// Looks for the command. Changes nothing.
     pub fn check(&mut self) {
-        self.start(|_| Ok(()));
+        self.start(None);
     }
 
-    pub fn install(&mut self) {
-        self.start(|installer| {
-            installer
-                .install()
-                .inspect_err(|error| log::warn!("cannot install the command: {error}"))
-        });
+    /// Makes the offered change.
+    pub fn accept(&mut self) {
+        if let Some(change) = self.view.offer {
+            self.start(Some(change));
+        }
     }
 
     /// Takes the result of work that ended.
     pub fn poll(&mut self) {
         let Some(work) = &self.work else { return };
         match work.try_recv() {
-            Ok(state) => self.state = state,
+            Ok(view) => self.view = view,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                log::error!("the installation of the command stopped");
-            }
+            Err(TryRecvError::Disconnected) => log::error!("the work on the command stopped"),
         }
         self.work = None;
     }
 
-    fn start(&mut self, work: fn(&dyn CommandInstaller) -> Result<(), String>) {
+    fn start(&mut self, change: Option<CommandChange>) {
         if self.is_busy() {
             return;
         }
         let (sender, receiver) = mpsc::channel();
-        let (installer, wake) = (self.installer.clone(), self.wake.clone());
+        let (service, wake) = (self.service.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let state = match work(installer.as_ref()) {
-                Err(error) => CommandState::Failed(error),
-                Ok(()) if installer.is_installed() => CommandState::Installed,
-                Ok(()) => CommandState::Missing,
-            };
-            let _ = sender.send(state);
+            let _ = sender.send(work(&service, change));
             wake();
         });
         self.work = Some(receiver);
     }
 }
 
+fn work(service: &CommandService, change: Option<CommandChange>) -> View {
+    let result = match change {
+        Some(change) => service.change(change),
+        None => service.status(),
+    };
+    match result {
+        Ok(status) => View {
+            offer: possible_change(&status),
+            state: match status {
+                CommandStatus::Linked | CommandStatus::Packaged => CommandState::Installed,
+                CommandStatus::Missing | CommandStatus::Occupied(_) => CommandState::Missing,
+            },
+        },
+        Err(error) => {
+            log::warn!("the ducttape command: {error}");
+            View {
+                state: CommandState::Failed(error.to_string()),
+                offer: change,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    use stitch_testkit::InMemoryTerminalCommand;
 
     use super::*;
 
-    /// Installs nothing when the user cancels.
-    struct Fake {
-        installed: Mutex<bool>,
-        answer: Result<bool, String>,
+    fn setup(command: InMemoryTerminalCommand) -> CommandSetup {
+        CommandSetup::new(CommandService::new(Arc::new(command)), Arc::new(|| {}))
     }
 
-    impl CommandInstaller for Fake {
-        fn is_installed(&self) -> bool {
-            *self.installed.lock().unwrap()
-        }
-
-        fn install(&self) -> Result<(), String> {
-            *self.installed.lock().unwrap() = self.answer.clone()?;
-            Ok(())
-        }
-    }
-
-    fn setup(answer: Result<bool, String>) -> CommandSetup {
-        let installed = Mutex::new(false);
-        CommandSetup::new(Arc::new(Fake { installed, answer }), Arc::new(|| {}))
-    }
-
-    fn finish(setup: &mut CommandSetup) {
+    /// What the window shows when the work ended.
+    fn shown(setup: &mut CommandSetup) -> (CommandState, Option<CommandChange>) {
         let start = Instant::now();
         while setup.is_busy() {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(1));
             setup.poll();
         }
+        (setup.state().clone(), setup.offer())
     }
 
     #[test]
-    fn only_an_installation_installs_the_command() {
-        let mut setup = setup(Ok(true));
-        assert_eq!(*setup.state(), CommandState::Unknown);
+    fn the_offer_changes_the_command_and_then_changes_it_back() {
+        let missing = (CommandState::Missing, Some(CommandChange::Install));
+        let installed = (CommandState::Installed, Some(CommandChange::Uninstall));
+        let mut setup = setup(InMemoryTerminalCommand::new(CommandStatus::Missing));
+        setup.accept();
+        assert_eq!(shown(&mut setup), (CommandState::Unknown, None));
         setup.check();
-        finish(&mut setup);
-        assert_eq!(*setup.state(), CommandState::Missing);
-        setup.install();
-        finish(&mut setup);
-        assert_eq!(*setup.state(), CommandState::Installed);
+        assert_eq!(shown(&mut setup), missing);
+        setup.accept();
+        assert_eq!(shown(&mut setup), installed);
+        setup.accept();
+        assert_eq!(shown(&mut setup), missing);
     }
 
     #[test]
-    fn a_canceled_installation_is_no_failure() {
-        let mut setup = setup(Ok(false));
-        setup.install();
-        finish(&mut setup);
-        assert_eq!(*setup.state(), CommandState::Missing);
-    }
-
-    #[test]
-    fn a_failure_stays_until_the_next_check() {
-        let mut setup = setup(Err("no".to_owned()));
-        setup.install();
-        finish(&mut setup);
-        assert_eq!(*setup.state(), CommandState::Failed("no".to_owned()));
+    fn the_command_of_a_package_has_no_offer() {
+        let mut setup = setup(InMemoryTerminalCommand::new(CommandStatus::Packaged));
         setup.check();
-        finish(&mut setup);
-        assert_eq!(*setup.state(), CommandState::Missing);
+        assert_eq!(shown(&mut setup), (CommandState::Installed, None));
+    }
+
+    #[test]
+    fn a_failed_change_can_run_again() {
+        let occupied = CommandStatus::Occupied("/other".into());
+        let mut setup = setup(InMemoryTerminalCommand::new(occupied));
+        setup.check();
+        shown(&mut setup);
+        for _ in 0..2 {
+            setup.accept();
+            let (state, offer) = shown(&mut setup);
+            assert!(matches!(state, CommandState::Failed(_)));
+            assert_eq!(offer, Some(CommandChange::Install));
+        }
     }
 }

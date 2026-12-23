@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use nalgebra::DMatrix;
 use stitch_domain::{
-    Clock, Compositor, CoreError, CoreResult, Descriptor, Feature, FeatureExtractor, FeatureMatch,
-    FeatureMatcher, FeatureSet, GrayImage, Homography, HomographyEstimate, HomographyEstimator,
-    ImageLocator, ImageRepository, Keypoint, LoadedImage, PhotoMetadata, Point, RgbaImage,
-    StitchOptions, WarpLayer, WarpOptions,
+    Clock, CommandStatus, Compositor, CoreError, CoreResult, Descriptor, Feature, FeatureExtractor,
+    FeatureMatch, FeatureMatcher, FeatureSet, GrayImage, Homography, HomographyEstimate,
+    HomographyEstimator, ImageLocator, ImageRepository, Keypoint, LoadedImage, PhotoMetadata,
+    Point, RgbaImage, StitchOptions, TerminalCommand, WarpLayer, WarpOptions,
 };
 
 /// Memory-backed image repository.
@@ -448,5 +448,68 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now_ms(&self) -> u64 {
         *self.now.lock().unwrap()
+    }
+}
+
+/// A command that is only a status.
+pub struct InMemoryTerminalCommand {
+    status: Mutex<CommandStatus>,
+    program_stays: bool,
+    cancel: bool,
+}
+
+impl InMemoryTerminalCommand {
+    pub fn new(status: CommandStatus) -> Self {
+        Self {
+            status: Mutex::new(status),
+            program_stays: true,
+            cancel: false,
+        }
+    }
+
+    #[must_use]
+    pub fn with_moving_program(self) -> Self {
+        Self {
+            program_stays: false,
+            ..self
+        }
+    }
+
+    /// The user cancels each change.
+    #[must_use]
+    pub fn with_cancel(self) -> Self {
+        Self {
+            cancel: true,
+            ..self
+        }
+    }
+
+    fn change(&self, from: &CommandStatus, to: CommandStatus) -> CoreResult<()> {
+        let mut status = self.status.lock().unwrap();
+        if *status != *from {
+            return Err(CoreError::InvalidValue(format!("{status:?}")));
+        }
+        if !self.cancel {
+            *status = to;
+        }
+        Ok(())
+    }
+}
+
+impl TerminalCommand for InMemoryTerminalCommand {
+    fn status(&self) -> CoreResult<CommandStatus> {
+        Ok(self.status.lock().unwrap().clone())
+    }
+
+    fn program_stays(&self) -> bool {
+        self.program_stays
+    }
+
+    fn link(&self) -> CoreResult<()> {
+        self.change(&CommandStatus::Missing, CommandStatus::Linked)
+    }
+
+    fn unlink(&self) -> CoreResult<()> {
+        self.change(&CommandStatus::Linked, CommandStatus::Missing)
     }
 }

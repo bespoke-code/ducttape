@@ -41,10 +41,11 @@ pub use image::{GrayImage, RgbaImage};
 pub use metadata::PhotoMetadata;
 pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
-    Clock, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
+    Clock, CommandStatus, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
     HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, NoProgress, PanoramaStore,
     PhotoEncoder, Places, ProgressSink, SaveOptions, SharedCompositor, SharedEstimator,
-    SharedExtractor, SharedMatcher, SharedRepository, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
+    SharedExtractor, SharedMatcher, SharedRepository, TerminalCommand, DEFAULT_JPEG_QUALITY,
+    JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{
