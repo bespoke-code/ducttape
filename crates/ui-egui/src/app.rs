@@ -68,7 +68,6 @@ pub struct DucttapeApp {
     pub(crate) level_channel: LevelChannel,
     pub(crate) levels_open: bool,
     pub(crate) curve_drag: Option<usize>,
-    pub(crate) crop_mode: bool,
     /// True while the user drags the straighten slider.
     pub(crate) straightening: bool,
     pub(crate) crop_draft: Option<CropDraft>,
@@ -258,6 +257,10 @@ impl eframe::App for DucttapeApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.canvas))
             .show(ui, |ui| {
+                if self.follow_crop() {
+                    // The toolbar is already drawn for the photo before.
+                    ctx.request_repaint();
+                }
                 if self.stage(&ctx, ui) {
                     return;
                 }
@@ -348,7 +351,6 @@ impl DucttapeApp {
             level_channel: LevelChannel::Red,
             levels_open: false,
             curve_drag: None,
-            crop_mode: false,
             straightening: false,
             crop_draft: None,
             crop_drag: None,

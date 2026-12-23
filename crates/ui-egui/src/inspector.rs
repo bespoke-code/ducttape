@@ -114,7 +114,7 @@ impl DucttapeApp {
     fn tool_toggle(&mut self, ui: &mut egui::Ui, icon: Icon, picker: Picker, hint: &str) {
         let active = self.picker == Some(picker);
         if icons::toolbar_button(ui, icon, active, true, hint).clicked() {
-            if !active && self.crop_mode {
+            if !active && self.workbench.is_cropping() {
                 self.toggle_crop();
             }
             self.picker = (!active).then_some(picker);

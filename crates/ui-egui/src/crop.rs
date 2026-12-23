@@ -75,7 +75,7 @@ fn selection_of(draft: CropDraft) -> CropSelection {
     }
 }
 
-pub(crate) fn draft_of(selection: CropSelection) -> CropDraft {
+fn draft_of(selection: CropSelection) -> CropDraft {
     egui::Rect::from_min_max(
         egui::pos2(selection.left, selection.top),
         egui::pos2(selection.right, selection.bottom),
@@ -244,16 +244,31 @@ pub(crate) fn draw_crop_rect(painter: &egui::Painter, rect: egui::Rect, active: 
 }
 
 impl DucttapeApp {
+    /// Opens crop mode, or closes it without its selection.
     pub(crate) fn toggle_crop(&mut self) {
-        self.crop_mode = !self.crop_mode;
+        if self.workbench.is_cropping() {
+            self.workbench.finish_crop(None);
+        } else {
+            self.workbench.begin_crop();
+        }
+        self.picker = None;
+        self.reset_crop_draft();
+    }
+
+    /// Takes the selection from the photo that crop mode shows now.
+    fn reset_crop_draft(&mut self) {
+        self.crop_draft = self.workbench.crop_selection().map(draft_of);
         self.crop_drag = None;
         self.straightening = false;
-        self.picker = None;
-        self.crop_draft = if self.crop_mode {
-            self.workbench.crop_selection().map(draft_of)
-        } else {
-            None
-        };
+    }
+
+    /// Moves crop mode to the photo on the canvas, or closes it.
+    pub(crate) fn follow_crop(&mut self) -> bool {
+        let moved = self.workbench.follow_crop();
+        if moved {
+            self.reset_crop_draft();
+        }
+        moved
     }
 
     /// Crop is a temporary editing state: the toolbar shows only its
@@ -289,14 +304,12 @@ impl DucttapeApp {
             }
             ui.add_space(8.0);
             if ui.button("Cancel").clicked() {
-                self.crop_mode = false;
-                self.crop_draft = None;
-                self.crop_drag = None;
-                self.straightening = false;
+                self.workbench.cancel_crop();
             }
             let done = prominent("Done");
             if ui.add(done).clicked() {
-                self.apply_crop();
+                self.workbench
+                    .finish_crop(self.crop_draft.map(selection_of));
             }
         })
         .response
@@ -359,16 +372,6 @@ impl DucttapeApp {
             self.crop_draft = selection.map(draft_of);
             self.crop_drag = None;
         }
-    }
-
-    fn apply_crop(&mut self) {
-        if let Some(draft) = self.crop_draft {
-            self.workbench.apply_crop(selection_of(draft));
-        }
-        self.crop_mode = false;
-        self.crop_draft = None;
-        self.crop_drag = None;
-        self.straightening = false;
     }
 }
 
