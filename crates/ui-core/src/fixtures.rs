@@ -4,13 +4,27 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use stitch_application::RollService;
+use stitch_application::{RollService, StitchService, SystemClock};
 use stitch_domain::{
     CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
-    PhotoMetadata, RgbaImage, SaveOptions, StitchResult,
+    PhotoMetadata, RgbaImage, SaveOptions, Scan, StitchResult,
+};
+use stitch_testkit::{
+    InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
 };
 
 use crate::*;
+
+/// A stitcher that finds no matches in flat frames.
+pub(crate) fn stitch_service() -> StitchService {
+    StitchService::new(
+        Arc::new(InMemoryFeatureExtractor),
+        Arc::new(InMemoryMatcher),
+        Arc::new(InMemoryHomographyEstimator),
+        Arc::new(InMemoryCompositor),
+        Arc::new(SystemClock),
+    )
+}
 
 pub(crate) fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, ImageId) {
     let repo = Arc::new(MemoryRepo::default());
@@ -207,6 +221,18 @@ pub(crate) fn roll_with_named_panorama(repo: &Arc<MemoryRepo>) -> Workbench {
     workbench.rename_panorama(lake, "Lake at Dusk");
     stitch_panorama(&mut workbench, lake);
     workbench
+}
+
+/// Keeps the full image in memory. Outside tests every result is stored.
+impl From<StitchResult> for StitchedPanorama {
+    fn from(result: StitchResult) -> Self {
+        Self {
+            thumbnail: result.image.clone(),
+            scan: Scan::decoded(result.image),
+            placements: result.placements,
+            diagnostics: result.diagnostics,
+        }
+    }
 }
 
 pub(crate) fn small_panorama() -> StitchResult {

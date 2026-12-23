@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use stitch_application::{FrameLoad, ImportPlan, MemoryLimits, RollService, StitchService};
 use stitch_domain::{
     CoreError, CoreResult, ImageLocator, PanoramaId, RollItem, SaveOptions, Scan, StitchProgress,
-    StitchResult, UNTITLED_ROLL,
+    UNTITLED_ROLL,
 };
 
 use crate::export::ExportJob;
@@ -492,17 +492,7 @@ impl Jobs {
                 let _ = progress_sender.send(StitchEvent::Progress(progress));
                 progress_wake();
             };
-            let result = service.stitch_with_rotations(
-                &job.images,
-                &job.rotations,
-                &job.manual,
-                &job.options,
-                &progress,
-            );
-            // Writing here keeps the full panorama off the UI thread and
-            // out of memory once only its preview is needed.
-            let panorama =
-                result.map(|result: StitchResult| StitchedPanorama::store(result, &roll_service));
+            let panorama = job.run(&service, &roll_service, &progress);
             let _ = sender.send(StitchEvent::Done(Box::new(panorama)));
             finish_wake();
         });
@@ -728,11 +718,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
-    use stitch_application::SystemClock;
     use stitch_domain::{ImageRepository, LoadedImage, PhotoMetadata, RgbaImage};
-    use stitch_testkit::{
-        InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
-    };
+    use stitch_storage::PanoramaFiles;
 
     use super::*;
     use crate::fixtures::*;
@@ -758,19 +745,12 @@ mod tests {
 
     fn rig() -> Rig {
         let repo = repo_with(4);
-        let stitch_service = StitchService::new(
-            Arc::new(InMemoryFeatureExtractor),
-            Arc::new(InMemoryMatcher),
-            Arc::new(InMemoryHomographyEstimator),
-            Arc::new(InMemoryCompositor),
-            Arc::new(SystemClock),
-        );
         let (wakes, wake) = counter();
         let (releases, release) = counter();
         Rig {
             jobs: Jobs::new(
                 RollService::new(repo.clone()),
-                stitch_service,
+                stitch_service(),
                 wake,
                 release,
             ),
@@ -1124,6 +1104,24 @@ mod tests {
         rig.jobs.stitch_all(&mut rig.workbench);
         rig.poll_until_idle();
         assert_eq!(rig.status(), ready("Stitched 1 panorama."));
+    }
+
+    #[test]
+    fn a_worker_stitch_keeps_the_panorama_on_disk() {
+        let mut rig = rig();
+        let cache = tempfile::tempdir().unwrap();
+        rig.jobs.roll_service = RollService::new(rig.repo.clone())
+            .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
+        panoramas(&mut rig, 1);
+        let frames = rig.workbench.arrange_frames();
+        rig.workbench
+            .set_manual_placement(frames[1], stitch_domain::Homography::translation(30.0, 0.0));
+        rig.jobs.stitch(&mut rig.workbench);
+        rig.poll_until_idle();
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
+        let scan = &rig.workbench.result().unwrap().scan;
+        assert!(scan.cached_preview(70).is_none(), "no full image in memory");
+        assert_eq!(scan.decode().unwrap().width(), 70);
     }
 
     #[test]

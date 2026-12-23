@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use stitch_application::{AppConfig, RollService, StitchService, SystemClock};
 use stitch_domain::{ImageLocator, SaveOptions};
-use stitch_imaging::{automatic_memory_limit, BilinearCompositor, FileImageRepository};
+use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
+use stitch_storage::PanoramaFiles;
 use stitch_ui_core::Workbench;
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
@@ -48,8 +49,11 @@ fn main() {
     for problem in config.read_environment(std::env::vars()) {
         eprintln!("{problem}");
     }
+    // Held until the probe ends; dropping it removes the cache directory.
+    let cache = CacheDir::create().expect("cache directory");
     let roll_service = RollService::new(Arc::new(FileImageRepository::default()))
-        .with_limits(config.memory.limits(automatic_memory_limit()));
+        .with_limits(config.memory.limits(automatic_memory_limit()))
+        .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
         Arc::new(RatioMatcher),
@@ -103,7 +107,7 @@ fn main() {
         .group_frames(&ids[..files.len().min(ids.len())])
         .unwrap();
     workbench.select_panorama(panorama).unwrap();
-    match workbench.stitch_sync(&stitch_service) {
+    match workbench.stitch_sync(&stitch_service, &roll_service) {
         Ok(()) => println!("stitched one panorama: {}", resident_mib()),
         Err(error) => println!("did not stitch the panorama: {error}"),
     }
