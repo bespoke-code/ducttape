@@ -203,7 +203,8 @@ pub(crate) fn definitions() -> Vec<Value> {
             "export",
             Effect::Changes,
             "Writes the finished photos into a folder with the name of the roll. If files would \
-             be replaced, the user decides in the window.",
+             be replaced, the user decides in the window. Not possible while the user is in \
+             crop mode.",
             json!({
                 "format": {"type": "string", "enum": ["jpeg", "tiff", "png"]},
                 "parent_folder": text("Full path of the folder that gets the roll folder. Default: next to the scans."),
