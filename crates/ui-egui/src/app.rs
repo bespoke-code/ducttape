@@ -68,7 +68,6 @@ pub struct DucttapeApp {
     pub(crate) level_channel: LevelChannel,
     pub(crate) levels_open: bool,
     pub(crate) curve_drag: Option<usize>,
-    pub(crate) crop_mode: bool,
     /// True while the user drags the straighten slider.
     pub(crate) straightening: bool,
     pub(crate) crop_draft: Option<CropDraft>,
@@ -85,6 +84,7 @@ pub struct DucttapeApp {
     pub(crate) replace_alert: Option<(ReplaceAlert, PendingExport)>,
     pub(crate) photo_format: SaveFormat,
     pub(crate) roll_title: Option<String>,
+    window_title: String,
     pub(crate) settings: Settings,
     pub(crate) settings_open: bool,
     pub(crate) settings_pane: SettingsPane,
@@ -124,6 +124,7 @@ impl eframe::App for DucttapeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
+        self.follow_roll_name(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -258,6 +259,10 @@ impl eframe::App for DucttapeApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.canvas))
             .show(ui, |ui| {
+                if self.follow_crop() {
+                    // The toolbar is already drawn for the photo before.
+                    ctx.request_repaint();
+                }
                 if self.stage(&ctx, ui) {
                     return;
                 }
@@ -348,7 +353,6 @@ impl DucttapeApp {
             level_channel: LevelChannel::Red,
             levels_open: false,
             curve_drag: None,
-            crop_mode: false,
             straightening: false,
             crop_draft: None,
             crop_drag: None,
@@ -363,6 +367,7 @@ impl DucttapeApp {
             replace_alert: None,
             photo_format: SaveFormat::Jpeg,
             roll_title: None,
+            window_title: String::new(),
             settings,
             settings_open: false,
             settings_pane: SettingsPane::Memory,
@@ -606,6 +611,15 @@ impl DucttapeApp {
                         }
                     });
             });
+    }
+
+    /// Titles the window after the roll. A viewport command asks for another
+    /// frame, so it is sent only when the name changes.
+    fn follow_roll_name(&mut self, ctx: &egui::Context) {
+        if self.window_title != self.workbench.roll_name() {
+            self.window_title = self.workbench.roll_name().to_owned();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title.clone()));
+        }
     }
 
     /// Hands changed settings to the services and saves them.

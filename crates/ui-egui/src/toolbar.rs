@@ -123,7 +123,7 @@ impl DucttapeApp {
             }
         });
 
-        if self.crop_mode {
+        if self.workbench.is_cropping() {
             ui.put(
                 egui::Rect::from_center_size(full.center(), egui::vec2(420.0, full.height())),
                 |ui: &mut egui::Ui| self.crop_toolbar(ui),
@@ -162,7 +162,10 @@ impl DucttapeApp {
                 }
                 let export = prominent("Export");
                 if ui
-                    .add_enabled(self.can_run(Command::Export) && !self.crop_mode, export)
+                    .add_enabled(
+                        self.can_run(Command::Export) && !self.workbench.is_cropping(),
+                        export,
+                    )
                     .on_hover_text(self.tooltip(Command::Export))
                     .clicked()
                 {

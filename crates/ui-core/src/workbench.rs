@@ -9,6 +9,7 @@ use stitch_domain::{
     Roll, RollItem, StitchOptions,
 };
 
+use crate::edits::CropSession;
 use crate::import::Import;
 use crate::metadata::Gear;
 use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
@@ -39,6 +40,7 @@ pub struct Workbench {
     pub(crate) gear: Gear,
     /// Rough placements relative to the reference frame of their panorama.
     pub(crate) manual: HashMap<ImageId, Homography>,
+    pub(crate) crop_session: Option<CropSession>,
     pub(crate) show_edits: bool,
     pub(crate) preview_cache: RefCell<Option<PreviewCache>>,
     pub(crate) prepared_preview_cache: RefCell<Option<PreparedPreviewCache>>,
@@ -74,6 +76,7 @@ impl Workbench {
             import: None,
             gear: Gear::default(),
             manual: HashMap::new(),
+            crop_session: None,
             show_edits: true,
             preview_cache: RefCell::new(None),
             prepared_preview_cache: RefCell::new(None),
@@ -274,6 +277,7 @@ impl Workbench {
         self.edits.clear();
         self.metadata.clear();
         self.manual.clear();
+        self.crop_session = None;
         self.work.clear();
         self.active = None;
         self.running = None;

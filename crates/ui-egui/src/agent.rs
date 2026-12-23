@@ -23,7 +23,7 @@ impl DucttapeApp {
     /// user is in the middle of something.
     pub(crate) fn serve_agents(&mut self, ctx: &egui::Context, polled: &mut Polled) {
         self.agent.take_news(&self.workbench, &self.jobs, polled);
-        let user_works = self.crop_mode
+        let user_works = self.workbench.is_cropping()
             || self.arrange_open
             || self.picker.is_some()
             || self.export_sheet.is_open()
@@ -72,9 +72,7 @@ impl DucttapeApp {
         if self.arranged() != arranged {
             self.close_arrange();
         }
-        if self.crop_mode && !self.workbench.can_edit() {
-            self.toggle_crop();
-        }
+        self.follow_crop();
     }
 
     /// The alert for the question of an agent, if there is one.

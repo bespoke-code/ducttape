@@ -4,14 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    vec2, Align, Button, Color32, Context, Frame, Key, Layout, Margin, Modifiers, RichText,
-    ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
+    vec2, Align, Color32, Context, Frame, Key, Layout, Margin, Modifiers, RichText, ScrollArea,
+    Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
 };
 use stitch_application::path_name;
 use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES};
 use stitch_ui_core::ExportEntry;
 
 use crate::sheet::{self, sheet};
+use crate::widgets::{form_row_sized, wide_segmented, SEGMENTED_HEIGHT};
 
 const SHEET_WIDTH: f32 = 430.0;
 const LABEL_WIDTH: f32 = 64.0;
@@ -160,7 +161,11 @@ impl ExportSheet {
             );
         });
         let choose = form_row(ui, "Where", |ui| self.where_pop_up_button(ui));
-        form_row(ui, "Format", |ui| self.format_segmented_control(ui));
+        let format_row = vec2(LABEL_WIDTH, SEGMENTED_HEIGHT);
+        form_row_sized(ui, "Format", format_row, |ui| {
+            let formats = FORMATS.map(|format| (format, format.label()));
+            wide_segmented(ui, &mut self.format, &formats);
+        });
         if self.format == SaveFormat::Jpeg {
             form_row(ui, "Quality", |ui| {
                 ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
@@ -217,49 +222,11 @@ impl ExportSheet {
             });
         choose
     }
-
-    fn format_segmented_control(&mut self, ui: &mut Ui) {
-        let palette = crate::style::palette(ui.visuals());
-        Frame::new()
-            .fill(palette.control)
-            .corner_radius(7)
-            .inner_margin(Margin::same(2))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let width = (ui.available_width() - 4.0) / FORMATS.len() as f32;
-                ui.horizontal(|ui| {
-                    for format in FORMATS {
-                        let selected = self.format == format;
-                        let button = Button::new(RichText::new(format.label()).size(12.0))
-                            .fill(if selected {
-                                palette.segment
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .corner_radius(5);
-                        if ui.add_sized([width, 20.0], button).clicked() {
-                            self.format = format;
-                        }
-                    }
-                });
-            });
-    }
 }
 
 fn form_row<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        let height = ui.spacing().interact_size.y;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_WIDTH, height),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                ui.set_min_width(LABEL_WIDTH);
-                ui.label(RichText::new(label).size(12.0).weak());
-            },
-        );
-        content(ui)
-    })
-    .inner
+    let height = ui.spacing().interact_size.y;
+    form_row_sized(ui, label, vec2(LABEL_WIDTH, height), content)
 }
 
 /// The files in the export folder. `rows` gets the color of weak text.
@@ -355,6 +322,7 @@ impl ReplaceAlert {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::tests::{assert_level, form_rows};
 
     #[test]
     fn standard_places_resolve_in_home() {
@@ -410,6 +378,17 @@ mod tests {
         sheet.set_folder(PathBuf::from("/tmp/out"));
         assert_eq!(sheet.location, Location::Folder(PathBuf::from("/tmp/out")));
         assert_eq!(sheet.chosen_folder, Some(PathBuf::from("/tmp/out")));
+    }
+
+    #[test]
+    fn every_label_is_level_with_its_control() {
+        let mut sheet = ExportSheet::new(Some(PathBuf::from("/home/ada")));
+        sheet.open();
+        let rows = form_rows(LABEL_WIDTH, |ui| {
+            sheet.show(ui.ctx(), "Roll 12", "Roll 12", true, &|_| Vec::new());
+        });
+        assert_eq!(rows.len(), 4);
+        assert_level(&rows);
     }
 
     #[test]
