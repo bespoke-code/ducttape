@@ -96,6 +96,8 @@ impl Drop for OpenSocket {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixDatagram;
+
     use super::*;
 
     #[test]
@@ -125,7 +127,9 @@ mod tests {
     fn a_stale_socket_is_replaced_but_another_file_is_not() {
         let folder = tempfile::tempdir().unwrap();
         let socket = AgentSocket::at(folder.path().join("agent.sock"));
-        drop(UnixListener::bind(socket.path()).unwrap());
+        // Not a listener: a child process that another test starts inherits it
+        // until exec, and it would still answer.
+        drop(UnixDatagram::bind(socket.path()).unwrap());
         assert!(socket.path().exists());
         drop(socket.open().unwrap());
 
