@@ -444,12 +444,6 @@
     }
   }
 
-  @media (max-width: 900px) {
-    .features {
-      grid-template-columns: 1fr;
-    }
-  }
-
   .feature {
     background: var(--bg-2);
     border: 1px solid var(--line);
@@ -481,6 +475,23 @@
 
   .feature .filled {
     fill: var(--amber);
+  }
+
+  @media (max-width: 560px) {
+    .features {
+      gap: 12px;
+    }
+
+    .feature {
+      padding: 18px 14px;
+    }
+  }
+
+  /* Too narrow for two columns of text */
+  @media (max-width: 359px) {
+    .features {
+      grid-template-columns: 1fr;
+    }
   }
 
   .asides {
