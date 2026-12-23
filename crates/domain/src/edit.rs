@@ -584,6 +584,18 @@ impl CropSelection {
         }
     }
 
+    /// The selection after the photo gets the flips of `edits`, or loses
+    /// them.
+    fn flipped_like(mut self, edits: &EditSettings) -> Self {
+        if edits.flip_horizontal {
+            self = self.flipped(Flip::Horizontal);
+        }
+        if edits.flip_vertical {
+            self = self.flipped(Flip::Vertical);
+        }
+        self
+    }
+
     /// The selection after the photo turns from `before` to `after` degrees
     /// clockwise, as the viewer sees it. `photo_size` is the size before
     /// any rotation. The selection keeps its size in photo pixels and
@@ -770,14 +782,41 @@ impl EditSettings {
 
     /// True when both settings give the same tone and color adjustments.
     pub fn same_tones(&self, other: &Self) -> bool {
-        let geometry_free = |settings: &Self| Self {
-            crop: None,
-            rotation: 0.0,
-            flip_horizontal: false,
-            flip_vertical: false,
-            ..settings.clone()
-        };
-        geometry_free(self) == geometry_free(other)
+        self.clone().with_geometry_of(other) == *other
+    }
+
+    /// These tones and colors with the crop, rotation and flips of `other`.
+    pub fn with_geometry_of(self, other: &Self) -> Self {
+        Self {
+            crop: other.crop,
+            rotation: other.rotation,
+            flip_horizontal: other.flip_horizontal,
+            flip_vertical: other.flip_vertical,
+            ..self
+        }
+    }
+
+    /// The crop of these settings moved to the rotation and flips of `other`,
+    /// so that it keeps its content. It shrinks where it would leave the
+    /// turned photo, but is never lost. `photo_size` is the size before any
+    /// rotation.
+    pub fn crop_oriented_like(
+        &self,
+        other: &Self,
+        photo_size @ (width, height): (u32, u32),
+    ) -> Option<CropRect> {
+        let size = |edits: &Self| RgbaImage::rotated_dimensions(width, height, edits.rotation);
+        let (before, after) = (size(self), size(other));
+        let crop = self.crop?.clamped(before.0, before.1)?;
+        let selection = CropSelection::of_crop(crop, before)
+            .flipped_like(self)
+            .turned(photo_size, self.rotation, other.rotation)
+            .flipped_like(other);
+        Some(
+            selection
+                .to_crop(after)
+                .unwrap_or_else(|| selection.to_part(after)),
+        )
     }
 
     /// True when exactly one flip is on. Then the viewer sees the rotation
@@ -1732,6 +1771,96 @@ mod tests {
         expected.flip_vertical();
         assert_eq!(settings.develop(&frame), expected);
         assert!(!EditSettings::default().same_orientation(&settings));
+    }
+
+    #[test]
+    fn a_reoriented_crop_keeps_its_content() {
+        let frame = RgbaImage::from_fn(40, 30, |x, y| [x as u8, y as u8, 0, 255]);
+        let colors = |settings: &EditSettings| {
+            let mut pixels: Vec<[u8; 4]> = settings
+                .develop(&frame)
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .to_vec();
+            pixels.sort_unstable();
+            pixels
+        };
+        let orientation = |rotation, flip_horizontal, flip_vertical| EditSettings {
+            rotation,
+            flip_horizontal,
+            flip_vertical,
+            ..EditSettings::default()
+        };
+        let cropped = EditSettings {
+            crop: Some(CropRect {
+                x: 2,
+                y: 5,
+                width: 10,
+                height: 9,
+            }),
+            ..orientation(90.0, true, false)
+        };
+        for rotation in [0.0, 90.0, 180.0, 270.0] {
+            for (horizontal, vertical) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let mut turned = orientation(rotation, horizontal, vertical);
+                turned.crop = cropped.crop_oriented_like(&turned, (40, 30));
+                assert_eq!(colors(&turned), colors(&cropped), "{turned:?}");
+            }
+        }
+        let uncropped = EditSettings::default();
+        assert_eq!(uncropped.crop_oriented_like(&cropped, (40, 30)), None);
+    }
+
+    #[test]
+    fn a_small_crop_survives_a_turn() {
+        // Smaller than a crop the user can draw.
+        let corner = EditSettings {
+            crop: Some(CropRect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            }),
+            ..EditSettings::default()
+        };
+        let turned = EditSettings {
+            rotation: 30.0,
+            ..EditSettings::default()
+        };
+        let crop = corner.crop_oriented_like(&turned, (40, 30)).unwrap();
+        assert!(
+            (1..=5).contains(&crop.width) && (1..=5).contains(&crop.height),
+            "{crop:?}"
+        );
+    }
+
+    #[test]
+    fn the_geometry_of_other_settings_leaves_the_tones() {
+        let tones = EditSettings {
+            invert: true,
+            exposure: 0.5,
+            rotation: 10.0,
+            ..EditSettings::default()
+        };
+        let geometry = EditSettings {
+            crop: Some(CropRect {
+                x: 1,
+                y: 2,
+                width: 30,
+                height: 20,
+            }),
+            rotation: 90.0,
+            flip_horizontal: true,
+            flip_vertical: true,
+            ..EditSettings::default()
+        };
+        let mixed = tones.clone().with_geometry_of(&geometry);
+        assert_eq!(mixed.crop, geometry.crop);
+        assert!(mixed.same_orientation(&geometry));
+        assert!(mixed.same_tones(&tones) && !mixed.same_tones(&geometry));
     }
 
     #[test]

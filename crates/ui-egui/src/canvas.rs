@@ -8,7 +8,7 @@ use stitch_ui_core::{PreviewTarget, StitchState};
 use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::crop::{
-    crop_cursor, crop_hit, draft_of, draw_crop_grid, draw_crop_rect, normalized_rect_to_screen,
+    crop_cursor, crop_hit, draw_crop_grid, draw_crop_rect, normalized_rect_to_screen,
     screen_to_normalized, update_crop_draft, CropDrag, CropHandle,
 };
 use crate::icons::{self, Icon};
@@ -295,12 +295,13 @@ impl DucttapeApp {
     }
 
     pub(crate) fn preview_area(&mut self, ui: &mut egui::Ui) {
-        let crop_preview = if self.crop_mode {
+        let cropping = self.workbench.is_cropping();
+        let crop_preview = if cropping {
             self.workbench.crop_preview()
         } else {
             None
         };
-        let preview = if self.crop_mode {
+        let preview = if cropping {
             crop_preview.as_ref().map(|preview| preview.info())
         } else {
             self.workbench.preview()
@@ -323,14 +324,9 @@ impl DucttapeApp {
             preview.image.height(),
         );
         if self.preview.key != Some(key) {
-            let target_changed = self.preview.key.map(|previous| previous.0) != Some(key.0);
             self.preview.key = Some(key);
             self.preview.zoom = 1.0;
             self.preview.pan = egui::Vec2::ZERO;
-            if self.crop_mode && target_changed {
-                self.crop_draft = self.workbench.crop_selection().map(draft_of);
-                self.crop_drag = None;
-            }
         }
 
         let available = ui.available_size();
@@ -352,13 +348,13 @@ impl DucttapeApp {
                 visible,
                 PreviewCallback {
                     image: Some(preview.image.clone()),
-                    revision: preview.revision ^ u64::from(self.crop_mode) << 62,
+                    revision: preview.revision ^ u64::from(cropping) << 62,
                     ndc_rect,
                 },
             ));
         }
 
-        if self.crop_mode {
+        if cropping {
             let straighten_rect = egui::Rect::from_center_size(
                 egui::pos2(viewport.center().x, viewport.bottom() - 84.0),
                 egui::vec2(viewport.width().min(380.0), 40.0),
@@ -425,7 +421,7 @@ impl DucttapeApp {
             let gesture = ViewGesture::read(ui);
             let anchor = gesture.pointer.unwrap_or(viewport.center());
             let mut zoom = self.preview.zoom * gesture.zoom;
-            if response.double_clicked() && !self.crop_mode && self.picker.is_none() {
+            if response.double_clicked() && !cropping && self.picker.is_none() {
                 // Like Photos and Preview: double-click toggles between the
                 // fitted view and actual pixels around the clicked point.
                 let actual = (1.0 / fit).max(1.0);
@@ -457,13 +453,10 @@ impl DucttapeApp {
             .pan
             .clamp(-limit.max(egui::Vec2::ZERO), limit.max(egui::Vec2::ZERO));
 
-        if self.picker.is_some() && !self.crop_mode && response.hovered() {
+        if self.picker.is_some() && !cropping && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        if let Some(picker) = self
-            .picker
-            .filter(|_| !self.crop_mode && response.clicked())
-        {
+        if let Some(picker) = self.picker.filter(|_| !cropping && response.clicked()) {
             if let Some(position) = response.interact_pointer_pos() {
                 if image_rect.contains(position) {
                     let x = (position.x - image_rect.left()) / image_rect.width();
