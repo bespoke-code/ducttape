@@ -244,13 +244,13 @@ mod tests {
             self.peak.fetch_max(active, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(30));
             self.active.fetch_sub(1, Ordering::SeqCst);
-            if locator.as_str() == "broken" {
+            if locator.to_string() == "broken" {
                 return Err(CoreError::NotFound("broken".to_owned()));
             }
-            let index: u8 = locator.as_str().parse().unwrap();
+            let index: u8 = locator.to_string().parse().unwrap();
             Ok(LoadedImage {
                 locator: locator.clone(),
-                name: locator.as_str().to_owned(),
+                name: locator.to_string(),
                 image: RgbaImage::filled(2, 2, [index, 0, 0, 255]),
                 thumbnail: RgbaImage::filled(1, 1, [index, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),

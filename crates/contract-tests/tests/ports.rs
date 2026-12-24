@@ -20,8 +20,7 @@ use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 fn file_repository_satisfies_contract() {
     let directory = tempfile::tempdir().unwrap();
     let repository = FileImageRepository::default();
-    let locator =
-        |name: &str| ImageLocator::new(directory.path().join(name).to_string_lossy().into_owned());
+    let locator = |name: &str| ImageLocator::new(directory.path().join(name));
     image_repository_contract(&repository, &locator);
 }
 

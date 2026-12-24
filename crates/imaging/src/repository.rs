@@ -44,7 +44,7 @@ impl FileImageRepository {
     }
 
     fn path(locator: &ImageLocator) -> &Path {
-        Path::new(locator.as_str())
+        locator.as_path()
     }
 }
 
@@ -52,17 +52,17 @@ impl ImageRepository for FileImageRepository {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
         let path = Self::path(locator);
         if !path.exists() {
-            return Err(CoreError::NotFound(locator.as_str().to_owned()));
+            return Err(CoreError::NotFound(locator.to_string()));
         }
         if !path.is_file() {
             return Err(CoreError::Io {
-                path: locator.as_str().to_owned(),
+                path: locator.to_string(),
                 message: "not a regular file".to_owned(),
             });
         }
 
         let bytes = std::fs::read(path).map_err(|error| CoreError::Io {
-            path: locator.as_str().to_owned(),
+            path: locator.to_string(),
             message: error.to_string(),
         })?;
         let metadata = extract_metadata(&bytes);
@@ -74,7 +74,7 @@ impl ImageRepository for FileImageRepository {
         let mut decoder = ImageReader::new(Cursor::new(&bytes))
             .with_guessed_format()
             .map_err(|error| CoreError::Io {
-                path: locator.as_str().to_owned(),
+                path: locator.to_string(),
                 message: error.to_string(),
             })?
             .into_decoder()
@@ -212,7 +212,7 @@ impl ImageRepository for FileImageRepository {
 
     fn create_folder(&self, folder: &ImageLocator) -> CoreResult<()> {
         std::fs::create_dir_all(Self::path(folder)).map_err(|error| CoreError::Io {
-            path: folder.as_str().to_owned(),
+            path: folder.to_string(),
             message: error.to_string(),
         })
     }
@@ -227,7 +227,7 @@ impl FileImageRepository {
         exif: Option<Vec<u8>>,
     ) -> CoreResult<Vec<u8>> {
         let format = ImageFormat::from_path(Self::path(locator))
-            .map_err(|_| CoreError::UnsupportedFormat(locator.as_str().to_owned()))?;
+            .map_err(|_| CoreError::UnsupportedFormat(locator.to_string()))?;
         if !matches!(
             format,
             ImageFormat::Png
@@ -236,7 +236,7 @@ impl FileImageRepository {
                 | ImageFormat::Bmp
                 | ImageFormat::Tiff
         ) {
-            return Err(CoreError::UnsupportedFormat(locator.as_str().to_owned()));
+            return Err(CoreError::UnsupportedFormat(locator.to_string()));
         }
         // Encode from the borrowed canvas: a full-resolution panorama is
         // hundreds of megabytes, and a copy would double the export peak.
@@ -381,7 +381,7 @@ mod tests {
     fn save_and_load_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.png");
-        let locator = ImageLocator::new(path.to_string_lossy());
+        let locator = ImageLocator::new(&path);
         let image = RgbaImage::from_fn(24, 16, |x, y| [x as u8 * 8, y as u8 * 12, 40, 255]);
         let repository = FileImageRepository::default();
         repository.save(&locator, &image).unwrap();
@@ -406,7 +406,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
 
         let loaded = FileImageRepository::default()
-            .load(&ImageLocator::new(path.to_string_lossy()))
+            .load(&ImageLocator::new(&path))
             .unwrap();
         assert_eq!(loaded.jpeg_quality, Some(87));
     }
@@ -415,7 +415,7 @@ mod tests {
     fn save_with_options_uses_the_requested_jpeg_quality() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.jpg");
-        let locator = ImageLocator::new(path.to_string_lossy());
+        let locator = ImageLocator::new(&path);
         let image = RgbaImage::filled(32, 24, [10, 20, 30, 255]);
         FileImageRepository::default()
             .save_with_options(&locator, &image, &SaveOptions { jpeg_quality: 96 })
@@ -467,7 +467,7 @@ mod tests {
         std::fs::write(&path, jpeg_with_orientation(&rgb, 6)).unwrap();
 
         let loaded = FileImageRepository::default()
-            .load(&ImageLocator::new(path.to_string_lossy()))
+            .load(&ImageLocator::new(&path))
             .unwrap();
         assert_eq!((loaded.image.width(), loaded.image.height()), (16, 32));
         assert!(
@@ -485,7 +485,7 @@ mod tests {
     fn load_estimate_covers_the_decoded_image() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("estimate.png");
-        let locator = ImageLocator::new(path.to_string_lossy());
+        let locator = ImageLocator::new(&path);
         let repository = FileImageRepository::default();
         repository
             .save(&locator, &RgbaImage::filled(40, 30, [1, 2, 3, 255]))
@@ -494,14 +494,14 @@ mod tests {
         let file_bytes = std::fs::metadata(&path).unwrap().len();
         assert_eq!(estimate.retained, 40 * 30 * 4);
         assert_eq!(estimate.peak, file_bytes + estimate.retained);
-        let missing = ImageLocator::new(dir.path().join("none.png").to_string_lossy());
+        let missing = ImageLocator::new(dir.path().join("none.png"));
         assert_eq!(repository.estimate_load(&missing), None);
     }
 
     #[test]
     fn large_scans_shrink_to_the_size_limit_on_load() {
         let dir = tempfile::tempdir().unwrap();
-        let locator = ImageLocator::new(dir.path().join("scan.png").to_string_lossy());
+        let locator = ImageLocator::new(dir.path().join("scan.png"));
         let repository = FileImageRepository {
             max_dimension: Some(20),
             ..FileImageRepository::default()
@@ -521,7 +521,7 @@ mod tests {
             .save(&path)
             .unwrap();
         let loaded = FileImageRepository::default()
-            .load(&ImageLocator::new(path.to_string_lossy()))
+            .load(&ImageLocator::new(&path))
             .unwrap();
         assert_eq!(loaded.image.pixel(5, 3), [255, 0, 100, 255]);
     }
@@ -533,7 +533,7 @@ mod tests {
         let bytes = jpeg_with_orientation(&image::RgbImage::new(32, 16), 6);
         std::fs::write(&path, &bytes).unwrap();
         let estimate = FileImageRepository::default()
-            .estimate_load(&ImageLocator::new(path.to_string_lossy()))
+            .estimate_load(&ImageLocator::new(&path))
             .unwrap();
         let retained = 32 * 16 * 4;
         assert_eq!(estimate.retained, retained);
@@ -544,7 +544,7 @@ mod tests {
     fn saving_creates_missing_folders() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("roll").join("export").join("frame.png");
-        let locator = ImageLocator::new(path.to_string_lossy());
+        let locator = ImageLocator::new(&path);
         FileImageRepository::default()
             .save(&locator, &RgbaImage::filled(4, 4, [0, 0, 0, 255]))
             .unwrap();
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn missing_file_is_not_found() {
         let dir = tempfile::tempdir().unwrap();
-        let locator = ImageLocator::new(dir.path().join("missing.png").to_string_lossy());
+        let locator = ImageLocator::new(dir.path().join("missing.png"));
         let error = FileImageRepository::default().load(&locator).unwrap_err();
         assert!(matches!(error, CoreError::NotFound(_)));
     }
@@ -581,11 +581,7 @@ mod tests {
         let repository = FileImageRepository::default();
         let dir = tempfile::tempdir().unwrap();
         for extension in ["png", "jpg", "webp"] {
-            let locator = ImageLocator::new(
-                dir.path()
-                    .join(format!("frame.{extension}"))
-                    .to_string_lossy(),
-            );
+            let locator = ImageLocator::new(dir.path().join(format!("frame.{extension}")));
             repository
                 .save_with_metadata(
                     &locator,
@@ -612,7 +608,7 @@ mod tests {
     fn save_leaves_no_temporary_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.png");
-        let locator = ImageLocator::new(path.to_string_lossy());
+        let locator = ImageLocator::new(&path);
         let image = RgbaImage::filled(8, 8, [10, 20, 30, 255]);
         FileImageRepository::default()
             .save(&locator, &image)
@@ -625,7 +621,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.png");
         std::fs::create_dir(&path).unwrap();
-        let locator = ImageLocator::new(path.to_string_lossy());
+        let locator = ImageLocator::new(&path);
         let image = RgbaImage::filled(8, 8, [10, 20, 30, 255]);
         let error = FileImageRepository::default()
             .save(&locator, &image)
@@ -637,7 +633,7 @@ mod tests {
     #[test]
     fn unsupported_extension_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let locator = ImageLocator::new(dir.path().join("out.xyz").to_string_lossy());
+        let locator = ImageLocator::new(dir.path().join("out.xyz"));
         let image = RgbaImage::filled(4, 4, [0, 0, 0, 255]);
         assert!(FileImageRepository::default()
             .save(&locator, &image)
@@ -669,7 +665,27 @@ mod tests {
         let blocked = ImageLocator::from(dir.path().join("scan.tif").join("inside").as_path());
         assert!(matches!(
             repository.create_folder(&blocked),
-            Err(CoreError::Io { path, .. }) if path == blocked.as_str()
+            Err(CoreError::Io { path, .. }) if path == blocked.to_string()
         ));
+    }
+
+    /// Old drives and archives have such names. macOS refuses to write them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_name_that_is_not_utf8_loads_and_saves() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"Caf\xe9"));
+        std::fs::create_dir(&folder).unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"scan-\xe9.png");
+        image::RgbaImage::new(4, 3).save(folder.join(name)).unwrap();
+
+        let repository = FileImageRepository::new();
+        let files = repository.files_in(&ImageLocator::from(folder.as_path()));
+        assert_eq!(files.len(), 1);
+        let loaded = repository.load(&files[0]).unwrap();
+        repository.save(&files[0], &loaded.image).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     }
 }

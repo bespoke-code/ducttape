@@ -175,12 +175,12 @@ impl Workbench {
 
     /// Refuses a destination that is one of the loaded source files.
     pub(crate) fn ensure_not_source(&self, locator: &ImageLocator) -> CoreResult<()> {
-        let target = comparable_path(locator.as_str());
+        let target = comparable_path(locator.as_path());
         if self
             .roll
             .images()
             .iter()
-            .any(|image| comparable_path(image.locator.as_str()) == target)
+            .any(|image| comparable_path(image.locator.as_path()) == target)
         {
             return Err(CoreError::WouldOverwriteSource(locator.display_name()));
         }
@@ -209,7 +209,7 @@ impl Workbench {
         self.roll
             .images()
             .first()
-            .and_then(|image| Path::new(image.locator.as_str()).parent())
+            .and_then(|image| image.locator.as_path().parent())
             .map(Path::to_path_buf)
     }
 
@@ -223,9 +223,9 @@ impl Workbench {
 /// Lexically normalized, case-folded path used to detect that two locators
 /// name the same file. Case folding errs toward refusing a write on
 /// case-insensitive file systems such as the macOS default.
-pub(crate) fn comparable_path(raw: &str) -> String {
+pub(crate) fn comparable_path(path: &Path) -> String {
     let mut normalized = PathBuf::new();
-    for component in Path::new(raw).components() {
+    for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {

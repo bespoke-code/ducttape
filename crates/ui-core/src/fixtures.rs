@@ -79,16 +79,16 @@ impl ImageRepository for MemoryRepo {
         self.images
             .lock()
             .unwrap()
-            .get(locator.as_str())
+            .get(&locator.to_string())
             .cloned()
-            .ok_or_else(|| CoreError::NotFound(locator.as_str().to_owned()))
+            .ok_or_else(|| CoreError::NotFound(locator.to_string()))
     }
 
     fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
         self.saved
             .lock()
             .unwrap()
-            .push((locator.as_str().to_owned(), image.clone()));
+            .push((locator.to_string(), image.clone()));
         Ok(())
     }
 
@@ -101,7 +101,7 @@ impl ImageRepository for MemoryRepo {
         self.saved_metadata
             .lock()
             .unwrap()
-            .push((locator.as_str().to_owned(), metadata.cloned()));
+            .push((locator.to_string(), metadata.cloned()));
         self.save(locator, image)
     }
 
@@ -115,19 +115,22 @@ impl ImageRepository for MemoryRepo {
         self.saved_options
             .lock()
             .unwrap()
-            .push((locator.as_str().to_owned(), options.jpeg_quality));
+            .push((locator.to_string(), options.jpeg_quality));
         self.save_with_metadata(locator, image, metadata)
     }
 
     fn is_folder(&self, locator: &ImageLocator) -> bool {
-        self.folders.lock().unwrap().contains_key(locator.as_str())
+        self.folders
+            .lock()
+            .unwrap()
+            .contains_key(&locator.to_string())
     }
 
     fn files_in(&self, folder: &ImageLocator) -> Vec<ImageLocator> {
         self.folders
             .lock()
             .unwrap()
-            .get(folder.as_str())
+            .get(&folder.to_string())
             .map(|files| {
                 files
                     .iter()
@@ -138,27 +141,30 @@ impl ImageRepository for MemoryRepo {
     }
 
     fn exists(&self, locator: &ImageLocator) -> bool {
-        self.images.lock().unwrap().contains_key(locator.as_str())
+        self.images
+            .lock()
+            .unwrap()
+            .contains_key(&locator.to_string())
             || self.is_folder(locator)
             || self
                 .saved
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(saved, _)| saved == locator.as_str())
+                .any(|(saved, _)| *saved == locator.to_string())
     }
 
     fn create_folder(&self, folder: &ImageLocator) -> CoreResult<()> {
         if folder.display_name() == LOCKED_FOLDER {
             return Err(CoreError::Io {
-                path: folder.as_str().to_owned(),
+                path: folder.to_string(),
                 message: "permission denied".to_owned(),
             });
         }
         self.folders
             .lock()
             .unwrap()
-            .entry(folder.as_str().to_owned())
+            .entry(folder.to_string())
             .or_default();
         Ok(())
     }

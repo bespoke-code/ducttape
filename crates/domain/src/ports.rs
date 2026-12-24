@@ -55,8 +55,7 @@ pub struct LoadEstimate {
 
 /// Durable storage for source images and exported results.
 ///
-/// Native adapters use the filesystem, browser adapters use fetch/object URLs
-/// and tests use memory.
+/// Production: files. Tests: memory.
 pub trait ImageRepository: Send + Sync {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage>;
 

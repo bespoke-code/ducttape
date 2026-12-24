@@ -50,9 +50,7 @@ fn load(paths: &[PathBuf]) -> Vec<SourceImage> {
         .iter()
         .enumerate()
         .map(|(index, path)| {
-            let loaded = repository
-                .load(&ImageLocator::new(path.to_string_lossy().into_owned()))
-                .unwrap();
+            let loaded = repository.load(&ImageLocator::new(path)).unwrap();
             SourceImage {
                 id: ImageId(index as u64 + 1),
                 name: loaded.name,

@@ -103,7 +103,7 @@ impl ImageRepository for PanoramaFile {
     }
 
     fn save(&self, locator: &ImageLocator, _: &RgbaImage) -> CoreResult<()> {
-        Err(CoreError::UnsupportedFormat(locator.as_str().to_owned()))
+        Err(CoreError::UnsupportedFormat(locator.to_string()))
     }
 }
 

@@ -63,17 +63,17 @@ impl ImageRepository for InMemoryImageRepository {
             .images
             .lock()
             .unwrap()
-            .get(locator.as_str())
+            .get(&locator.to_string())
             .cloned()
-            .ok_or_else(|| CoreError::NotFound(locator.as_str().to_owned()))?;
-        if let Some(metadata) = self.metadata.lock().unwrap().get(locator.as_str()) {
+            .ok_or_else(|| CoreError::NotFound(locator.to_string()))?;
+        if let Some(metadata) = self.metadata.lock().unwrap().get(&locator.to_string()) {
             loaded.metadata = metadata.clone();
         }
         Ok(loaded)
     }
 
     fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
-        let name = locator.as_str().to_owned();
+        let name = locator.to_string();
         self.saved.lock().unwrap().push(name.clone());
         let thumbnail = image.thumbnail(320);
         self.images.lock().unwrap().insert(
@@ -96,7 +96,7 @@ impl ImageRepository for InMemoryImageRepository {
         image: &RgbaImage,
         metadata: Option<&PhotoMetadata>,
     ) -> CoreResult<()> {
-        let name = locator.as_str().to_owned();
+        let name = locator.to_string();
         let mut stored = self.metadata.lock().unwrap();
         match metadata {
             Some(metadata) => {

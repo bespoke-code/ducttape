@@ -173,7 +173,7 @@ mod tests {
         for (index, result) in results {
             match result {
                 Ok(frame) => added.push(workbench.add_loaded_frame(frame)),
-                Err(error) => workbench.skip_frame(locators[index].as_str(), &error),
+                Err(error) => workbench.skip_frame(&locators[index].to_string(), &error),
             }
             if index == 0 {
                 assert_eq!(workbench.selected(), Some(added[0]));

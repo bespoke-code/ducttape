@@ -220,18 +220,6 @@
       "fix": "Keep folder work in `FileRepository` and make the remaining methods required."
     },
     {
-      "group": "hidden",
-      "title": "File paths can be damaged",
-      "files": [
-        "domain/roll",
-        "application/import",
-        "ui-core/jobs",
-        "imaging/repository"
-      ],
-      "text": "`ImageLocator` stores a path as text with a lossy conversion (`domain/roll.rs`). On Linux, a file name that is not valid UTF-8 changes, so the file can no longer be opened. The domain calls the locator opaque, but the domain and `application/import.rs` both parse it as a path.",
-      "fix": "Store a `PathBuf`, or let the adapter create locators and answer questions about them."
-    },
-    {
       "group": "cycles",
       "title": "Domain: four files",
       "cycle": [

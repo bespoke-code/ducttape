@@ -1,7 +1,7 @@
 //! Roll aggregate: the frames of one film roll, grouped into panoramas or kept
 //! as single photos.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::{CoreError, CoreResult};
@@ -24,29 +24,33 @@ impl std::fmt::Display for ImageId {
     }
 }
 
-/// A UI- and platform-neutral reference to an image.
-///
-/// Native builds use filesystem paths, the web build uses URLs and tests use
-/// arbitrary keys. The domain only treats it as an opaque string.
+/// The path of an image or a folder, exactly as the system gave it: a name on
+/// Linux does not have to be valid text. The domain never opens it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ImageLocator(String);
+pub struct ImageLocator(PathBuf);
 
 impl ImageLocator {
-    pub fn new(value: impl Into<String>) -> Self {
+    pub fn new(value: impl Into<PathBuf>) -> Self {
         Self(value.into())
     }
 
-    pub fn as_str(&self) -> &str {
+    pub fn as_path(&self) -> &Path {
         &self.0
     }
 
     /// A short name suitable for display in a list.
     pub fn display_name(&self) -> String {
-        Path::new(&self.0)
+        self.0
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| self.0.clone())
+            .unwrap_or_else(|| self.to_string())
+    }
+}
+
+/// For messages only: a name that is not valid text changes here.
+impl std::fmt::Display for ImageLocator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.display().fmt(f)
     }
 }
 
@@ -62,9 +66,9 @@ impl From<String> for ImageLocator {
     }
 }
 
-impl From<&std::path::Path> for ImageLocator {
-    fn from(value: &std::path::Path) -> Self {
-        Self::new(value.to_string_lossy())
+impl From<&Path> for ImageLocator {
+    fn from(value: &Path) -> Self {
+        Self::new(value)
     }
 }
 

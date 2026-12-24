@@ -53,7 +53,8 @@ impl ImportPlan {
     /// usually sit in a folder named after it.
     pub fn roll_name(&self) -> Option<String> {
         let first = self.scans.first()?;
-        Path::new(first.as_str())
+        first
+            .as_path()
             .parent()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
@@ -66,7 +67,7 @@ impl RollService {
     pub fn plan_import(&self, locators: &[ImageLocator]) -> ImportPlan {
         let mut plan = ImportPlan::default();
         for locator in locators {
-            let path = Path::new(locator.as_str());
+            let path = locator.as_path();
             if self.repository().is_folder(locator) {
                 plan.scans.extend(self.scans_in(locator));
             } else if is_supported_scan(path) {
@@ -84,7 +85,7 @@ impl RollService {
             .repository()
             .files_in(folder)
             .iter()
-            .filter(|file| is_raw_scan(Path::new(file.as_str())))
+            .filter(|file| is_raw_scan(file.as_path()))
             .count();
         ImportPlan {
             scans: self.scans_in(folder),
@@ -97,7 +98,7 @@ impl RollService {
             .repository()
             .files_in(folder)
             .into_iter()
-            .filter(|file| is_supported_scan(Path::new(file.as_str())))
+            .filter(|file| is_supported_scan(file.as_path()))
             .collect();
         scans.sort_by(|left, right| compare_names(&file_name(left), &file_name(right)));
         scans
@@ -105,7 +106,8 @@ impl RollService {
 }
 
 fn file_name(locator: &ImageLocator) -> String {
-    Path::new(locator.as_str())
+    locator
+        .as_path()
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -126,7 +128,7 @@ mod tests {
 
     impl ImageRepository for Folders {
         fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
-            Err(CoreError::NotFound(locator.as_str().to_owned()))
+            Err(CoreError::NotFound(locator.to_string()))
         }
 
         fn save(&self, _: &ImageLocator, _: &RgbaImage) -> CoreResult<()> {
@@ -134,12 +136,12 @@ mod tests {
         }
 
         fn is_folder(&self, locator: &ImageLocator) -> bool {
-            self.0.contains_key(locator.as_str())
+            self.0.contains_key(locator.to_string().as_str())
         }
 
         fn files_in(&self, folder: &ImageLocator) -> Vec<ImageLocator> {
             self.0
-                .get(folder.as_str())
+                .get(folder.to_string().as_str())
                 .map(|files| files.iter().map(|file| ImageLocator::new(*file)).collect())
                 .unwrap_or_default()
         }
