@@ -2,12 +2,13 @@
 //! drawn over the photo.
 
 use eframe::egui;
-use stitch_domain::{normalized_rotation, CropHandle, CropSelection};
+use stitch_application::orientation::{self, MAX_STRAIGHTENING};
+use stitch_domain::{CropHandle, CropSelection};
 
 use crate::app::DucttapeApp;
-use crate::icons::{self, Icon};
+use crate::icons;
 use crate::style;
-use crate::widgets::prominent;
+use crate::widgets::{flip_buttons, prominent, rotate_buttons};
 
 /// Visual size of the crop handles and the thinnest usable border.
 const CROP_HANDLE_RADIUS: f32 = 7.0;
@@ -15,10 +16,6 @@ const CROP_HANDLE_RADIUS: f32 = 7.0;
 const CROP_HANDLE_SIZE: f32 = 6.0;
 
 const CROP_MIN_SIZE: f32 = 12.0;
-
-/// The straighten slider turns the photo this far, in degrees, to each side
-/// of the nearest quarter turn.
-const STRAIGHTEN_RANGE: f32 = 45.0;
 
 const STRAIGHTEN_STEP: f64 = 0.1;
 
@@ -176,28 +173,16 @@ impl DucttapeApp {
     /// photo.
     pub(crate) fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
         ui.horizontal_centered(|ui| {
-            let edits = self.workbench.current_edits();
             icons::toolbar_group(ui, |ui| {
-                if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
-                {
-                    self.workbench.turn_crop(edits.view_rotation() - 90.0);
-                }
-                if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
-                    .clicked()
-                {
-                    self.workbench.turn_crop(edits.view_rotation() + 90.0);
-                }
-                if icons::toolbar_button(ui, Icon::FlipHorizontal, false, true, "Flip Horizontal")
-                    .clicked()
-                {
+                if let Some(turn) = rotate_buttons(ui) {
+                    let edits = self.workbench.current_edits();
                     self.workbench
-                        .flip_crop(stitch_domain::edit::Flip::Horizontal);
+                        .update_current_edits(orientation::turned(edits, turn));
                 }
-                if icons::toolbar_button(ui, Icon::FlipVertical, false, true, "Flip Vertical")
-                    .clicked()
-                {
-                    self.workbench
-                        .flip_crop(stitch_domain::edit::Flip::Vertical);
+                if let Some((flip, size)) = flip_buttons(ui).zip(self.workbench.oriented_size()) {
+                    let mut edits = self.workbench.current_edits();
+                    edits.toggle_flip(flip, size);
+                    self.workbench.update_current_edits(edits);
                 }
             });
             ui.add_space(8.0);
@@ -219,9 +204,9 @@ impl DucttapeApp {
     /// The straighten slider: a fine turn around the nearest quarter turn,
     /// so the user can level the film edge against the crop grid.
     pub(crate) fn straighten_bar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let view = self.workbench.current_edits().view_rotation();
-        let quarter = normalized_rotation((view / 90.0).round() * 90.0);
-        let mut fine = view - (view / 90.0).round() * 90.0;
+        let edits = self.workbench.current_edits();
+        let mut fine = orientation::straightening(&edits);
+        let mut target = None;
         let palette = style::palette(ui.visuals());
         let builder = egui::UiBuilder::new()
             .max_rect(rect)
@@ -235,24 +220,49 @@ impl DucttapeApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Straighten");
-                        let slider = ui.add(
-                            egui::Slider::new(&mut fine, -STRAIGHTEN_RANGE..=STRAIGHTEN_RANGE)
-                                .step_by(STRAIGHTEN_STEP)
-                                .fixed_decimals(1)
-                                .suffix("°"),
-                        );
+                        let slider = ui.add(straighten_slider(&mut fine));
                         self.straightening = slider.dragged();
                         if slider.changed() {
-                            self.workbench.turn_crop(quarter + fine);
+                            target = Some(fine);
                         }
                         if ui
                             .add_enabled(fine.abs() > 1e-3, egui::Button::new("Reset"))
                             .clicked()
                         {
-                            self.workbench.turn_crop(quarter);
+                            target = Some(0.0);
                         }
                     });
                 });
         });
+        if let Some(degrees) = target {
+            self.workbench
+                .update_current_edits(orientation::straightened(edits, degrees));
+        }
+    }
+}
+
+fn straighten_slider(degrees: &mut f64) -> egui::Slider<'_> {
+    egui::Slider::new(degrees, -MAX_STRAIGHTENING..=MAX_STRAIGHTENING)
+        .step_by(STRAIGHTEN_STEP)
+        .fixed_decimals(1)
+        .suffix("°")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_straighten_slider_rests_at_zero_without_a_sign() {
+        let mut degrees = 0.0;
+        let mut changed = true;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            changed = ui.add(straighten_slider(&mut degrees)).changed();
+        });
+        output.textures_delta.clear();
+        assert!(!changed);
+        assert_eq!(degrees, 0.0);
+        assert!(degrees.is_sign_positive());
     }
 }

@@ -1,7 +1,10 @@
 //! Controls shared by the panels: buttons, rows, separators and groups.
 
 use eframe::egui;
+use stitch_application::Turn;
+use stitch_domain::edit::Flip;
 
+use crate::icons::{self, Icon};
 use crate::style;
 
 pub(crate) fn plural(count: usize) -> &'static str {
@@ -255,6 +258,38 @@ pub(crate) fn disclosure(
         .id_salt(title)
         .default_open(open)
         .show(ui, add);
+}
+
+/// Rotate Left and Rotate Right. Returns the turn of a click.
+pub(crate) fn rotate_buttons(ui: &mut egui::Ui) -> Option<Turn> {
+    clicked_button(
+        ui,
+        [
+            (Icon::RotateLeft, "Rotate Left", Turn::Left),
+            (Icon::RotateRight, "Rotate Right", Turn::Right),
+        ],
+    )
+}
+
+/// Flip Horizontal and Flip Vertical. Returns the flip of a click.
+pub(crate) fn flip_buttons(ui: &mut egui::Ui) -> Option<Flip> {
+    clicked_button(
+        ui,
+        [
+            (Icon::FlipHorizontal, "Flip Horizontal", Flip::Horizontal),
+            (Icon::FlipVertical, "Flip Vertical", Flip::Vertical),
+        ],
+    )
+}
+
+fn clicked_button<T>(ui: &mut egui::Ui, buttons: [(Icon, &str, T); 2]) -> Option<T> {
+    let mut clicked = None;
+    for (icon, name, action) in buttons {
+        if icons::toolbar_button(ui, icon, false, true, name).clicked() {
+            clicked = Some(action);
+        }
+    }
+    clicked
 }
 
 #[cfg(test)]

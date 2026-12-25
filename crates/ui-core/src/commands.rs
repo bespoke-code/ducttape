@@ -109,7 +109,7 @@ mod tests {
         }];
         for close in closings {
             workbench.begin_crop();
-            workbench.turn_crop(90.0);
+            turn_to(&mut workbench, 90.0);
             assert!(!workbench.can_export_roll());
             assert!(!workbench.can_export_photo());
             assert!(workbench.can_edit());
