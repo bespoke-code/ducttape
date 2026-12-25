@@ -446,7 +446,7 @@ mod tests {
         let (mut workbench, ids, panorama) = roll();
         workbench.select_image(ids[4]).unwrap();
         workbench.begin_crop();
-        workbench.turn_crop(90.0);
+        turn_to(&mut workbench, 90.0);
         assert!(!workbench.settle());
         workbench.undo();
         assert!(workbench.is_cropping());

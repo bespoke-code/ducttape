@@ -2,6 +2,7 @@
 //! by hand.
 
 use eframe::egui;
+use stitch_application::orientation::{quarter_turn, Turn};
 use stitch_domain::{
     normalized_rotation, rotation_is_identity, ImageId, RgbaImage, RoughPlacement, SourceImage,
 };
@@ -155,7 +156,7 @@ fn arrange_frame_controls(ui: &mut egui::Ui, state: &mut ArrangeState) -> bool {
                 .on_hover_text("Rotate counter-clockwise")
                 .clicked()
             {
-                item.rotation = normalized_rotation(item.rotation - 90.0);
+                item.rotation = quarter_turn(item.rotation, Turn::Left);
                 changed = true;
             }
             if ui
@@ -163,7 +164,7 @@ fn arrange_frame_controls(ui: &mut egui::Ui, state: &mut ArrangeState) -> bool {
                 .on_hover_text("Rotate clockwise")
                 .clicked()
             {
-                item.rotation = normalized_rotation(item.rotation + 90.0);
+                item.rotation = quarter_turn(item.rotation, Turn::Right);
                 changed = true;
             }
             changed |= ui

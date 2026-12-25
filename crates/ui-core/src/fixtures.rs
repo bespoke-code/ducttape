@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use stitch_application::{RollService, StitchService, SystemClock};
+use stitch_domain::edit::Flip;
 use stitch_domain::{
     CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
     PhotoMetadata, RgbaImage, SaveOptions, Scan, StitchResult,
@@ -256,4 +257,20 @@ pub(crate) fn small_panorama() -> StitchResult {
 /// The unedited preview of the photo on the canvas.
 pub(crate) fn shown_unedited(workbench: &Workbench) -> Option<PreviewInfo> {
     workbench.unedited_preview(workbench.shown_photo()?)
+}
+
+/// Turns the shown photo to `degrees` as the viewer sees it.
+pub(crate) fn turn_to(workbench: &mut Workbench, degrees: f32) {
+    let mut edits = workbench.current_edits();
+    edits.set_view_rotation(degrees);
+    workbench.update_current_edits(edits);
+}
+
+/// Mirrors the shown photo, if there is one.
+pub(crate) fn flip(workbench: &mut Workbench, flip: Flip) {
+    if let Some(size) = workbench.oriented_size() {
+        let mut edits = workbench.current_edits();
+        edits.toggle_flip(flip, size);
+        workbench.update_current_edits(edits);
+    }
 }

@@ -1,6 +1,7 @@
 //! The inspector: Adjust, Info and Stitch tabs.
 
 use eframe::egui;
+use stitch_application::orientation;
 use stitch_domain::{
     EditSettings, PanoramaId, StitchOptions, ToneChannel, TonePoint, BLACK_RANGE, CONTRAST_RANGE,
     EXPOSURE_RANGE, GAMMA_RANGE, WHITE_RANGE,
@@ -12,7 +13,10 @@ use crate::command::Command;
 use crate::curve_editor::curve_editor;
 use crate::histogram::draw_histogram;
 use crate::icons::{self, Icon};
-use crate::widgets::{centered, disclosure, form_row, prominent, rule, segmented, slider_row};
+use crate::widgets::{
+    centered, disclosure, flip_buttons, form_row, prominent, rotate_buttons, rule, segmented,
+    slider_row,
+};
 
 /// What a click in the preview picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,44 +256,14 @@ impl DucttapeApp {
 
         disclosure(ui, "Geometry", false, |ui| {
             form_row(ui, "Rotate", |ui| {
-                let mut view = edits.view_rotation();
-                let mut turned = false;
-                if icons::toolbar_button(ui, Icon::RotateLeft, false, true, "Rotate Left").clicked()
-                {
-                    view -= 90.0;
-                    turned = true;
-                }
-                if icons::toolbar_button(ui, Icon::RotateRight, false, true, "Rotate Right")
-                    .clicked()
-                {
-                    view += 90.0;
-                    turned = true;
-                }
-                turned |= ui
-                    .add(
-                        egui::DragValue::new(&mut view)
-                            .range(0.0..=359.9)
-                            .speed(0.25)
-                            .suffix("°"),
-                    )
-                    .changed();
-                if turned {
-                    edits.set_view_rotation(view);
+                if let Some(turn) = rotate_buttons(ui) {
+                    edits = orientation::turned(edits.clone(), turn);
                     changed = true;
                 }
             });
             form_row(ui, "Flip", |ui| {
-                let size = self.workbench.oriented_size().unwrap_or((1, 1));
-                if icons::toolbar_button(ui, Icon::FlipHorizontal, false, true, "Flip Horizontal")
-                    .clicked()
-                {
-                    edits.toggle_flip(stitch_domain::edit::Flip::Horizontal, size);
-                    changed = true;
-                }
-                if icons::toolbar_button(ui, Icon::FlipVertical, false, true, "Flip Vertical")
-                    .clicked()
-                {
-                    edits.toggle_flip(stitch_domain::edit::Flip::Vertical, size);
+                if let Some((flip, size)) = flip_buttons(ui).zip(self.workbench.oriented_size()) {
+                    edits.toggle_flip(flip, size);
                     changed = true;
                 }
             });

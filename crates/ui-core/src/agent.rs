@@ -545,9 +545,11 @@ impl Desk<'_> {
         let mut adjusted = Vec::with_capacity(items.len());
         for ((photo, item), settings) in photos.iter().zip(&items).zip(changed) {
             let before = self.edits(*item);
-            // A new rotation drops the crop, so the crop comes in a second step.
             self.workbench.update_photo_edits(*item, settings.clone());
-            self.workbench.update_photo_edits(*item, settings);
+            // A new rotation turns the old crop, so a new one comes after it.
+            if let CropChange::To(_) = crop {
+                self.workbench.update_photo_edits(*item, settings);
+            }
             adjusted.push(Adjusted {
                 photo: *photo,
                 before,
@@ -1380,7 +1382,7 @@ mod tests {
     fn an_export_is_refused_until_the_user_leaves_crop_mode() {
         let mut window = window(2);
         window.workbench.begin_crop();
-        window.workbench.turn_crop(90.0);
+        turn_to(&mut window.workbench, 90.0);
         assert_eq!(window.call(export_to("/exports")), Err(Refusal::Cropping));
         assert!(window.repo.saved.lock().unwrap().is_empty());
         assert!(window.workbench.is_cropping());
@@ -1410,7 +1412,7 @@ mod tests {
         }
 
         window.workbench.begin_crop();
-        window.workbench.turn_crop(90.0);
+        turn_to(&mut window.workbench, 90.0);
         window.agrees = Some(true);
         window.state(LOOK);
         window.state(LOOK);

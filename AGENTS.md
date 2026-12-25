@@ -1,8 +1,13 @@
 # Guidelines
 
+## Before you change something
+- Prevent double work. When you find a problem or get a task, first run `git fetch` and look at the newest `origin/main`: the problem can be solved there already.
+- Then look at the open pull requests (`gh pr list`, `gh pr diff <number>`). If one of them handles the problem, do not fix it again; tell the user which one. Do both checks again before you open a pull request.
+
 ## Code
 - Desktop app for Linux and macOS on x86-64 and ARM; no cloud.
 - Prefer the standard library; add a crate only when it clearly pays off.
+- Keep the architecture map current. When you add, move or remove a file or crate, or change what files import, update `.claude/skills/architecture-map/map.json` in the same change. Follow the `architecture-map` skill: its generator must report nothing under "Correct in map.json". When you add a crate or change which crates may depend on each other, update the architecture tests too.
 - Performance first: fast, low memory, responsive UI; use threads and parallelism.
 - Avoid comment bloat.
 - Tests check structure and behavior: state, types, API boundaries and lint configuration. Never test by matching strings in source or UI text; such tests go stale and add no value.
