@@ -55,7 +55,7 @@ impl DucttapeApp {
         match self.workbench.status() {
             WorkbenchStatus::Busy { .. } => "Stitching…".to_owned(),
             WorkbenchStatus::Loading { done, total } => {
-                format!("Loading {} of {total}", (done + 1).min(*total))
+                format!("{}/{total}", (done + 1).min(*total))
             }
             WorkbenchStatus::Exporting { done, total } => {
                 format!("Exporting {} of {total}", (done + 1).min(*total))
