@@ -89,6 +89,7 @@
     "application/terminal_command": "Decides when the `ducttape` command for terminals can be installed or uninstalled.",
     "application/stitch_service": "The stitch use case: match frames, line them up, plan the canvas and blend.",
     "contract-tests/agent": "Lets an agent take negatives to finished photos through the real socket, stitcher and files.",
+    "contract-tests/architecture": "Checks which crate may depend on which, and that the inner crates use no framework.",
     "contract-tests/end_to_end": "Stitches generated photos with the real vision and blending code.",
     "contract-tests/memory_probe": "Example program that measures memory use on a long roll.",
     "contract-tests/ports": "Runs each contract on the real adapter and on its test double.",

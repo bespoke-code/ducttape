@@ -8,6 +8,9 @@
 //! panoramas, numbering and file names; the workbench adds what only matters
 //! while the user works: edits, stitch results, selection and previews.
 
+// Tests may use the disk in temporary folders.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod agent;
 mod agent_door;
 mod agent_setup;

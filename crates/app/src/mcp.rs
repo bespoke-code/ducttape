@@ -1,13 +1,12 @@
 //! `ducttape mcp`: the server that an agent starts, and its set-up.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use stitch_application::{
     check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
 };
-use stitch_storage::{AgentSocket, ClaudeCode, OpenCode};
+use stitch_storage::{this_program, AgentSocket, ClaudeCode, OpenCode};
 
 const HELP: &str = "\
 Lets agents work on the roll in the open ducttape window.
@@ -63,17 +62,9 @@ fn serve(socket: Option<AgentSocket>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// This program. The installers link to it, so the window and the link must
-/// give the same path.
-pub(crate) fn program() -> Result<PathBuf, String> {
-    std::env::current_exe()
-        .and_then(std::fs::canonicalize)
-        .map_err(|error| format!("ducttape does not know its own path: {error}"))
-}
-
 /// The command that starts the MCP server of this program.
 pub(crate) fn server_command() -> Result<ServerCommand, String> {
-    program().map(|program| vec![program.to_string_lossy().into_owned(), "mcp".to_owned()])
+    this_program().map(|program| vec![program.to_string_lossy().into_owned(), "mcp".to_owned()])
 }
 
 /// Claude Code, then OpenCode, installed or not.

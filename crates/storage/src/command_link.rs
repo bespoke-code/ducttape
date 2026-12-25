@@ -37,6 +37,14 @@ rm "$2""#,
     prompt: "ducttape wants to uninstall its command.",
 };
 
+/// The path of this program. The installers link to it, so the window and the
+/// link must give the same path.
+pub fn this_program() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| format!("ducttape does not know its own path: {error}"))
+}
+
 #[derive(Clone, Debug)]
 pub struct CommandLink {
     program: Result<PathBuf, String>,
@@ -48,7 +56,7 @@ pub struct CommandLink {
 }
 
 impl CommandLink {
-    /// `program` is this program, without links in its path.
+    /// `program` comes from [`this_program`].
     pub fn new(program: Result<PathBuf, String>) -> Self {
         let macos = cfg!(target_os = "macos");
         // Terminals on macOS do not look in a folder of the user.
