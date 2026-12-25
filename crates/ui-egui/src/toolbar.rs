@@ -14,6 +14,23 @@ use crate::native;
 use crate::style;
 use crate::widgets::{plural, prominent};
 
+/// Width of the import and export progress bar beside the roll title.
+const PROGRESS_WIDTH: f32 = 110.0;
+/// Width kept for the Stop button beside the progress bar.
+const STOP_WIDTH: f32 = 40.0;
+/// The roll title keeps this width in the smallest window while work runs.
+const MIN_TITLE_WIDTH: f32 = 80.0;
+/// Widest field for renaming the roll.
+const RENAME_WIDTH: f32 = 400.0;
+
+/// The roll name on one line. It ends in an ellipsis when it does not fit.
+fn name_label(name: &str) -> egui::Label {
+    let text = egui::RichText::new(name).family(style::bold()).strong();
+    egui::Label::new(text)
+        .truncate()
+        .sense(egui::Sense::click())
+}
+
 impl DucttapeApp {
     /// Subtitle under the roll name: status, or batch progress.
     fn subtitle(&self) -> String {
@@ -98,6 +115,13 @@ impl DucttapeApp {
 
         let mut chosen = None;
         let full = ui.max_rect();
+        let center_width = if self.workbench.is_cropping() {
+            420.0
+        } else {
+            330.0
+        };
+        let center =
+            egui::Rect::from_center_size(full.center(), egui::vec2(center_width, full.height()));
         ui.horizontal_centered(|ui| {
             if cfg!(target_os = "macos") && !self.full_screen {
                 ui.add_space(MACOS_WINDOW_CONTROLS_WIDTH);
@@ -114,9 +138,19 @@ impl DucttapeApp {
                 chosen = Some(Command::ToggleSidebar);
             }
             ui.add_space(4.0);
-            self.roll_title(ui);
-            if let Some(progress) = self.progress() {
-                ui.add(egui::ProgressBar::new(progress).desired_width(110.0));
+            let progress = self.progress();
+            let gap = ui.spacing().item_spacing.x;
+            let mut title_right = center.left() - gap;
+            if progress.is_some() {
+                title_right -= PROGRESS_WIDTH + gap;
+            }
+            if self.jobs.is_importing() {
+                title_right -= STOP_WIDTH + gap;
+            }
+            let title_width = title_right - ui.cursor().left();
+            self.roll_title(ui, title_width.max(MIN_TITLE_WIDTH));
+            if let Some(progress) = progress {
+                ui.add(egui::ProgressBar::new(progress).desired_width(PROGRESS_WIDTH));
             }
             if self.jobs.is_importing() && ui.small_button("Stop").clicked() {
                 self.jobs.stop_import();
@@ -124,13 +158,8 @@ impl DucttapeApp {
         });
 
         if self.workbench.is_cropping() {
-            ui.put(
-                egui::Rect::from_center_size(full.center(), egui::vec2(420.0, full.height())),
-                |ui: &mut egui::Ui| self.crop_toolbar(ui),
-            );
+            ui.put(center, |ui: &mut egui::Ui| self.crop_toolbar(ui));
         } else {
-            let center =
-                egui::Rect::from_center_size(full.center(), egui::vec2(330.0, full.height()));
             ui.put(center, |ui: &mut egui::Ui| {
                 ui.horizontal_centered(|ui| {
                     chosen = chosen.or(self.add_menu(ui));
@@ -223,12 +252,12 @@ impl DucttapeApp {
     }
 
     /// The roll name, renamed in place like a document title.
-    fn roll_title(&mut self, ui: &mut egui::Ui) {
+    fn roll_title(&mut self, ui: &mut egui::Ui, width: f32) {
         let subtitle = self.subtitle();
         let full = ui.max_rect();
         let rect = egui::Rect::from_min_size(
             egui::pos2(ui.cursor().left(), full.center().y - 16.0),
-            egui::vec2(200.0, 32.0),
+            egui::vec2(width, 32.0),
         );
         let builder = egui::UiBuilder::new()
             .max_rect(rect)
@@ -239,12 +268,17 @@ impl DucttapeApp {
                 Some(draft) => {
                     let response = ui.add(
                         egui::TextEdit::singleline(draft)
-                            .desired_width(180.0)
+                            .desired_width(RENAME_WIDTH)
                             .font(egui::TextStyle::Body),
                     );
                     response.request_focus();
                     let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    if escape || enter || response.lost_focus() {
+                        // The title takes the place and the id of the field;
+                        // with the focus it would be underlined.
+                        response.surrender_focus();
+                    }
                     if escape {
                         self.roll_title = None;
                     } else if enter || response.lost_focus() {
@@ -254,9 +288,8 @@ impl DucttapeApp {
                     }
                 }
                 None => {
-                    let name = egui::RichText::new(self.workbench.roll_name()).strong();
                     if ui
-                        .add(egui::Label::new(name).sense(egui::Sense::click()))
+                        .add(name_label(self.workbench.roll_name()))
                         .on_hover_text("Rename Roll")
                         .on_hover_cursor(egui::CursorIcon::Text)
                         .clicked()
@@ -379,5 +412,28 @@ impl DucttapeApp {
         icons::toolbar_button(ui, Icon::Crop, false, enabled, &self.tooltip(Command::Crop))
             .clicked()
             .then_some(Command::Crop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_roll_name_stays_on_one_line_and_is_cut_only_when_it_does_not_fit() {
+        let name = "20261202-christmas-market-schloss-charlottenburg-foma-400-medium-format";
+        let ctx = egui::Context::default();
+        style::apply(&ctx, style::Fonts::default());
+        for (width, elided) in [(200.0, true), (2000.0, false)] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(width);
+                let (_, galley, response) = name_label(name).layout_in_ui(ui);
+                assert_eq!(galley.rows.len(), 1);
+                assert_eq!(galley.elided, elided);
+                assert_eq!(galley.text(), name);
+                assert!(response.rect.width() <= width);
+            });
+            output.textures_delta.clear();
+        }
     }
 }
