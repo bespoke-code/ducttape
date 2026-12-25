@@ -83,6 +83,9 @@ impl MenuBar {
             "Edit",
             true,
             &[
+                &item(Command::Undo),
+                &item(Command::Redo),
+                &separator(),
                 &PredefinedMenuItem::cut(None),
                 &PredefinedMenuItem::copy(None),
                 &PredefinedMenuItem::paste(None),
@@ -194,6 +197,7 @@ fn shortcut(command: Command) -> Option<Accelerator> {
         egui::Key::N => Code::KeyN,
         egui::Key::G => Code::KeyG,
         egui::Key::S => Code::KeyS,
+        egui::Key::Z => Code::KeyZ,
         egui::Key::I => Code::KeyI,
         egui::Key::Comma => Code::Comma,
         egui::Key::Backspace => Code::Backspace,

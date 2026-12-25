@@ -254,6 +254,27 @@ impl Roll {
         self.name = UNTITLED_ROLL.to_owned();
     }
 
+    /// True when both have the same name, frames and panoramas.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.panoramas == other.panoramas
+            && self
+                .frames
+                .iter()
+                .map(|image| image.id)
+                .eq(other.frames.iter().map(|image| image.id))
+    }
+
+    /// Goes back to an earlier or later state of this roll. IDs given since
+    /// then are not given again.
+    pub fn restore(&mut self, state: Self) {
+        *self = Self {
+            next_id: self.next_id.max(state.next_id),
+            next_panorama: self.next_panorama.max(state.next_panorama),
+            ..state
+        };
+    }
+
     /// Panoramas in list order.
     pub fn panoramas(&self) -> &[Panorama] {
         &self.panoramas

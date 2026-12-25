@@ -17,6 +17,7 @@ mod config_saver;
 mod edits;
 mod export;
 mod file_panel;
+mod history;
 mod import;
 mod jobs;
 mod metadata;

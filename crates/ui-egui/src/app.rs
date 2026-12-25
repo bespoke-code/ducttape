@@ -105,6 +105,7 @@ impl eframe::App for DucttapeApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut polled = self.jobs.poll(&mut self.workbench);
         self.serve_agents(ctx, &mut polled);
+        self.settle(ctx);
         if polled.import_started && !self.workbench.holds_canvas() {
             self.close_arrange();
         }
@@ -139,8 +140,9 @@ impl eframe::App for DucttapeApp {
         }
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.menu.take() {
+            let typing = ctx.text_edit_focused();
             menu.update(
-                |command| self.can_run(command),
+                |command| self.can_run(command) || (typing && command.belongs_to_text()),
                 |command| self.menu_title(command),
             );
             self.menu = Some(menu);
@@ -222,10 +224,7 @@ impl eframe::App for DucttapeApp {
                 .show(ui, |ui| {
                     let view = self.workbench.roll_view();
                     let active = self.workbench.active_panorama();
-                    let shown = match self.workbench.preview_target() {
-                        PreviewTarget::Image(id) => Some(id),
-                        PreviewTarget::Stitched => None,
-                    };
+                    let shown = self.shown_frame();
                     let busy = self.workbench.is_busy();
                     let mut thumbnails = std::mem::take(&mut self.thumbnails);
                     let roll = self.workbench.roll();
@@ -274,7 +273,31 @@ impl eframe::App for DucttapeApp {
                     });
                 }
             });
+        if self.settle(&ctx) || ctx.input(ends_a_move) {
+            // The menus are already drawn without the new step, and a move
+            // that just ended becomes a step in the next frame.
+            ctx.request_repaint();
+        }
     }
+}
+
+const ARROWS: [egui::Key; 4] = [
+    egui::Key::ArrowLeft,
+    egui::Key::ArrowRight,
+    egui::Key::ArrowUp,
+    egui::Key::ArrowDown,
+];
+
+/// True while a drag or a held arrow key can move a slider, and in the frame
+/// of the release: the last move can come with it.
+fn moves_a_control(input: &egui::InputState) -> bool {
+    input.pointer.any_down()
+        || ARROWS.into_iter().any(|key| input.key_down(key))
+        || ends_a_move(input)
+}
+
+fn ends_a_move(input: &egui::InputState) -> bool {
+    input.pointer.any_released() || ARROWS.into_iter().any(|key| input.key_released(key))
 }
 
 fn load_thumbnail(ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
@@ -373,15 +396,21 @@ impl DucttapeApp {
         }
     }
 
-    /// Frames a Remove command acts on.
+    /// Frames a Remove command acts on: what the sidebar highlights, or the
+    /// photo on the canvas while the sidebar is hidden.
     pub(crate) fn removal_targets(&self) -> Vec<ImageId> {
-        if self.sidebar.selection.is_empty() {
-            match self.workbench.preview_target() {
-                PreviewTarget::Image(id) => vec![id],
-                PreviewTarget::Stitched => Vec::new(),
-            }
+        if self.show_sidebar {
+            self.workbench.removal_targets(&self.sidebar.selection)
         } else {
-            self.sidebar.selection.clone()
+            self.workbench
+                .removal_targets(self.shown_frame().as_slice())
+        }
+    }
+
+    fn shown_frame(&self) -> Option<ImageId> {
+        match self.workbench.preview_target() {
+            PreviewTarget::Image(id) => Some(id),
+            PreviewTarget::Stitched => None,
         }
     }
 
@@ -411,15 +440,32 @@ impl DucttapeApp {
     }
 
     pub(crate) fn remove(&mut self, frames: Vec<ImageId>) {
-        for id in frames {
-            if let Err(error) = self.workbench.remove_image(id) {
-                self.workbench.fail_stitch(error.to_string());
-                break;
-            }
-            self.thumbnails.remove(&id);
+        if let Err(error) = self.workbench.remove_frames(&frames) {
+            self.workbench.fail_stitch(error.to_string());
         }
-        self.sidebar.selection.clear();
+        self.follow_roll();
+    }
+
+    /// Drops what the window holds of the roll before a removal, undo or
+    /// redo, and marks the photo that is on the canvas now.
+    pub(crate) fn follow_roll(&mut self) {
+        let roll = self.workbench.roll();
+        self.thumbnails.retain(|id, _| roll.get(*id).is_some());
+        self.sidebar.select(self.shown_frame());
+        self.picker = None;
         self.close_arrange();
+    }
+
+    /// Makes a finished change one step to undo. A drag, a held arrow key
+    /// and typed text are finished only at their end.
+    pub(crate) fn settle(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.input(moves_a_control) || ctx.text_edit_focused() {
+            false
+        } else if self.jobs.is_idle(&self.workbench) {
+            self.workbench.settle()
+        } else {
+            self.workbench.settle_during_work()
+        }
     }
 
     pub(crate) fn group(&mut self, frames: Vec<ImageId>) {
@@ -643,5 +689,62 @@ impl DucttapeApp {
         if modal.inner || enter || modal.should_close() {
             self.workbench.acknowledge_error();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether a control can move, in a frame with each list of events.
+    fn moves(frames: Vec<Vec<egui::Event>>) -> Vec<bool> {
+        let ctx = egui::Context::default();
+        let mut moves = Vec::new();
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| moves.push(ui.input(moves_a_control)));
+            output.textures_delta.clear();
+        }
+        moves
+    }
+
+    #[test]
+    fn a_drag_ends_after_the_frame_of_its_release() {
+        let at = |x| egui::pos2(x, 10.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(at(30.0));
+        let frames = vec![
+            vec![egui::Event::PointerMoved(at(10.0))],
+            vec![button(at(10.0), true)],
+            vec![moved, button(at(30.0), false)],
+            vec![],
+        ];
+        assert_eq!(moves(frames), [false, true, true, false]);
+    }
+
+    #[test]
+    fn a_held_arrow_key_ends_after_the_frame_of_its_release() {
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let right = egui::Key::ArrowRight;
+        let frames = vec![
+            vec![key(right, true)],
+            vec![key(right, true), key(right, false)],
+            vec![key(egui::Key::Backspace, true)],
+        ];
+        assert_eq!(moves(frames), [true, true, false]);
     }
 }

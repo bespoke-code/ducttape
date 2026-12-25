@@ -20,6 +20,8 @@ pub(crate) enum Command {
     ExportPhoto,
     Settings,
     Quit,
+    Undo,
+    Redo,
     NewPanorama,
     Stitch,
     StitchAll,
@@ -37,7 +39,7 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 23] = [
         Self::NewRoll,
         Self::AddImages,
         Self::OpenFolder,
@@ -45,6 +47,8 @@ impl Command {
         Self::ExportPhoto,
         Self::Settings,
         Self::Quit,
+        Self::Undo,
+        Self::Redo,
         Self::NewPanorama,
         Self::Stitch,
         Self::StitchAll,
@@ -71,6 +75,8 @@ impl Command {
             Self::ExportPhoto => "export-photo",
             Self::Settings => "settings",
             Self::Quit => "quit",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
             Self::NewPanorama => "new-panorama",
             Self::Stitch => "stitch",
             Self::StitchAll => "stitch-all",
@@ -104,6 +110,8 @@ impl Command {
             Self::ExportPhoto => "Export Photo…",
             Self::Settings => "Settings…",
             Self::Quit => "Quit ducttape",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
             Self::NewPanorama => "New Panorama from Selection",
             Self::Stitch => "Stitch Panorama",
             Self::StitchAll => "Stitch All Panoramas",
@@ -135,6 +143,8 @@ impl Command {
             Self::ExportPhoto => (shift, Key::E),
             Self::Settings => (plain, Key::Comma),
             Self::Quit => (plain, Key::Q),
+            Self::Undo => (plain, Key::Z),
+            Self::Redo => (shift, Key::Z),
             Self::NewPanorama => (alt, Key::G),
             Self::Stitch => (plain, Key::R),
             Self::StitchAll => (alt, Key::R),
@@ -156,6 +166,30 @@ impl Command {
     fn conflicts_with_text(self) -> bool {
         matches!(self, Self::RemoveImage)
     }
+
+    /// Commands that a focused text field runs on its own text.
+    pub(crate) fn belongs_to_text(self) -> bool {
+        matches!(self, Self::Undo | Self::Redo)
+    }
+
+    /// The key press of the shortcut, for a text field that did not get it
+    /// because the menu bar or the shortcuts took it.
+    fn key_press(self) -> Option<egui::Event> {
+        let (modifiers, key) = self.shortcut()?;
+        let mac = cfg!(target_os = "macos");
+        Some(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                command: true,
+                mac_cmd: mac,
+                ctrl: !mac,
+                ..modifiers
+            },
+        })
+    }
 }
 
 pub(crate) fn shortcut_text(ctx: &egui::Context, command: Command) -> String {
@@ -168,6 +202,27 @@ pub(crate) fn shortcut_text(ctx: &egui::Context, command: Command) -> String {
             ))
         })
         .unwrap_or_default()
+}
+
+/// Presses of Backspace or Delete without a modifier. The menu bar cannot own
+/// these keys, because text fields need them. A held key counts once, so
+/// that it does not empty the roll.
+fn delete_presses(events: &[egui::Event]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Backspace | egui::Key::Delete,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+            )
+        })
+        .count()
 }
 
 impl DucttapeApp {
@@ -185,6 +240,8 @@ impl DucttapeApp {
             | Command::ZoomToFit
             | Command::ToggleSidebar
             | Command::ToggleInspector => true,
+            Command::Undo => self.history_is_free() && workbench.can_undo(),
+            Command::Redo => self.history_is_free() && workbench.can_redo(),
             Command::NewPanorama => workbench.can_group(&self.sidebar.selection),
             Command::Stitch => workbench.can_stitch(),
             Command::StitchAll => workbench.can_stitch_all(),
@@ -208,9 +265,12 @@ impl DucttapeApp {
     }
 
     pub(crate) fn run_command(&mut self, ctx: &egui::Context, command: Command) {
-        if !self.can_run(command)
-            || (command.conflicts_with_text() && ctx.egui_wants_keyboard_input())
-        {
+        if command.belongs_to_text() && ctx.text_edit_focused() {
+            ctx.input_mut(|input| input.events.extend(command.key_press()));
+            return;
+        }
+        self.settle(ctx);
+        if !self.can_run(command) || (command.conflicts_with_text() && ctx.text_edit_focused()) {
             return;
         }
         match command {
@@ -227,6 +287,14 @@ impl DucttapeApp {
             Command::ExportPhoto => self.request_file(FilePanelMode::SaveImage),
             Command::Settings => self.open_settings(self.settings_pane),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Undo => {
+                self.workbench.undo();
+                self.follow_roll();
+            }
+            Command::Redo => {
+                self.workbench.redo();
+                self.follow_roll();
+            }
             Command::NewPanorama => {
                 let frames = self.sidebar.selection.clone();
                 self.group(frames);
@@ -266,6 +334,15 @@ impl DucttapeApp {
     /// Commands chosen this frame. macOS delivers them through the menu bar,
     /// which owns the key equivalents; elsewhere they come from shortcuts.
     pub(crate) fn pending_commands(&mut self, ctx: &egui::Context) -> Vec<Command> {
+        let mut commands = self.shortcut_commands(ctx);
+        if !self.holds_delete_key(ctx) {
+            let presses = ctx.input(|input| delete_presses(&input.events));
+            commands.extend(std::iter::repeat_n(Command::RemoveImage, presses));
+        }
+        commands
+    }
+
+    fn shortcut_commands(&self, ctx: &egui::Context) -> Vec<Command> {
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
             return menu.take_commands();
@@ -297,7 +374,72 @@ impl DucttapeApp {
         })
     }
 
+    /// Rough Arrange, the sheets and the question of an agent are about the
+    /// roll as it is now, and a batch about the panoramas it started with.
+    fn history_is_free(&self) -> bool {
+        self.jobs.is_idle(&self.workbench)
+            && !self.dialog_open()
+            && !self.arrange_open
+            && self.agent.question().is_none()
+    }
+
+    /// True while the user works in something other than the roll, where
+    /// Delete must not remove photos.
+    fn holds_delete_key(&self, ctx: &egui::Context) -> bool {
+        self.dialog_open()
+            || self.settings_open
+            || self.arrange_open
+            || self.workbench.is_cropping()
+            || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|memory| memory.top_modal_layer().is_some())
+    }
+
     fn dialog_open(&self) -> bool {
         self.dialog.is_open() || self.export_sheet.is_open() || self.replace_alert.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Key, Modifiers};
+
+    fn press(key: Key, modifiers: Modifiers, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn a_text_field_gets_undo_and_redo_as_different_keys() {
+        for command in Command::ALL {
+            if !command.belongs_to_text() {
+                continue;
+            }
+            let Some(egui::Event::Key { key, modifiers, .. }) = command.key_press() else {
+                panic!("{command:?} has no key");
+            };
+            assert_eq!(key, Key::Z);
+            assert!(modifiers.matches_logically(Modifiers::COMMAND));
+            assert_eq!(modifiers.shift, command == Command::Redo);
+        }
+    }
+
+    #[test]
+    fn both_delete_keys_remove_once_per_press() {
+        let plain = Modifiers::NONE;
+        assert_eq!(delete_presses(&[press(Key::Backspace, plain, false)]), 1);
+        assert_eq!(delete_presses(&[press(Key::Delete, plain, false)]), 1);
+        let others = [
+            press(Key::Backspace, plain, true),
+            press(Key::Backspace, Modifiers::COMMAND, false),
+            press(Key::Delete, Modifiers::SHIFT, false),
+            press(Key::Enter, plain, false),
+        ];
+        assert_eq!(delete_presses(&others), 0);
     }
 }

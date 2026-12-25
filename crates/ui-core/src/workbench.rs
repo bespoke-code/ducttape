@@ -10,6 +10,7 @@ use stitch_domain::{
 };
 
 use crate::edits::CropSession;
+use crate::history::History;
 use crate::import::Import;
 use crate::metadata::Gear;
 use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
@@ -41,6 +42,7 @@ pub struct Workbench {
     /// Rough placements relative to the reference frame of their panorama.
     pub(crate) manual: HashMap<ImageId, Homography>,
     pub(crate) crop_session: Option<CropSession>,
+    pub(crate) history: History,
     pub(crate) show_edits: bool,
     pub(crate) preview_cache: RefCell<Option<PreviewCache>>,
     pub(crate) prepared_preview_cache: RefCell<Option<PreparedPreviewCache>>,
@@ -77,6 +79,7 @@ impl Workbench {
             gear: Gear::default(),
             manual: HashMap::new(),
             crop_session: None,
+            history: History::new(),
             show_edits: true,
             preview_cache: RefCell::new(None),
             prepared_preview_cache: RefCell::new(None),
@@ -267,6 +270,74 @@ impl Workbench {
         Ok(())
     }
 
+    /// The frames a Remove command acts on: the selected frames, else those
+    /// of the active panorama, else the frame on the canvas.
+    pub fn removal_targets(&self, selection: &[ImageId]) -> Vec<ImageId> {
+        if !selection.is_empty() {
+            return selection.to_vec();
+        }
+        if let Some(panorama) = self.active.and_then(|id| self.roll.panorama(id)) {
+            return panorama.frames().to_vec();
+        }
+        match self.preview_target {
+            PreviewTarget::Image(id) => vec![id],
+            PreviewTarget::Stitched => Vec::new(),
+        }
+    }
+
+    /// Removes frames and shows the photo next to them, so that the user can
+    /// go on from there.
+    pub fn remove_frames(&mut self, frames: &[ImageId]) -> CoreResult<()> {
+        self.ensure_idle()?;
+        let next = self.next_after_removal(frames);
+        for id in frames {
+            self.remove_image(*id)?;
+        }
+        match next {
+            Some(RollItem::Panorama(id)) => self.select_panorama(id),
+            Some(RollItem::Single(id)) => self.select_image(id),
+            None => Ok(()),
+        }
+    }
+
+    /// The photo to show once `removed` is gone. A neighbor in the same
+    /// panorama, or among the single photos, comes first, so that the
+    /// user stays with the photos they are removing.
+    fn next_after_removal(&self, removed: &[ImageId]) -> Option<RollItem> {
+        let groups: Vec<(Option<PanoramaId>, Vec<ImageId>)> = self
+            .roll
+            .panoramas()
+            .iter()
+            .map(|panorama| (Some(panorama.id()), panorama.frames().to_vec()))
+            .chain([(None, self.roll.singles())])
+            .collect();
+        let stays = |id: &&ImageId| !removed.contains(id);
+        let is_removed = |id: &ImageId| removed.contains(id);
+        let group = groups
+            .iter()
+            .rposition(|(_, frames)| frames.iter().any(is_removed))?;
+        let frames = &groups[group].1;
+        let last = frames.iter().rposition(is_removed)?;
+        let neighbor = frames
+            .get(last + 1)
+            .or_else(|| frames[..last].iter().rev().find(stays));
+        if let Some(id) = neighbor {
+            return Some(RollItem::Single(*id));
+        }
+        groups[group + 1..]
+            .iter()
+            .chain(groups[..group].iter().rev())
+            .find_map(|(panorama, frames)| {
+                let mut left = frames.iter().filter(stays);
+                let first = *left.next()?;
+                // A panorama with one frame left dissolves.
+                Some(match panorama {
+                    Some(id) if left.next().is_some() => RollItem::Panorama(*id),
+                    _ => RollItem::Single(first),
+                })
+            })
+    }
+
     /// Starts a new, empty roll.
     pub fn clear(&mut self) {
         if self.is_busy() {
@@ -454,6 +525,77 @@ mod tests {
     use crate::*;
     use crate::{DropEffect, DropTarget};
     use stitch_domain::MAX_PANORAMA_FRAMES;
+
+    #[test]
+    fn a_removal_takes_the_selection_or_the_whole_active_panorama() {
+        let repo = repo_with(4);
+        let mut workbench = Workbench::new();
+        assert!(workbench.removal_targets(&[]).is_empty());
+        add(&mut workbench, &repo, 4);
+        let ids = frame_ids(&workbench);
+        workbench.select_image(ids[3]).unwrap();
+        assert_eq!(workbench.removal_targets(&[]), [ids[3]]);
+
+        let panorama = workbench.group_frames(&ids[..3]).unwrap();
+        for stitched in [false, true] {
+            if stitched {
+                stitch_panorama(&mut workbench, panorama);
+            }
+            workbench.select_panorama(panorama).unwrap();
+            assert_eq!(workbench.removal_targets(&[]), ids[..3]);
+            assert_eq!(workbench.removal_targets(&ids[1..2]), ids[1..2]);
+        }
+        workbench.remove_frames(&ids[..3]).unwrap();
+        assert_eq!(frame_ids(&workbench), ids[3..]);
+        assert!(workbench.roll().panoramas().is_empty());
+    }
+
+    #[test]
+    fn removals_go_on_with_the_neighbor() {
+        let repo = repo_with(9);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 9);
+        let ids = frame_ids(&workbench);
+        workbench.group_frames(&ids[..3]).unwrap();
+        let second = workbench.group_frames(&ids[3..5]).unwrap();
+        let shown = |workbench: &Workbench| workbench.preview_target();
+
+        // Singles: the next one, and at the end the one before.
+        workbench.remove_frames(&ids[6..7]).unwrap();
+        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[7]));
+        workbench.remove_frames(&ids[8..9]).unwrap();
+        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[7]));
+
+        // In a panorama: a frame of it, also when it dissolves.
+        workbench.remove_frames(&ids[2..3]).unwrap();
+        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[1]));
+        workbench.remove_frames(&ids[1..2]).unwrap();
+        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[0]));
+        assert_eq!(workbench.roll().panoramas().len(), 1);
+
+        // The last single leaves the panorama, then nothing is left.
+        workbench.remove_frames(&[ids[0], ids[5], ids[7]]).unwrap();
+        assert_eq!(shown(&workbench), PreviewTarget::Stitched);
+        assert_eq!(workbench.active_panorama(), Some(second));
+        workbench.remove_frames(&ids[3..5]).unwrap();
+        assert!(workbench.roll().is_empty());
+        assert!(workbench.removal_targets(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_removed_panorama_leads_to_the_next_item() {
+        let repo = repo_with(5);
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 5);
+        let ids = frame_ids(&workbench);
+        workbench.group_frames(&ids[..2]).unwrap();
+        let second = workbench.group_frames(&ids[2..4]).unwrap();
+        workbench.remove_frames(&ids[..2]).unwrap();
+        assert_eq!(workbench.active_panorama(), Some(second));
+        assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
+        workbench.remove_frames(&ids[2..4]).unwrap();
+        assert_eq!(workbench.preview_target(), PreviewTarget::Image(ids[4]));
+    }
 
     #[test]
     fn roll_view_numbers_frames_and_names_panoramas() {
