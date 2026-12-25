@@ -481,11 +481,18 @@ mod tests {
         assert!(BilinearCompositor.composite(&[], &options(10, 10)).is_err());
     }
 
+    /// A curve that multiplies each channel, up to 255.
+    fn gain_curve(gain: [f32; 3]) -> stitch_domain::ColorCurve {
+        stitch_domain::ColorCurve::from_lut(
+            gain.map(|gain| std::array::from_fn(|level| (level as f32 * gain).round() as u8)),
+        )
+    }
+
     #[test]
     fn layer_color_curve_is_applied_before_blending() {
         let dim = RgbaImage::filled(4, 4, [100, 50, 25, 255]);
         let mut warp = layer(dim, Homography::identity());
-        warp.color = stitch_domain::ColorCurve::from_gain([2.0, 0.5, 1.0]);
+        warp.color = gain_curve([2.0, 0.5, 1.0]);
         let output = BilinearCompositor
             .composite(&[warp], &options(4, 4))
             .unwrap();

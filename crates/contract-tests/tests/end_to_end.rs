@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use stitch_application::{RollService, StitchService, SystemClock};
-use stitch_domain::{CoreError, ImageLocator, NoProgress, RgbaImage};
+use stitch_domain::{CoreError, CoreResult, ImageLocator, RgbaImage};
 use stitch_imaging::BilinearCompositor;
 use stitch_storage::PanoramaFiles;
 use stitch_testkit::fixtures::{textured_rgba, warp_rgba};
@@ -20,6 +20,16 @@ fn production_service() -> StitchService {
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),
     )
+}
+
+/// Stitches the active panorama on the calling thread.
+fn stitch_now(workbench: &mut Workbench, roll_service: &RollService) -> CoreResult<()> {
+    let job = workbench.begin_stitch()?;
+    let panorama = job
+        .run(&production_service(), roll_service, &|_| {})
+        .inspect_err(|error| workbench.fail_stitch_error(error))?;
+    workbench.finish_stitch(panorama);
+    Ok(())
 }
 
 /// Keeps panoramas in `cache`, as the app does.
@@ -72,9 +82,7 @@ fn stitches_overlapping_scans_through_the_workbench() {
         .unwrap();
     assert_eq!(workbench.roll().len(), 2);
 
-    workbench
-        .stitch_sync(&production_service(), &roll_service)
-        .unwrap();
+    stitch_now(&mut workbench, &roll_service).unwrap();
     let result = workbench.result().expect("a panorama must exist");
     assert!(
         result.scan.width() >= 700,
@@ -126,9 +134,7 @@ fn color_normalization_matches_exposure_between_frames() {
             ],
         )
         .unwrap();
-    workbench
-        .stitch_sync(&production_service(), &roll_service)
-        .unwrap();
+    stitch_now(&mut workbench, &roll_service).unwrap();
     let panorama = workbench.result().unwrap().scan.decode().unwrap();
 
     let mut output = [0u64; 3];
@@ -175,9 +181,7 @@ fn manual_placement_aligns_featureless_scans() {
         .unwrap();
     let right_id = workbench.roll().images()[1].id;
     workbench.set_manual_placement(right_id, stitch_domain::Homography::translation(60.0, 0.0));
-    workbench
-        .stitch_sync(&production_service(), &roll_service)
-        .unwrap();
+    stitch_now(&mut workbench, &roll_service).unwrap();
     let result = workbench.result().unwrap();
     assert_eq!((result.scan.width(), result.scan.height()), (180, 80));
     assert_eq!(
@@ -204,9 +208,7 @@ fn a_failed_stitch_reports_the_missing_overlap() {
             ],
         )
         .unwrap();
-    let error = workbench
-        .stitch_sync(&production_service(), &roll_service)
-        .unwrap_err();
+    let error = stitch_now(&mut workbench, &roll_service).unwrap_err();
     assert!(matches!(error, CoreError::NotEnoughOverlap(_)), "{error}");
     let panorama = workbench.active_panorama().unwrap();
     assert_eq!(
@@ -243,9 +245,7 @@ fn automatic_registration_wins_over_a_rough_placement() {
         right_id,
         stitch_domain::Homography::translation(3000.0, 900.0),
     );
-    workbench
-        .stitch_sync(&production_service(), &roll_service)
-        .unwrap();
+    stitch_now(&mut workbench, &roll_service).unwrap();
     let result = workbench.result().unwrap();
     assert_eq!((result.scan.width(), result.scan.height()), (760, 440));
 }
@@ -261,18 +261,18 @@ fn a_single_scan_is_a_photo_and_the_stitcher_passes_it_through() {
         .add_images(&roll_service, &[ImageLocator::new("single.png")])
         .unwrap();
     assert!(matches!(
-        workbench.stitch_sync(&production_service(), &roll_service),
+        stitch_now(&mut workbench, &roll_service),
         Err(CoreError::PanoramaSize { .. })
     ));
     assert!(workbench.roll().panoramas().is_empty());
 
     let result = production_service()
-        .stitch_with_rotations(
+        .stitch(
             workbench.roll().images(),
             &[],
             &[],
             workbench.options(),
-            &NoProgress,
+            &|_| {},
         )
         .unwrap();
     assert_eq!((result.image.width(), result.image.height()), (320, 240));
@@ -306,9 +306,7 @@ fn registers_a_rotated_scan() {
             ],
         )
         .unwrap();
-    workbench
-        .stitch_sync(&production_service(), &roll_service)
-        .unwrap();
+    stitch_now(&mut workbench, &roll_service).unwrap();
     let result = workbench.result().unwrap();
     assert!(result
         .diagnostics

@@ -95,7 +95,8 @@
     "contract-tests/real_scans": "Quality checks on real camera scans, when they are present.",
     "contract-tests/stitch_files": "Example program that stitches files from the command line.",
     "domain/change": "Partial changes of edits and metadata, checked against the allowed ranges.",
-    "domain/edit": "Photo edits: negative inversion, levels, curves, crop, flip and rotation, with the pixel math and the histogram.",
+    "domain/edit": "Photo edits: negative inversion, crop, flip and rotation, with the pixel math and the histogram.",
+    "domain/levels": "Levels and tone curves: their limits, and how points are set, added, moved and removed.",
     "domain/error": "The one error type that all layers share.",
     "domain/features": "Keypoints, descriptors and matches used to align frames.",
     "domain/format": "The file formats an export can use, and their extensions.",
@@ -347,16 +348,6 @@
       ],
       "text": "`ui-egui` imports domain files {ui-egui>domain} times and application files {ui-egui>application} times, but the UI core only {ui-egui>ui-core} times. These imports point inward, so they do no harm to the domain, but the written rule sends the UI through the UI core.",
       "fix": "Allow it in the rule, or re-export what the window needs from `ui-core`, as it already does for `PanoramaId`."
-    },
-    {
-      "group": "look",
-      "title": "One unused dependency",
-      "files": [
-        "app/main",
-        "app/mcp"
-      ],
-      "text": "The `app` manifest lists `stitch-domain`, but neither of its files uses it.",
-      "fix": "Remove the line."
     }
   ]
 }

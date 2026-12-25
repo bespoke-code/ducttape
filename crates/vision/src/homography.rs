@@ -510,7 +510,7 @@ mod tests {
                         orientation: 0.0,
                         response: 1.0,
                     },
-                    descriptor: Descriptor::from_slice(&[0.1; 128]).unwrap(),
+                    descriptor: Descriptor::from_array([0.1; 128]),
                 })
                 .collect(),
         )
@@ -553,7 +553,7 @@ mod tests {
                         orientation: 0.0,
                         response: 1.0,
                     },
-                    descriptor: Descriptor::from_slice(&[0.1; 128]).unwrap(),
+                    descriptor: Descriptor::from_array([0.1; 128]),
                 })
                 .collect(),
         );
@@ -568,7 +568,7 @@ mod tests {
                         orientation: 0.0,
                         response: 1.0,
                     },
-                    descriptor: Descriptor::from_slice(&[0.1; 128]).unwrap(),
+                    descriptor: Descriptor::from_array([0.1; 128]),
                 })
                 .collect(),
         );

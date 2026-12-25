@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value};
 use stitch_application::PhotoRef;
-use stitch_domain::CropSelection;
+use stitch_domain::{CropSelection, CurvePoint};
 
 pub(crate) type Parsed<T> = Result<T, String>;
 
@@ -110,6 +110,12 @@ impl Arguments {
             .transpose()
     }
 
+    pub(crate) fn points(&mut self, name: &str) -> Parsed<Option<Vec<CurvePoint>>> {
+        self.read(name, "a list of [x, y] points", |value| {
+            value.as_array()?.iter().map(point).collect()
+        })
+    }
+
     pub(crate) fn finish(self) -> Parsed<()> {
         match self.fields.keys().next() {
             Some(name) => Err(format!("{} has no field {name:?}", self.place)),
@@ -124,6 +130,16 @@ pub(crate) fn required<T>(name: &str, value: Option<T>) -> Parsed<T> {
 
 fn whole<T: TryFrom<u64>>(value: &Value) -> Option<T> {
     T::try_from(value.as_u64()?).ok()
+}
+
+fn point(value: &Value) -> Option<CurvePoint> {
+    let [x, y] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    Some(CurvePoint {
+        x: x.as_f64()? as f32,
+        y: y.as_f64()? as f32,
+    })
 }
 
 const PHOTO: &str = "{\"frame\": number} or {\"panorama\": id}";

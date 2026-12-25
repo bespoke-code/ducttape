@@ -67,7 +67,8 @@ pub enum RollRequest {
     ContactSheet {
         frames: Vec<usize>,
     },
-    /// Changes the tones and the crop of photos, all of them or none.
+    /// Changes the tones, the rotation, the flips and the crop of photos, all
+    /// of them or none.
     Adjust {
         photos: Vec<PhotoRef>,
         change: EditChange,

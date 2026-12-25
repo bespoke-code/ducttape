@@ -77,10 +77,6 @@ impl SiftExtractor {
             config: config.sanitized(),
         }
     }
-
-    pub fn config(&self) -> &SiftConfig {
-        &self.config
-    }
 }
 
 impl FeatureExtractor for SiftExtractor {
@@ -742,7 +738,9 @@ mod tests {
             assert!(feature.keypoint.x >= 0.0 && feature.keypoint.x < 320.0);
             assert!(feature.keypoint.y >= 0.0 && feature.keypoint.y < 240.0);
             assert!(feature.keypoint.scale > 0.0);
-            assert!(feature.descriptor.is_normalized(1e-3));
+            let mut descriptor = feature.descriptor;
+            let length = descriptor.normalize();
+            assert!((length - 1.0).abs() <= 1e-3, "{length}");
         }
     }
 

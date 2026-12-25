@@ -4,9 +4,10 @@
 
 use std::ops::RangeInclusive;
 
-use crate::edit::{
-    ChannelLevels, CropSelection, EditSettings, BLACK_RANGE, CONTRAST_RANGE, EXPOSURE_RANGE,
-    GAMMA_RANGE, MAX_TONE, MIN_LEVELS_SPAN,
+use crate::edit::{CropSelection, EditSettings, CONTRAST_RANGE, EXPOSURE_RANGE};
+use crate::levels::{
+    ChannelLevels, CurvePoint, Curves, ToneCurve, BLACK_RANGE, GAMMA_RANGE, MAX_TONE,
+    MIN_LEVELS_SPAN,
 };
 use crate::{CoreError, CoreResult, PhotoMetadata};
 
@@ -40,6 +41,32 @@ impl ChannelLevelsChange {
     }
 }
 
+/// New points for the tone curves. A list replaces all points of its curve,
+/// and an empty list makes the curve straight.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CurvesChange {
+    pub red: Option<Vec<CurvePoint>>,
+    pub green: Option<Vec<CurvePoint>>,
+    pub blue: Option<Vec<CurvePoint>>,
+    pub gray: Option<Vec<CurvePoint>>,
+}
+
+impl CurvesChange {
+    fn apply(&self, curves: &mut Curves) -> CoreResult<()> {
+        for (points, curve) in [
+            (&self.red, &mut curves.red),
+            (&self.green, &mut curves.green),
+            (&self.blue, &mut curves.blue),
+            (&self.gray, &mut curves.gray),
+        ] {
+            if let Some(points) = points {
+                *curve = ToneCurve::through(points.clone())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A change of the crop, in shares of the whole photo.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum CropChange {
@@ -49,7 +76,7 @@ pub enum CropChange {
     To(CropSelection),
 }
 
-/// A change of the tones.
+/// A change of the tones, the rotation and the flips.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditChange {
     pub invert: Option<bool>,
@@ -60,9 +87,16 @@ pub struct EditChange {
     pub green: ChannelLevelsChange,
     pub blue: ChannelLevelsChange,
     pub gray: ChannelLevelsChange,
+    pub curves: CurvesChange,
+    /// Turns of 90 degrees from how the viewer sees the photo now, before
+    /// new flips. More than 0 is clockwise.
+    pub quarter_turns: i32,
+    pub flip_horizontal: Option<bool>,
+    pub flip_vertical: Option<bool>,
 }
 
 impl EditChange {
+    /// The crop stays in the pixels of the old rotation and flips.
     pub fn apply(&self, edits: &EditSettings) -> CoreResult<EditSettings> {
         let mut changed = edits.clone();
         changed.invert = self.invert.unwrap_or(edits.invert);
@@ -73,6 +107,13 @@ impl EditChange {
         changed.levels.green = self.green.apply(edits.levels.green)?;
         changed.levels.blue = self.blue.apply(edits.levels.blue)?;
         changed.levels.gray = self.gray.apply(edits.levels.gray)?;
+        self.curves.apply(&mut changed.curves)?;
+        let turns = self.quarter_turns.rem_euclid(4);
+        if turns != 0 {
+            changed.set_view_rotation(edits.view_rotation() + 90.0 * turns as f32);
+        }
+        changed.flip_horizontal = self.flip_horizontal.unwrap_or(edits.flip_horizontal);
+        changed.flip_vertical = self.flip_vertical.unwrap_or(edits.flip_vertical);
         Ok(changed)
     }
 }
@@ -181,6 +222,80 @@ mod tests {
         let narrow = levels(None, Some(0.3), None).apply(&edits).unwrap();
         assert!(levels(Some(0.5), None, None).apply(&narrow).is_err());
         assert!(levels(Some(0.5), Some(0.9), None).apply(&narrow).is_ok());
+    }
+
+    #[test]
+    fn new_points_replace_the_curve_and_no_points_make_it_straight() {
+        let point = |x, y| CurvePoint { x, y };
+        let bend = |points: &[CurvePoint]| EditChange {
+            curves: CurvesChange {
+                gray: Some(points.to_vec()),
+                ..CurvesChange::default()
+            },
+            ..EditChange::default()
+        };
+        let ends = [point(0.0, 0.0), point(1.0, 1.0)];
+        let first = [ends[1], point(0.25, 0.2), ends[0]];
+        let bent = bend(&first).apply(&EditSettings::default()).unwrap();
+        assert_eq!(bent.curves.gray.points(), [ends[0], first[1], ends[1]]);
+        assert_eq!(EditChange::default().apply(&bent).as_ref(), Ok(&bent));
+
+        let second = [ends[0], point(0.5, 0.6), point(0.7, 0.8), ends[1]];
+        let again = bend(&second).apply(&bent).unwrap();
+        assert_eq!(again.curves.gray.points(), second);
+        assert_eq!(bend(&[]).apply(&again), Ok(EditSettings::default()));
+
+        for wrong in [
+            vec![ends[0]],
+            vec![ends[0], point(0.5, 0.5)],
+            vec![point(0.5, 0.5), ends[1]],
+            vec![ends[0], point(0.5, 1.1), ends[1]],
+            vec![ends[0], point(0.5, f32::NAN), ends[1]],
+            vec![ends[0], point(0.5, 0.4), point(0.5, 0.6), ends[1]],
+        ] {
+            assert!(bend(&wrong).apply(&bent).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn quarter_turns_add_to_the_rotation_that_the_viewer_sees() {
+        let turned = |edits: &EditSettings, quarter_turns| {
+            let change = EditChange {
+                quarter_turns,
+                ..EditChange::default()
+            };
+            change.apply(edits).unwrap()
+        };
+        for flip_vertical in [false, true] {
+            let mut edits = EditSettings {
+                flip_vertical,
+                ..EditSettings::default()
+            };
+            // Straightened by hand before.
+            edits.set_view_rotation(2.0);
+            for (turns, expected) in [(1, 92.0), (2, 182.0), (-1, 272.0), (5, 92.0)] {
+                let after = turned(&edits, turns);
+                assert_eq!(after.view_rotation(), expected, "{turns} {flip_vertical}");
+                assert_eq!(after.flip_vertical, flip_vertical);
+            }
+            assert_eq!(turned(&edits, 4), edits);
+            assert_eq!(turned(&turned(&edits, 1), -1), edits);
+        }
+    }
+
+    #[test]
+    fn a_new_flip_mirrors_the_turned_photo() {
+        let change = EditChange {
+            quarter_turns: 1,
+            flip_horizontal: Some(true),
+            ..EditChange::default()
+        };
+        let expected = EditSettings {
+            rotation: 90.0,
+            flip_horizontal: true,
+            ..EditSettings::default()
+        };
+        assert_eq!(change.apply(&EditSettings::default()), Ok(expected));
     }
 
     #[test]

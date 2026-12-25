@@ -61,7 +61,9 @@ pub fn feature_extractor_contract(extractor: &dyn FeatureExtractor) {
         assert!(keypoint.y >= -1.0 && keypoint.y <= image.height() as f32 + 1.0);
         assert!(keypoint.scale > 0.0 && keypoint.scale.is_finite());
         assert!(keypoint.orientation.is_finite());
-        assert!(feature.descriptor.is_normalized(1e-2));
+        let mut descriptor = feature.descriptor;
+        let length = descriptor.normalize();
+        assert!((length - 1.0).abs() <= 1e-2, "{length}");
         assert!(feature.descriptor.values.iter().all(|v| v.is_finite()));
     }
 
@@ -218,7 +220,7 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
                 name: "toned".to_owned(),
                 image: Arc::new(RgbaImage::filled(8, 8, [100, 50, 25, 255])),
                 homography: Homography::identity(),
-                color: ColorCurve::from_gain([2.0, 0.5, 1.0]),
+                color: gain_curve([2.0, 0.5, 1.0]),
             }],
             &WarpOptions {
                 canvas_width: 8,
@@ -254,4 +256,11 @@ pub fn terminal_command_contract(command: &dyn TerminalCommand) {
         command.unlink().unwrap();
         assert_eq!(command.status(), Ok(CommandStatus::Missing));
     }
+}
+
+/// A curve that multiplies each channel, up to 255.
+fn gain_curve(gain: [f32; 3]) -> ColorCurve {
+    ColorCurve::from_lut(
+        gain.map(|gain| std::array::from_fn(|level| (level as f32 * gain).round() as u8)),
+    )
 }

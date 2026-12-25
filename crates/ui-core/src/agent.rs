@@ -16,7 +16,7 @@ use stitch_application::{
 };
 use stitch_domain::{
     CoreError, CropChange, CropSelection, EditChange, EditSettings, ImageId, MetadataChange,
-    PanoramaId, PhotoEncoder, RollItem, SaveFormat, SaveOptions, DEFAULT_JPEG_QUALITY,
+    PanoramaId, PhotoEncoder, RgbaImage, RollItem, SaveFormat, SaveOptions, DEFAULT_JPEG_QUALITY,
     JPEG_QUALITIES, MIN_CROP_SIZE,
 };
 
@@ -518,14 +518,21 @@ impl Desk<'_> {
         let items = self.photos(photos)?;
         let mut changed = Vec::with_capacity(items.len());
         for item in &items {
-            let mut settings = change.apply(&self.workbench.photo_edits(*item))?;
+            let old = self.workbench.photo_edits(*item);
+            let mut settings = change.apply(&old)?;
+            let size = self.workbench.photo_size(*item);
             match crop {
-                CropChange::Keep => {}
+                CropChange::Keep if settings.same_orientation(&old) => {}
+                CropChange::Keep => {
+                    settings.crop = size.and_then(|size| old.crop_oriented_like(&settings, size));
+                }
                 CropChange::Remove => settings.crop = None,
                 CropChange::To(selection) => {
                     selection.checked()?;
-                    let size = self.workbench.photo_oriented_size(*item);
-                    let crop = size.and_then(|size| selection.to_crop(size));
+                    let crop = size.and_then(|(width, height)| {
+                        let rotation = settings.rotation;
+                        selection.to_crop(RgbaImage::rotated_dimensions(width, height, rotation))
+                    });
                     settings.crop = Some(crop.ok_or_else(|| {
                         Refusal::Invalid(format!(
                             "A side of the crop is shorter than {MIN_CROP_SIZE} pixels."
@@ -538,6 +545,8 @@ impl Desk<'_> {
         let mut adjusted = Vec::with_capacity(items.len());
         for ((photo, item), settings) in photos.iter().zip(&items).zip(changed) {
             let before = self.edits(*item);
+            // A new rotation drops the crop, so the crop comes in a second step.
+            self.workbench.update_photo_edits(*item, settings.clone());
             self.workbench.update_photo_edits(*item, settings);
             adjusted.push(Adjusted {
                 photo: *photo,
@@ -744,7 +753,7 @@ mod tests {
 
     use stitch_application::{ContactSheet, PhotoView, RollApi, RollService, StitchService};
     use stitch_application::{StitchState, SystemClock};
-    use stitch_domain::{CoreResult, RgbaImage};
+    use stitch_domain::CoreResult;
     use stitch_testkit::{
         InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
     };
@@ -1023,6 +1032,61 @@ mod tests {
         let state = window.state(LOOK);
         assert_eq!(state.frames[1].edits.crop, None);
         assert_eq!(state.frames[1].edits.settings.exposure, 0.5);
+    }
+
+    #[test]
+    fn a_turned_or_flipped_photo_keeps_the_content_of_its_crop() {
+        let mut window = window(2);
+        window
+            .adjust(EditChange::default(), CropChange::To(HALF))
+            .unwrap();
+        let crop = |window: &mut Window| window.state(LOOK).frames[0].edits.crop;
+
+        let flip = EditChange {
+            flip_horizontal: Some(true),
+            ..EditChange::default()
+        };
+        let right = CropSelection {
+            left: 0.5,
+            right: 1.0,
+            ..HALF
+        };
+        // The same flip twice is one flip.
+        for _ in 0..2 {
+            window.adjust(flip.clone(), CropChange::Keep).unwrap();
+            assert_eq!(crop(&mut window), Some(right));
+        }
+
+        // Turned one by one, so the second turn starts from a turned photo.
+        let turn = EditChange {
+            quarter_turns: 1,
+            ..EditChange::default()
+        };
+        let bottom = CropSelection {
+            left: 0.0,
+            top: 0.5,
+            right: 1.0,
+            bottom: 1.0,
+        };
+        for expected in [bottom, HALF] {
+            window.adjust(turn.clone(), CropChange::Keep).unwrap();
+            assert_eq!(crop(&mut window), Some(expected));
+        }
+        let settings = window.state(LOOK).frames[0].edits.settings.clone();
+        assert_eq!(settings.rotation, 180.0);
+        assert!(settings.flip_horizontal && !settings.flip_vertical);
+    }
+
+    #[test]
+    fn a_crop_given_with_a_rotation_is_in_the_turned_photo() {
+        let mut window = window(2);
+        let turn = EditChange {
+            quarter_turns: 1,
+            ..EditChange::default()
+        };
+        window.adjust(turn, CropChange::To(HALF)).unwrap();
+        // The scan is 40×30, so 30×40 after the turn.
+        assert_eq!(window.view(view(PhotoRef::Frame(1))).size, (15, 40));
     }
 
     #[test]

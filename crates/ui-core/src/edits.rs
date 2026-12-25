@@ -173,7 +173,8 @@ impl Workbench {
         }
     }
 
-    fn photo_size(&self, photo: RollItem) -> Option<(u32, u32)> {
+    /// Full pixel size of a photo before the rotation.
+    pub(crate) fn photo_size(&self, photo: RollItem) -> Option<(u32, u32)> {
         self.scan_of(photo)
             .map(|scan| (scan.width(), scan.height()))
     }

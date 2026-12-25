@@ -23,7 +23,7 @@ fn main() {
     let mut roll = Roll::new();
     roll_service.add_images(&mut roll, &inputs).unwrap();
     let result = stitch_service
-        .stitch(roll.images(), &StitchOptions::default(), &|_| {})
+        .stitch(roll.images(), &[], &[], &StitchOptions::default(), &|_| {})
         .unwrap();
     println!(
         "{}x{} placements={} pairs={:?}",

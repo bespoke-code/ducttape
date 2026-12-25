@@ -26,6 +26,16 @@ pub(crate) fn stitch_service() -> StitchService {
     )
 }
 
+/// Stitches the active panorama on the calling thread.
+pub(crate) fn stitch_now(workbench: &mut Workbench, service: &RollService) -> CoreResult<()> {
+    let job = workbench.begin_stitch()?;
+    let panorama = job
+        .run(&stitch_service(), service, &|_| {})
+        .inspect_err(|error| workbench.fail_stitch_error(error))?;
+    workbench.finish_stitch(panorama);
+    Ok(())
+}
+
 pub(crate) fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, ImageId) {
     let repo = Arc::new(MemoryRepo::default());
     repo.images.lock().unwrap().insert(

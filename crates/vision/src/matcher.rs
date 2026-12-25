@@ -132,7 +132,7 @@ mod tests {
                 orientation: 0.0,
                 response: 1.0,
             },
-            descriptor: Descriptor::from_slice(&[value; 128]).unwrap(),
+            descriptor: Descriptor::from_array([value; 128]),
         }
     }
 

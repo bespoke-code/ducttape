@@ -1,7 +1,10 @@
 //! The inspector: Adjust, Info and Stitch tabs.
 
 use eframe::egui;
-use stitch_domain::{EditSettings, StitchOptions, TonePoint};
+use stitch_domain::{
+    EditSettings, StitchOptions, ToneChannel, TonePoint, BLACK_RANGE, CONTRAST_RANGE,
+    EXPOSURE_RANGE, GAMMA_RANGE, WHITE_RANGE,
+};
 use stitch_ui_core::StitchState;
 
 use crate::app::DucttapeApp;
@@ -18,17 +21,7 @@ pub(crate) enum Picker {
     Tone(TonePoint),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LevelChannel {
-    Red,
-    Green,
-    Blue,
-    Gray,
-}
-
 /// Smallest useful adjustment for each tone control.
-const EXPOSURE_RANGE: f32 = 6.0;
-
 const EXPOSURE_STEP: f64 = 0.01;
 
 const CONTRAST_STEP: f64 = 0.005;
@@ -196,15 +189,7 @@ impl DucttapeApp {
                     .on_hover_text("Reset the black and white levels")
                     .clicked()
                 {
-                    for levels in [
-                        &mut edits.levels.red,
-                        &mut edits.levels.green,
-                        &mut edits.levels.blue,
-                        &mut edits.levels.gray,
-                    ] {
-                        levels.black = 0.0;
-                        levels.white = 1.0;
-                    }
+                    edits.levels.reset_range();
                     changed = true;
                 }
             });
@@ -212,7 +197,7 @@ impl DucttapeApp {
                 ui,
                 "Exposure",
                 &mut edits.exposure,
-                -EXPOSURE_RANGE..=EXPOSURE_RANGE,
+                EXPOSURE_RANGE,
                 2,
                 EXPOSURE_STEP,
             );
@@ -220,7 +205,7 @@ impl DucttapeApp {
                 ui,
                 "Contrast",
                 &mut edits.contrast,
-                -1.0..=1.0,
+                CONTRAST_RANGE,
                 3,
                 CONTRAST_STEP,
             );
@@ -549,21 +534,16 @@ impl DucttapeApp {
     fn tone_controls(&mut self, ui: &mut egui::Ui, edits: &mut EditSettings) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.level_channel, LevelChannel::Red, "R");
-            ui.selectable_value(&mut self.level_channel, LevelChannel::Green, "G");
-            ui.selectable_value(&mut self.level_channel, LevelChannel::Blue, "B");
-            ui.selectable_value(&mut self.level_channel, LevelChannel::Gray, "Gray");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Red, "R");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Green, "G");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Blue, "B");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Gray, "Gray");
         });
 
-        let levels = match self.level_channel {
-            LevelChannel::Red => &mut edits.levels.red,
-            LevelChannel::Green => &mut edits.levels.green,
-            LevelChannel::Blue => &mut edits.levels.blue,
-            LevelChannel::Gray => &mut edits.levels.gray,
-        };
+        let levels = edits.levels.channel_mut(self.level_channel);
         changed |= ui
             .add(
-                egui::Slider::new(&mut levels.black, 0.0..=0.9)
+                egui::Slider::new(&mut levels.black, BLACK_RANGE)
                     .text("Black")
                     .fixed_decimals(3)
                     .step_by(LEVEL_STEP)
@@ -573,7 +553,7 @@ impl DucttapeApp {
             .changed();
         changed |= ui
             .add(
-                egui::Slider::new(&mut levels.white, 0.1..=1.0)
+                egui::Slider::new(&mut levels.white, WHITE_RANGE)
                     .text("White")
                     .fixed_decimals(3)
                     .step_by(LEVEL_STEP)
@@ -583,7 +563,8 @@ impl DucttapeApp {
             .changed();
         changed |= ui
             .add(
-                egui::Slider::new(&mut levels.gamma, 0.1..=4.0)
+                egui::Slider::new(&mut levels.gamma, GAMMA_RANGE)
+                    .logarithmic(true)
                     .text("Gamma")
                     .fixed_decimals(3)
                     .step_by(GAMMA_STEP)
@@ -592,12 +573,7 @@ impl DucttapeApp {
             .on_hover_text("Arrow keys move 0.001. Drag or type the value for fine control.")
             .changed();
 
-        let curve = match self.level_channel {
-            LevelChannel::Red => &mut edits.curves.red,
-            LevelChannel::Green => &mut edits.curves.green,
-            LevelChannel::Blue => &mut edits.curves.blue,
-            LevelChannel::Gray => &mut edits.curves.gray,
-        };
+        let curve = edits.curves.channel_mut(self.level_channel);
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Tone curve");
@@ -607,10 +583,10 @@ impl DucttapeApp {
             }
         });
         let color = match self.level_channel {
-            LevelChannel::Red => egui::Color32::from_rgb(230, 90, 90),
-            LevelChannel::Green => egui::Color32::from_rgb(90, 220, 120),
-            LevelChannel::Blue => egui::Color32::from_rgb(100, 150, 240),
-            LevelChannel::Gray => egui::Color32::from_gray(210),
+            ToneChannel::Red => egui::Color32::from_rgb(230, 90, 90),
+            ToneChannel::Green => egui::Color32::from_rgb(90, 220, 120),
+            ToneChannel::Blue => egui::Color32::from_rgb(100, 150, 240),
+            ToneChannel::Gray => egui::Color32::from_gray(210),
         };
         changed |= curve_editor(ui, curve, &mut self.curve_drag, color);
         ui.weak("Click adds a point. Drag moves it. Right-click removes an inner point.");

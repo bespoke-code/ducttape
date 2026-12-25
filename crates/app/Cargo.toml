@@ -13,7 +13,6 @@ name = "ducttape"
 path = "src/main.rs"
 
 [dependencies]
-stitch-domain.workspace = true
 stitch-application.workspace = true
 stitch-vision.workspace = true
 stitch-imaging.workspace = true

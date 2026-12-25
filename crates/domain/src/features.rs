@@ -1,7 +1,5 @@
 //! Scale-space features used for image registration.
 
-use crate::error::{CoreError, CoreResult};
-
 pub const DESCRIPTOR_LEN: usize = 128;
 
 /// A localized interest point in source image coordinates.
@@ -30,22 +28,6 @@ impl Descriptor {
         Self { values }
     }
 
-    pub fn from_slice(values: &[f32]) -> CoreResult<Self> {
-        if values.len() != DESCRIPTOR_LEN {
-            return Err(CoreError::FeatureExtraction(format!(
-                "a descriptor must contain {DESCRIPTOR_LEN} values, got {}",
-                values.len()
-            )));
-        }
-        let mut array = [0.0; DESCRIPTOR_LEN];
-        array.copy_from_slice(values);
-        Ok(Self { values: array })
-    }
-
-    pub fn as_slice(&self) -> &[f32] {
-        &self.values
-    }
-
     /// L2 normalization is the SIFT contract. Returns the norm before
     /// normalization so callers can reject degenerate descriptors.
     pub fn normalize(&mut self) -> f32 {
@@ -56,22 +38,6 @@ impl Descriptor {
             }
         }
         norm
-    }
-
-    pub fn squared_distance(&self, other: &Self) -> f32 {
-        self.values
-            .iter()
-            .zip(other.values.iter())
-            .map(|(a, b)| {
-                let d = a - b;
-                d * d
-            })
-            .sum()
-    }
-
-    pub fn is_normalized(&self, tolerance: f32) -> bool {
-        let norm = self.values.iter().map(|v| v * v).sum::<f32>().sqrt();
-        (norm - 1.0).abs() <= tolerance || norm <= f32::EPSILON
     }
 }
 
@@ -138,20 +104,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalization_is_unit_length() {
-        let mut descriptor = Descriptor::from_slice(&[3.0; DESCRIPTOR_LEN]).unwrap();
-        descriptor.normalize();
-        assert!(descriptor.is_normalized(1e-5));
-    }
-
-    #[test]
-    fn distance_of_identical_descriptors_is_zero() {
-        let d = Descriptor::from_slice(&[0.5; DESCRIPTOR_LEN]).unwrap();
-        assert_eq!(d.squared_distance(&d), 0.0);
-    }
-
-    #[test]
-    fn rejects_wrong_descriptor_size() {
-        assert!(Descriptor::from_slice(&[0.0; 12]).is_err());
+    fn normalization_gives_unit_length_and_returns_the_old_one() {
+        let mut descriptor = Descriptor::from_array([3.0; DESCRIPTOR_LEN]);
+        let before = descriptor.normalize();
+        assert!((before - 3.0 * (DESCRIPTOR_LEN as f32).sqrt()).abs() < 1e-3);
+        assert!((descriptor.normalize() - 1.0).abs() < 1e-5);
     }
 }
