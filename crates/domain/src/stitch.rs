@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::edit::normalized_rotation;
 use crate::geometry::{Homography, Point};
+use crate::ids::ImageId;
 use crate::image::RgbaImage;
-use crate::roll::ImageId;
 
 /// Tunable parameters for the whole registration/compositing pipeline.
 #[derive(Clone, Debug, PartialEq)]

@@ -8,7 +8,7 @@ use stitch_application::{RollService, StitchService, SystemClock};
 use stitch_domain::edit::Flip;
 use stitch_domain::{
     CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
-    PhotoMetadata, RgbaImage, SaveOptions, Scan, StitchResult,
+    PhotoMetadata, RgbaImage, RollList, SaveOptions, Scan, StitchResult,
 };
 use stitch_testkit::{
     InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
@@ -257,6 +257,37 @@ pub(crate) fn small_panorama() -> StitchResult {
 /// The unedited preview of the photo on the canvas.
 pub(crate) fn shown_unedited(workbench: &Workbench) -> Option<PreviewInfo> {
     workbench.unedited_preview(workbench.shown_photo()?)
+}
+
+pub(crate) fn frame(id: u64) -> FrameRow {
+    FrameRow {
+        id: ImageId(id),
+        number: id as usize,
+        file_name: format!("scan_{id}.tif"),
+        monochrome: false,
+    }
+}
+
+/// A panorama of the frames 1 and 2, then the single photos 3 and 4.
+pub(crate) fn small_view() -> RollView {
+    let mut list = RollList::new(ids(&[1, 2, 3, 4]));
+    list.group(&ids(&[1, 2])).unwrap();
+    RollView {
+        name: "Roll 12".to_owned(),
+        list,
+        panoramas: vec![PanoramaRow {
+            id: PanoramaId(1),
+            name: "FSC_001".to_owned(),
+            named: false,
+            frames: vec![frame(1), frame(2)],
+            state: StitchState::NotStitched,
+        }],
+        singles: vec![frame(3), frame(4)],
+    }
+}
+
+pub(crate) fn ids(values: &[u64]) -> Vec<ImageId> {
+    values.iter().map(|v| ImageId(*v)).collect()
 }
 
 /// Turns the shown photo to `degrees` as the viewer sees it.

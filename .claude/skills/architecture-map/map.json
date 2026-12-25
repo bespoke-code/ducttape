@@ -109,7 +109,9 @@
     "domain/naming": "Names of exported files and folders, and natural name order.",
     "domain/ports": "The traits that adapters implement: image files, folders, panorama store, JPEG encoder, terminal command, vision steps, clock and progress.",
     "domain/quality": "Measures how sharp an image is, so blending can prefer sharp pixels.",
-    "domain/roll": "The film roll: its frames, their numbers and the panoramas they form.",
+    "domain/ids": "The stable identifiers of frames and panoramas.",
+    "domain/roll": "The film roll: its name, its frames with their numbers, and the names of its files.",
+    "domain/roll_list": "The list of a roll: which frames form a panorama, which stay single, and their order.",
     "domain/scan": "A scan that stays on disk and is decoded when needed, plus the shared preview cache.",
     "domain/stitch": "Stitch options, stages, placements and results.",
     "imaging/cache": "Creates the temporary cache folder and deletes it on exit or panic.",
@@ -135,6 +137,7 @@
     "ui-core/command_setup": "Shows the state of the “ducttape” command and runs its installation in the background.",
     "ui-core/commands": "Says which roll commands can run now, so menus and buttons agree.",
     "ui-core/config_saver": "Saves changed settings on a background thread.",
+    "ui-core/drag_and_drop": "Decides what a drop in the sidebar does: group frames, add them to a panorama or change the order.",
     "ui-core/edits": "Applies edits to the selected frame or panorama.",
     "ui-core/export": "Lists the files of a roll export and writes them.",
     "ui-core/file_panel": "State of an Open or Save panel: folder, entries, highlight and history.",
@@ -228,15 +231,14 @@
     },
     {
       "group": "cycles",
-      "title": "Domain: four files",
+      "title": "Domain: three files",
       "cycle": [
         "domain/ports",
         "domain/roll",
-        "domain/scan",
-        "domain/stitch"
+        "domain/scan"
       ],
-      "text": "`ports`, `roll`, `scan` and `stitch` need each other. The cause is small: `ImageId` and `ImageLocator` are defined in `roll.rs`, which itself imports `ports` and `scan`.",
-      "fix": "Move those two types to a file of their own. That breaks the whole cycle."
+      "text": "`ports`, `roll` and `scan` need each other. The cause is small: `ImageLocator` is defined in `roll.rs`, which itself imports `ports` and `scan`.",
+      "fix": "Move `ImageLocator` to a file of its own. That breaks the whole cycle."
     },
     {
       "group": "cycles",

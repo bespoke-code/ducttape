@@ -15,9 +15,7 @@ use crate::import::Import;
 use crate::metadata::Gear;
 use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
 use crate::stitching::{PanoramaWork, StitchedPanorama};
-use crate::view::{
-    DropEffect, DropTarget, FrameRow, PanoramaRow, PreviewTarget, RollView, WorkbenchStatus,
-};
+use crate::view::{FrameRow, PanoramaRow, PreviewTarget, RollView, WorkbenchStatus};
 
 /// The UI-agnostic application state machine.
 #[derive(Clone, Debug)]
@@ -136,6 +134,7 @@ impl Workbench {
     pub fn roll_view(&self) -> RollView {
         RollView {
             name: self.roll.name().to_owned(),
+            list: self.roll.list().clone(),
             panoramas: self
                 .roll
                 .panoramas()
@@ -154,6 +153,7 @@ impl Workbench {
                 .collect(),
             singles: self
                 .roll
+                .list()
                 .singles()
                 .into_iter()
                 .filter_map(|id| self.frame_row(id))
@@ -201,7 +201,7 @@ impl Workbench {
     pub fn group_frames(&mut self, frames: &[ImageId]) -> CoreResult<PanoramaId> {
         self.ensure_idle()?;
         let references = self.references();
-        let (id, changed) = self.roll.group(frames)?;
+        let (id, changed) = self.roll.list_mut().group(frames)?;
         self.after_roll_change(&references, &changed);
         if !self.canvas_held {
             self.active = Some(id);
@@ -214,7 +214,7 @@ impl Workbench {
     pub fn add_to_panorama(&mut self, frames: &[ImageId], target: PanoramaId) -> CoreResult<()> {
         self.ensure_idle()?;
         let references = self.references();
-        let changed = self.roll.add_to_panorama(frames, target)?;
+        let changed = self.roll.list_mut().add_to_panorama(frames, target)?;
         self.after_roll_change(&references, &changed);
         Ok(())
     }
@@ -223,22 +223,45 @@ impl Workbench {
     pub fn make_single(&mut self, frames: &[ImageId]) -> CoreResult<()> {
         self.ensure_idle()?;
         let references = self.references();
-        let changed = self.roll.make_single(frames)?;
+        let changed = self.roll.list_mut().make_single(frames)?;
         self.after_roll_change(&references, &changed);
+        Ok(())
+    }
+
+    /// Moves a panorama before a list entry, or to the end of the list.
+    pub fn move_panorama(&mut self, id: PanoramaId, before: Option<RollItem>) -> CoreResult<()> {
+        self.ensure_idle()?;
+        self.roll.list_mut().move_panorama(id, before)?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    /// Moves frames before a list entry, or to the end of the list, as single
+    /// photos.
+    pub fn move_singles(&mut self, frames: &[ImageId], before: Option<RollItem>) -> CoreResult<()> {
+        self.ensure_idle()?;
+        let references = self.references();
+        let changed = self.roll.list_mut().move_singles(frames, before)?;
+        if changed.is_empty() {
+            // Only the order is new, so the canvas stays as it is.
+            self.bump_revision();
+        } else {
+            self.after_roll_change(&references, &changed);
+        }
         Ok(())
     }
 
     pub fn ungroup(&mut self, id: PanoramaId) -> CoreResult<()> {
         self.ensure_idle()?;
         let references = self.references();
-        self.roll.ungroup(id)?;
+        self.roll.list_mut().ungroup(id)?;
         self.after_roll_change(&references, &[id]);
         Ok(())
     }
 
     /// Names a panorama. A blank name brings back its default name.
     pub fn rename_panorama(&mut self, id: PanoramaId, name: &str) {
-        if self.roll.rename_panorama(id, name).is_ok() {
+        if self.roll.list_mut().rename_panorama(id, name).is_ok() {
             self.bump_revision();
         }
     }
@@ -301,15 +324,20 @@ impl Workbench {
     }
 
     /// The photo to show once `removed` is gone. A neighbor in the same
-    /// panorama, or among the single photos, comes first, so that the
-    /// user stays with the photos they are removing.
+    /// panorama comes first, then the next one in the list.
     fn next_after_removal(&self, removed: &[ImageId]) -> Option<RollItem> {
         let groups: Vec<(Option<PanoramaId>, Vec<ImageId>)> = self
             .roll
-            .panoramas()
-            .iter()
-            .map(|panorama| (Some(panorama.id()), panorama.frames().to_vec()))
-            .chain([(None, self.roll.singles())])
+            .list()
+            .items()
+            .into_iter()
+            .filter_map(|item| match item {
+                RollItem::Panorama(id) => {
+                    let panorama = self.roll.panorama(id)?;
+                    Some((Some(id), panorama.frames().to_vec()))
+                }
+                RollItem::Single(id) => Some((None, vec![id])),
+            })
             .collect();
         let stays = |id: &&ImageId| !removed.contains(id);
         let is_removed = |id: &ImageId| removed.contains(id);
@@ -483,27 +511,6 @@ impl Workbench {
     pub(crate) fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
-
-    /// Applies a sidebar drop of `dragged` frames on `target`. A new
-    /// panorama becomes active. Returns what the drop did.
-    pub fn drop_frames(
-        &mut self,
-        target: DropTarget,
-        dragged: &[ImageId],
-    ) -> CoreResult<Option<DropEffect>> {
-        let Some(effect) = self.roll_view().drop_effect(target, dragged) else {
-            return Ok(None);
-        };
-        match &effect {
-            DropEffect::NewPanorama(frames) => {
-                let id = self.group_frames(frames)?;
-                self.select_panorama(id)?;
-            }
-            DropEffect::AddToPanorama(frames, id) => self.add_to_panorama(frames, *id)?,
-            DropEffect::MakeSingle(frames) => self.make_single(frames)?,
-        }
-        Ok(Some(effect))
-    }
 }
 
 pub(crate) fn plural(count: usize) -> &'static str {
@@ -523,7 +530,6 @@ mod tests {
 
     use crate::fixtures::*;
     use crate::*;
-    use crate::{DropEffect, DropTarget};
     use stitch_domain::MAX_PANORAMA_FRAMES;
 
     #[test]
@@ -848,69 +854,5 @@ mod tests {
             .collect();
         workbench.add_images(&service, &rest).unwrap();
         assert_eq!(workbench.roll().len(), MAX_PANORAMA_FRAMES);
-    }
-
-    #[test]
-    fn a_drop_on_a_single_photo_makes_an_active_panorama() {
-        let repo = repo_with(3);
-        let mut workbench = Workbench::new();
-        add(&mut workbench, &repo, 3);
-        let ids = frame_ids(&workbench);
-        let effect = workbench
-            .drop_frames(DropTarget::Single(ids[2]), &[ids[0]])
-            .unwrap();
-        assert_eq!(effect, Some(DropEffect::NewPanorama(vec![ids[2], ids[0]])));
-        let id = workbench.active_panorama().unwrap();
-        // The panorama keeps its frames in roll order.
-        assert_eq!(
-            workbench.roll().panorama(id).unwrap().frames(),
-            [ids[0], ids[2]]
-        );
-        assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
-    }
-
-    #[test]
-    fn drops_add_to_a_panorama_and_take_frames_out() {
-        let repo = repo_with(3);
-        let mut workbench = Workbench::new();
-        add(&mut workbench, &repo, 3);
-        let ids = frame_ids(&workbench);
-        let id = workbench.group_frames(&ids[..2]).unwrap();
-        assert_eq!(
-            workbench
-                .drop_frames(DropTarget::Panorama(id), &[ids[2]])
-                .unwrap(),
-            Some(DropEffect::AddToPanorama(vec![ids[2]], id))
-        );
-        assert_eq!(workbench.roll().panorama(id).unwrap().frames(), ids);
-        assert_eq!(
-            workbench
-                .drop_frames(DropTarget::Singles, &[ids[1]])
-                .unwrap(),
-            Some(DropEffect::MakeSingle(vec![ids[1]]))
-        );
-        assert_eq!(workbench.roll().singles(), [ids[1]]);
-        let before = workbench.roll_view();
-        assert_eq!(
-            workbench
-                .drop_frames(DropTarget::Panorama(id), &[ids[0]])
-                .unwrap(),
-            None
-        );
-        assert_eq!(workbench.roll_view(), before);
-    }
-
-    #[test]
-    fn a_drop_waits_for_the_stitch() {
-        let repo = repo_with(3);
-        let mut workbench = Workbench::new();
-        add(&mut workbench, &repo, 3);
-        let ids = frame_ids(&workbench);
-        workbench.group_frames(&ids[..2]).unwrap();
-        workbench.begin_stitch().unwrap();
-        assert!(matches!(
-            workbench.drop_frames(DropTarget::Single(ids[2]), &[ids[0]]),
-            Err(CoreError::Busy)
-        ));
     }
 }

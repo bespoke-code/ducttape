@@ -5,24 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::{CoreError, CoreResult};
+use crate::ids::{ImageId, PanoramaId};
 use crate::image::RgbaImage;
 use crate::metadata::PhotoMetadata;
 use crate::naming::{self, UNTITLED_ROLL};
 use crate::ports::LoadedImage;
+use crate::roll_list::{Panorama, RollItem, RollList};
 use crate::scan::Scan;
-
-/// Most frames stitched into one panorama.
-pub const MAX_PANORAMA_FRAMES: usize = 16;
-
-/// Stable identifier of a frame inside a roll.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ImageId(pub u64);
-
-impl std::fmt::Display for ImageId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "#{}", self.0)
-    }
-}
 
 /// A UI- and platform-neutral reference to an image.
 ///
@@ -117,52 +106,15 @@ impl LoadedFrame {
     }
 }
 
-/// Stable identifier of a panorama inside a roll.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PanoramaId(pub u64);
-
-/// Frames of the roll that are stitched into one photo.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Panorama {
-    id: PanoramaId,
-    name: Option<String>,
-    frames: Vec<ImageId>,
-}
-
-impl Panorama {
-    pub fn id(&self) -> PanoramaId {
-        self.id
-    }
-
-    /// The name the user gave, if any.
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-
-    /// Frames in roll order. The first frame is the stitch reference.
-    pub fn frames(&self) -> &[ImageId] {
-        &self.frames
-    }
-}
-
-/// One entry of the roll in list order: panoramas first, then single photos.
-/// Its position, counted from 1, is its rank.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RollItem {
-    Panorama(PanoramaId),
-    Single(ImageId),
-}
-
 /// One film roll: its frames in import order, numbered from 1, grouped into
-/// panoramas or kept as single photos.
+/// panoramas or kept as single photos. The user orders the list of panoramas
+/// and single photos; that does not change the frame numbers.
 #[derive(Clone, Debug)]
 pub struct Roll {
     name: String,
     frames: Vec<SourceImage>,
-    /// Sorted by their first frame, so the list follows the roll.
-    panoramas: Vec<Panorama>,
+    list: RollList,
     next_id: u64,
-    next_panorama: u64,
 }
 
 impl Default for Roll {
@@ -176,9 +128,8 @@ impl Roll {
         Self {
             name: UNTITLED_ROLL.to_owned(),
             frames: Vec::new(),
-            panoramas: Vec::new(),
+            list: RollList::new(Vec::new()),
             next_id: 1,
-            next_panorama: 1,
         }
     }
 
@@ -228,6 +179,7 @@ impl Roll {
     pub fn add_loaded(&mut self, loaded: LoadedFrame) -> ImageId {
         let id = ImageId(self.next_id);
         self.next_id += 1;
+        self.list.push(id);
         self.frames.push(SourceImage {
             id,
             name: loaded.name,
@@ -242,22 +194,21 @@ impl Roll {
     /// Removes a frame from the roll and from its panorama.
     pub fn remove(&mut self, id: ImageId) -> CoreResult<SourceImage> {
         let index = self.position(id).ok_or(CoreError::UnknownImage(id.0))?;
-        self.detach(&[id]);
-        self.tidy();
+        self.list.remove(id);
         Ok(self.frames.remove(index))
     }
 
     /// Empties the roll and gives it the untitled name.
     pub fn clear(&mut self) {
         self.frames.clear();
-        self.panoramas.clear();
+        self.list.clear();
         self.name = UNTITLED_ROLL.to_owned();
     }
 
-    /// True when both have the same name, frames and panoramas.
+    /// True when both have the same name, frames, panoramas and list order.
     pub fn same_content(&self, other: &Self) -> bool {
         self.name == other.name
-            && self.panoramas == other.panoramas
+            && self.list.same_content(&other.list)
             && self
                 .frames
                 .iter()
@@ -268,204 +219,59 @@ impl Roll {
     /// Goes back to an earlier or later state of this roll. IDs given since
     /// then are not given again.
     pub fn restore(&mut self, state: Self) {
-        *self = Self {
-            next_id: self.next_id.max(state.next_id),
-            next_panorama: self.next_panorama.max(state.next_panorama),
-            ..state
-        };
+        self.list.restore(state.list);
+        self.name = state.name;
+        self.frames = state.frames;
+        self.next_id = self.next_id.max(state.next_id);
+    }
+
+    pub fn list(&self) -> &RollList {
+        &self.list
+    }
+
+    /// Groups, names and orders the frames.
+    pub fn list_mut(&mut self) -> &mut RollList {
+        &mut self.list
     }
 
     /// Panoramas in list order.
     pub fn panoramas(&self) -> &[Panorama] {
-        &self.panoramas
+        self.list.panoramas()
     }
 
     pub fn panorama(&self, id: PanoramaId) -> Option<&Panorama> {
-        self.panoramas.iter().find(|panorama| panorama.id == id)
+        self.list.panorama(id)
     }
 
     /// The panorama a frame belongs to.
     pub fn panorama_of(&self, frame: ImageId) -> Option<PanoramaId> {
-        self.panoramas
-            .iter()
-            .find(|panorama| panorama.frames.contains(&frame))
-            .map(|panorama| panorama.id)
-    }
-
-    /// Frames that are not part of a panorama, in roll order.
-    pub fn singles(&self) -> Vec<ImageId> {
-        self.frames
-            .iter()
-            .map(|image| image.id)
-            .filter(|id| self.panorama_of(*id).is_none())
-            .collect()
-    }
-
-    /// Panoramas, then single photos.
-    pub fn items(&self) -> Vec<RollItem> {
-        self.panoramas
-            .iter()
-            .map(|panorama| RollItem::Panorama(panorama.id))
-            .chain(self.singles().into_iter().map(RollItem::Single))
-            .collect()
-    }
-
-    /// Rank of a roll item, counted from 1.
-    pub fn rank(&self, item: RollItem) -> Option<usize> {
-        self.items()
-            .iter()
-            .position(|candidate| *candidate == item)
-            .map(|index| index + 1)
+        self.list.panorama_of(frame)
     }
 
     /// The user's name of a panorama, or `FSC_` and its rank.
     pub fn panorama_name(&self, id: PanoramaId) -> Option<String> {
         let panorama = self.panorama(id)?;
-        Some(match &panorama.name {
-            Some(name) => name.clone(),
-            None => naming::default_name(self.rank(RollItem::Panorama(id))?),
+        Some(match panorama.name() {
+            Some(name) => name.to_owned(),
+            None => naming::default_name(self.list.rank(RollItem::Panorama(id))?),
         })
     }
 
     /// Export file name of every roll item, in list order.
     pub fn file_names(&self, extension: &str) -> Vec<(RollItem, String)> {
-        self.items()
+        self.list
+            .items()
             .into_iter()
             .enumerate()
             .map(|(index, item)| {
                 let name = match item {
-                    RollItem::Panorama(id) => self.panorama(id).and_then(|p| p.name.clone()),
+                    RollItem::Panorama(id) => self.panorama(id).and_then(Panorama::name),
                     RollItem::Single(_) => None,
                 };
-                let stem = naming::file_stem(index + 1, name.as_deref());
+                let stem = naming::file_stem(index + 1, name);
                 (item, format!("{stem}.{extension}"))
             })
             .collect()
-    }
-
-    /// Groups frames into a new panorama. Frames leave the panorama they were
-    /// part of. Returns the new panorama and every other changed panorama.
-    pub fn group(&mut self, frames: &[ImageId]) -> CoreResult<(PanoramaId, Vec<PanoramaId>)> {
-        let frames = self.known(frames)?;
-        if !(2..=MAX_PANORAMA_FRAMES).contains(&frames.len()) {
-            return Err(CoreError::PanoramaSize {
-                max: MAX_PANORAMA_FRAMES,
-            });
-        }
-        let changed = self.detach(&frames);
-        let id = PanoramaId(self.next_panorama);
-        self.next_panorama += 1;
-        self.panoramas.push(Panorama {
-            id,
-            name: None,
-            frames,
-        });
-        self.tidy();
-        Ok((id, changed))
-    }
-
-    /// Adds frames to a panorama; they leave the panorama they were part of.
-    /// Returns every changed panorama.
-    pub fn add_to_panorama(
-        &mut self,
-        frames: &[ImageId],
-        target: PanoramaId,
-    ) -> CoreResult<Vec<PanoramaId>> {
-        let current = self
-            .panorama(target)
-            .ok_or(CoreError::UnknownPanorama(target.0))?
-            .frames
-            .clone();
-        let moving: Vec<ImageId> = self
-            .known(frames)?
-            .into_iter()
-            .filter(|frame| !current.contains(frame))
-            .collect();
-        if moving.is_empty() {
-            return Ok(Vec::new());
-        }
-        if current.len() + moving.len() > MAX_PANORAMA_FRAMES {
-            return Err(CoreError::PanoramaSize {
-                max: MAX_PANORAMA_FRAMES,
-            });
-        }
-        let mut changed = self.detach(&moving);
-        if let Some(panorama) = self.panoramas.iter_mut().find(|p| p.id == target) {
-            panorama.frames.extend(moving);
-        }
-        changed.push(target);
-        self.tidy();
-        Ok(changed)
-    }
-
-    /// Takes frames out of their panoramas, so they become single photos.
-    /// A panorama left with one frame turns into a single photo too.
-    pub fn make_single(&mut self, frames: &[ImageId]) -> CoreResult<Vec<PanoramaId>> {
-        let frames = self.known(frames)?;
-        let changed = self.detach(&frames);
-        self.tidy();
-        Ok(changed)
-    }
-
-    /// Turns every frame of a panorama into a single photo.
-    pub fn ungroup(&mut self, id: PanoramaId) -> CoreResult<()> {
-        let frames = self
-            .panorama(id)
-            .ok_or(CoreError::UnknownPanorama(id.0))?
-            .frames
-            .clone();
-        self.make_single(&frames).map(|_| ())
-    }
-
-    /// Names a panorama. A blank name brings back its default name.
-    pub fn rename_panorama(&mut self, id: PanoramaId, name: &str) -> CoreResult<()> {
-        let panorama = self
-            .panoramas
-            .iter_mut()
-            .find(|panorama| panorama.id == id)
-            .ok_or(CoreError::UnknownPanorama(id.0))?;
-        let name = name.trim();
-        panorama.name = (!name.is_empty()).then(|| name.to_owned());
-        Ok(())
-    }
-
-    /// Known frames in roll order, without duplicates.
-    fn known(&self, frames: &[ImageId]) -> CoreResult<Vec<ImageId>> {
-        if let Some(unknown) = frames.iter().find(|id| self.get(**id).is_none()) {
-            return Err(CoreError::UnknownImage(unknown.0));
-        }
-        Ok(self
-            .frames
-            .iter()
-            .map(|image| image.id)
-            .filter(|id| frames.contains(id))
-            .collect())
-    }
-
-    /// Removes frames from their panoramas and returns the changed ones.
-    fn detach(&mut self, frames: &[ImageId]) -> Vec<PanoramaId> {
-        let mut changed = Vec::new();
-        for panorama in &mut self.panoramas {
-            let before = panorama.frames.len();
-            panorama.frames.retain(|frame| !frames.contains(frame));
-            if panorama.frames.len() != before {
-                changed.push(panorama.id);
-            }
-        }
-        changed
-    }
-
-    /// Dissolves panoramas with fewer than two frames and keeps frames and
-    /// panoramas in roll order.
-    fn tidy(&mut self) {
-        self.panoramas.retain(|panorama| panorama.frames.len() >= 2);
-        let order: Vec<ImageId> = self.frames.iter().map(|image| image.id).collect();
-        let position = |id: &ImageId| order.iter().position(|o| o == id).unwrap_or(usize::MAX);
-        for panorama in &mut self.panoramas {
-            panorama.frames.sort_by_key(position);
-        }
-        self.panoramas
-            .sort_by_key(|panorama| panorama.frames.first().map(position).unwrap_or(usize::MAX));
     }
 }
 
@@ -497,84 +303,53 @@ mod tests {
         let (roll, ids) = roll_of(3);
         assert_eq!(roll.frame_number(ids[0]), Some(1));
         assert_eq!(roll.frame_number(ids[2]), Some(3));
-        assert_eq!(roll.singles(), ids);
+        assert_eq!(roll.list().singles(), ids);
     }
 
     #[test]
-    fn a_roll_has_no_frame_limit_but_a_panorama_has() {
-        let (mut roll, ids) = roll_of(MAX_PANORAMA_FRAMES + 20);
-        assert_eq!(roll.len(), MAX_PANORAMA_FRAMES + 20);
-        assert_eq!(
-            roll.group(&ids[..=MAX_PANORAMA_FRAMES]),
-            Err(CoreError::PanoramaSize {
-                max: MAX_PANORAMA_FRAMES
-            })
-        );
-        let (id, _) = roll.group(&ids[..MAX_PANORAMA_FRAMES]).unwrap();
-        assert_eq!(
-            roll.add_to_panorama(&ids[MAX_PANORAMA_FRAMES..=MAX_PANORAMA_FRAMES], id),
-            Err(CoreError::PanoramaSize {
-                max: MAX_PANORAMA_FRAMES
-            })
-        );
-    }
-
-    #[test]
-    fn grouping_moves_frames_and_dissolves_a_panorama_of_one() {
-        let (mut roll, ids) = roll_of(5);
-        let (first, _) = roll.group(&[ids[1], ids[0]]).unwrap();
-        assert_eq!(roll.panorama(first).unwrap().frames(), &[ids[0], ids[1]]);
-        let (second, changed) = roll.group(&[ids[1], ids[2]]).unwrap();
-        assert_eq!(changed, vec![first]);
-        assert!(roll.panorama(first).is_none());
-        assert_eq!(roll.panorama_of(ids[0]), None);
-        assert_eq!(roll.panorama_of(ids[2]), Some(second));
-        assert!(roll.group(&[ids[3]]).is_err());
-    }
-
-    #[test]
-    fn frames_move_between_panoramas_and_back_to_singles() {
+    fn moved_items_change_the_names_but_not_the_frame_numbers() {
+        use RollItem::{Panorama, Single};
         let (mut roll, ids) = roll_of(6);
-        let (a, _) = roll.group(&[ids[0], ids[1], ids[2]]).unwrap();
-        let (b, _) = roll.group(&[ids[3], ids[4]]).unwrap();
-        let changed = roll.add_to_panorama(&[ids[2]], b).unwrap();
-        assert_eq!(changed, vec![a, b]);
+        let (a, _) = roll.list_mut().group(&ids[0..2]).unwrap();
+        let (b, _) = roll.list_mut().group(&ids[3..5]).unwrap();
+        roll.list_mut().rename_panorama(b, "Harbor").unwrap();
+        roll.list_mut().move_panorama(b, Some(Panorama(a))).unwrap();
+        roll.list_mut()
+            .move_singles(&[ids[5]], Some(Panorama(a)))
+            .unwrap();
+        let names = roll.file_names("jpg");
         assert_eq!(
-            roll.panorama(b).unwrap().frames(),
-            &[ids[2], ids[3], ids[4]]
-        );
-        roll.make_single(&[ids[1]]).unwrap();
-        assert!(roll.panorama(a).is_none());
-        assert_eq!(roll.singles(), vec![ids[0], ids[1], ids[5]]);
-        roll.ungroup(b).unwrap();
-        assert!(roll.panoramas().is_empty());
-    }
-
-    #[test]
-    fn panoramas_follow_the_roll_order_and_rank_before_singles() {
-        let (mut roll, ids) = roll_of(6);
-        let (late, _) = roll.group(&[ids[3], ids[4]]).unwrap();
-        let (early, _) = roll.group(&[ids[0], ids[1]]).unwrap();
-        assert_eq!(
-            roll.items(),
-            vec![
-                RollItem::Panorama(early),
-                RollItem::Panorama(late),
-                RollItem::Single(ids[2]),
-                RollItem::Single(ids[5]),
+            names,
+            [
+                (Panorama(b), "FSC_001_Harbor.jpg".to_owned()),
+                (Single(ids[5]), "FSC_002.jpg".to_owned()),
+                (Panorama(a), "FSC_003.jpg".to_owned()),
+                (Single(ids[2]), "FSC_004.jpg".to_owned()),
             ]
         );
-        assert_eq!(roll.panorama_name(late).as_deref(), Some("FSC_002"));
+        assert_eq!(roll.panorama_name(a).as_deref(), Some("FSC_003"));
+        assert_eq!(roll.panoramas()[0].id(), b);
+        assert_eq!(roll.frame_number(ids[5]), Some(6));
+
+        roll.list_mut().move_panorama(b, None).unwrap();
+        assert_eq!(roll.list().rank(Panorama(b)), Some(4));
+        let state = roll.clone();
+        roll.list_mut().move_panorama(b, Some(Panorama(b))).unwrap();
+        assert!(roll.same_content(&state));
+        roll.list_mut()
+            .move_panorama(b, Some(Single(ids[2])))
+            .unwrap();
+        assert!(!roll.same_content(&state));
     }
 
     #[test]
     fn file_names_keep_the_rank_of_unnamed_items() {
         let (mut roll, ids) = roll_of(7);
-        let (a, _) = roll.group(&[ids[0], ids[1]]).unwrap();
-        roll.group(&[ids[2], ids[3]]).unwrap();
-        let (c, _) = roll.group(&[ids[4], ids[5]]).unwrap();
-        roll.rename_panorama(a, "Lake at Dusk").unwrap();
-        roll.rename_panorama(c, "Harbor").unwrap();
+        let (a, _) = roll.list_mut().group(&[ids[0], ids[1]]).unwrap();
+        roll.list_mut().group(&[ids[2], ids[3]]).unwrap();
+        let (c, _) = roll.list_mut().group(&[ids[4], ids[5]]).unwrap();
+        roll.list_mut().rename_panorama(a, "Lake at Dusk").unwrap();
+        roll.list_mut().rename_panorama(c, "Harbor").unwrap();
         let names: Vec<String> = roll.file_names("jpg").into_iter().map(|(_, n)| n).collect();
         assert_eq!(
             names,
@@ -585,14 +360,14 @@ mod tests {
                 "FSC_004.jpg"
             ]
         );
-        roll.rename_panorama(a, " ").unwrap();
+        roll.list_mut().rename_panorama(a, " ").unwrap();
         assert_eq!(roll.panorama_name(a).as_deref(), Some("FSC_001"));
     }
 
     #[test]
     fn removing_a_frame_leaves_its_panorama_and_renumbers_later_frames() {
         let (mut roll, ids) = roll_of(3);
-        let (p, _) = roll.group(&[ids[0], ids[1]]).unwrap();
+        let (p, _) = roll.list_mut().group(&[ids[0], ids[1]]).unwrap();
         roll.remove(ids[0]).unwrap();
         assert!(roll.panorama(p).is_none());
         assert_eq!(roll.frame_number(ids[2]), Some(2));
