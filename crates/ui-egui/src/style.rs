@@ -214,23 +214,37 @@ pub(crate) fn menu(style: &mut egui::Style) {
 pub struct Fonts {
     /// The font of the interface.
     pub interface: Option<Vec<u8>>,
+    /// Its bold face, if that is a separate file.
+    pub bold: Option<Vec<u8>>,
     /// A fallback for the arrows and key symbols.
     pub symbols: Option<Vec<u8>>,
 }
 
+/// The font family of bold text. `RichText::strong` changes only the color.
+pub(crate) fn bold() -> FontFamily {
+    FontFamily::Name("bold".into())
+}
+
 fn install_fonts(ctx: &egui::Context, files: Fonts) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut changed = false;
+    let mut bold_chain = fonts.families[&FontFamily::Proportional].clone();
     if let Some(bytes) = files.interface {
-        fonts.font_data.insert(
-            "system".to_owned(),
-            egui::FontData::from_owned(bytes).into(),
-        );
+        let regular = egui::FontData::from_owned(bytes);
+        // Without a bold file, the interface font is variable.
+        let mut bold = files
+            .bold
+            .map_or_else(|| regular.clone(), egui::FontData::from_owned);
+        bold.tweak.coords.push(b"wght", 700.0);
+        fonts.font_data.insert("system".to_owned(), regular.into());
+        fonts
+            .font_data
+            .insert("system-bold".to_owned(), bold.into());
         if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
             family.insert(0, "system".to_owned());
         }
-        changed = true;
+        bold_chain.insert(0, "system-bold".to_owned());
     }
+    fonts.families.insert(bold(), bold_chain);
     if let Some(bytes) = files.symbols {
         fonts.font_data.insert(
             "symbols".to_owned(),
@@ -239,9 +253,31 @@ fn install_fonts(ctx: &egui::Context, files: Fonts) {
         for family in fonts.families.values_mut() {
             family.push("symbols".to_owned());
         }
-        changed = true;
     }
-    if changed {
-        ctx.set_fonts(fonts);
+    ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_text_uses_the_bold_weight_of_a_variable_interface_font() {
+        let bundled = egui::FontDefinitions::default();
+        let name = &bundled.families[&FontFamily::Proportional][0];
+        let fonts = Fonts {
+            interface: Some(bundled.font_data[name].bytes().to_vec()),
+            ..Fonts::default()
+        };
+        let ctx = egui::Context::default();
+        apply(&ctx, fonts);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        let installed = ctx.fonts(|fonts| fonts.definitions().clone());
+        let face = |family: &FontFamily| &installed.font_data[&installed.families[family][0]];
+        let weight = egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]);
+        assert_eq!(face(&bold()).tweak.coords, weight);
+        assert_ne!(face(&FontFamily::Proportional).tweak.coords, weight);
     }
 }

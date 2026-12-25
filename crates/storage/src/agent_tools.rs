@@ -240,7 +240,6 @@ fn run(program: Option<&Path>, arguments: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use stitch_application::{ensure_registered, Registration};
 
@@ -255,8 +254,16 @@ mod tests {
         let program = folder.join("tool");
         let calls = folder.join("calls");
         let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display());
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // A shell writes the file: a child process that another test starts at
+        // the same time would hold a copy of a file open for writing here,
+        // and Linux does not run a program that is open for writing.
+        let written = Command::new("/bin/sh")
+            .args(["-c", r#"printf %s "$1" > "$2" && chmod 755 "$2""#, "sh"])
+            .arg(&script)
+            .arg(&program)
+            .status()
+            .unwrap();
+        assert!(written.success());
         let read = move || {
             let calls = fs::read_to_string(&calls).unwrap_or_default();
             calls.lines().map(str::to_owned).collect()

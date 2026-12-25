@@ -111,8 +111,16 @@ fn main() -> ExitCode {
     );
 
     let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
-    let SystemFonts { interface, symbols } = SystemFonts::load();
-    let fonts = Fonts { interface, symbols };
+    let SystemFonts {
+        interface,
+        bold,
+        symbols,
+    } = SystemFonts::load();
+    let fonts = Fonts {
+        interface,
+        bold,
+        symbols,
+    };
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("ducttape")
