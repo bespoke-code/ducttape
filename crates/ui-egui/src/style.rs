@@ -256,3 +256,28 @@ fn install_fonts(ctx: &egui::Context, files: Fonts) {
     }
     ctx.set_fonts(fonts);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_text_uses_the_bold_weight_of_a_variable_interface_font() {
+        let bundled = egui::FontDefinitions::default();
+        let name = &bundled.families[&FontFamily::Proportional][0];
+        let fonts = Fonts {
+            interface: Some(bundled.font_data[name].bytes().to_vec()),
+            ..Fonts::default()
+        };
+        let ctx = egui::Context::default();
+        apply(&ctx, fonts);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        let installed = ctx.fonts(|fonts| fonts.definitions().clone());
+        let face = |family: &FontFamily| &installed.font_data[&installed.families[family][0]];
+        let weight = egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]);
+        assert_eq!(face(&bold()).tweak.coords, weight);
+        assert_ne!(face(&FontFamily::Proportional).tweak.coords, weight);
+    }
+}

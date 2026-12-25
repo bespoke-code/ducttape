@@ -14,14 +14,29 @@ use crate::native;
 use crate::style;
 use crate::widgets::{plural, prominent};
 
-/// Width of the import and export progress bar beside the roll title.
+/// Widest progress bar beside the roll title.
 const PROGRESS_WIDTH: f32 = 110.0;
+/// A narrower progress bar is only a dot and is left out.
+const MIN_PROGRESS_WIDTH: f32 = 48.0;
 /// Width kept for the Stop button beside the progress bar.
-const STOP_WIDTH: f32 = 40.0;
+const STOP_WIDTH: f32 = 48.0;
 /// The roll title keeps this width in the smallest window while work runs.
 const MIN_TITLE_WIDTH: f32 = 80.0;
 /// Widest field for renaming the roll.
 const RENAME_WIDTH: f32 = 400.0;
+
+/// Widths of the roll title and the progress bar in the `free` space left of
+/// the center tools. The progress bar shrinks before the title does,
+/// and has no width when it does not fit.
+fn title_and_progress(free: f32, gap: f32, progress: bool, stop: bool) -> (f32, f32) {
+    let free = if stop { free - STOP_WIDTH - gap } else { free };
+    let bar = (free - gap - MIN_TITLE_WIDTH).min(PROGRESS_WIDTH);
+    if progress && bar >= MIN_PROGRESS_WIDTH {
+        (free - gap - bar, bar)
+    } else {
+        (free.max(MIN_TITLE_WIDTH), 0.0)
+    }
+}
 
 /// The roll name on one line. It ends in an ellipsis when it does not fit.
 fn name_label(name: &str) -> egui::Label {
@@ -140,17 +155,15 @@ impl DucttapeApp {
             ui.add_space(4.0);
             let progress = self.progress();
             let gap = ui.spacing().item_spacing.x;
-            let mut title_right = center.left() - gap;
-            if progress.is_some() {
-                title_right -= PROGRESS_WIDTH + gap;
-            }
-            if self.jobs.is_importing() {
-                title_right -= STOP_WIDTH + gap;
-            }
-            let title_width = title_right - ui.cursor().left();
-            self.roll_title(ui, title_width.max(MIN_TITLE_WIDTH));
-            if let Some(progress) = progress {
-                ui.add(egui::ProgressBar::new(progress).desired_width(PROGRESS_WIDTH));
+            let (title_width, progress_width) = title_and_progress(
+                center.left() - gap - ui.cursor().left(),
+                gap,
+                progress.is_some(),
+                self.jobs.is_importing(),
+            );
+            self.roll_title(ui, title_width);
+            if let Some(progress) = progress.filter(|_| progress_width > 0.0) {
+                ui.add(egui::ProgressBar::new(progress).desired_width(progress_width));
             }
             if self.jobs.is_importing() && ui.small_button("Stop").clicked() {
                 self.jobs.stop_import();
@@ -278,12 +291,9 @@ impl DucttapeApp {
                         // The title takes the place and the id of the field;
                         // with the focus it would be underlined.
                         response.surrender_focus();
-                    }
-                    if escape {
-                        self.roll_title = None;
-                    } else if enter || response.lost_focus() {
-                        let name = draft.clone();
-                        self.workbench.rename_roll(&name);
+                        if !escape {
+                            self.workbench.rename_roll(draft);
+                        }
                         self.roll_title = None;
                     }
                 }
@@ -435,5 +445,24 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn the_title_the_progress_bar_and_stop_fit_beside_the_center_tools() {
+        let gap = 8.0;
+        // The free space on macOS in the smallest and in the default window.
+        for free in [173.0, 413.0] {
+            for stop in [false, true] {
+                let (title, bar) = title_and_progress(free, gap, true, stop);
+                let stop_width = if stop { gap + STOP_WIDTH } else { 0.0 };
+                assert!(title >= MIN_TITLE_WIDTH);
+                assert!(bar == 0.0 || (MIN_PROGRESS_WIDTH..=PROGRESS_WIDTH).contains(&bar));
+                let bar_width = if bar > 0.0 { gap + bar } else { 0.0 };
+                assert!(title + bar_width + stop_width <= free);
+            }
+        }
+        assert_eq!(title_and_progress(413.0, gap, false, false), (413.0, 0.0));
+        assert_eq!(title_and_progress(413.0, gap, true, true).1, PROGRESS_WIDTH);
+        assert_eq!(title_and_progress(173.0, gap, true, true).1, 0.0);
     }
 }
