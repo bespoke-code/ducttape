@@ -342,16 +342,22 @@ impl DucttapeApp {
         let mut chosen = None;
         let response = icons::toolbar_button(ui, Icon::Menu, false, true, "Main Menu");
         egui::Popup::menu(&response).style(style::menu).show(|ui| {
-            for (index, command) in [Command::Settings, Command::Quit].into_iter().enumerate() {
-                if index == 1 {
-                    ui.separator();
-                }
+            let mut item = |ui: &mut egui::Ui, command: Command| {
                 let button = egui::Button::new(command.menu_title())
                     .shortcut_text(shortcut_text(ui.ctx(), command));
                 if ui.add_enabled(self.can_run(command), button).clicked() {
                     chosen = Some(command);
+                    ui.close();
                 }
-            }
+            };
+            ui.menu_button("Edit", |ui| {
+                item(ui, Command::Undo);
+                item(ui, Command::Redo);
+            });
+            ui.separator();
+            item(ui, Command::Settings);
+            ui.separator();
+            item(ui, Command::Quit);
         });
         chosen
     }

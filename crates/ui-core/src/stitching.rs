@@ -61,6 +61,17 @@ impl PanoramaWork {
         self.result = None;
         self.state = StitchState::NotStitched;
     }
+
+    /// The state without the worker that stitches it or will do so.
+    pub(crate) fn stop(&mut self) {
+        if matches!(self.state, StitchState::Queued | StitchState::Stitching) {
+            self.state = if self.result.is_some() {
+                StitchState::Stitched
+            } else {
+                StitchState::NotStitched
+            };
+        }
+    }
 }
 
 /// Longest side of a panorama thumbnail.
@@ -135,11 +146,7 @@ impl Workbench {
     pub fn cancel_queue(&mut self) {
         for work in self.work.values_mut() {
             if work.state == StitchState::Queued {
-                work.state = if work.result.is_some() {
-                    StitchState::Stitched
-                } else {
-                    StitchState::NotStitched
-                };
+                work.stop();
             }
         }
     }

@@ -78,6 +78,13 @@ impl Sidebar {
         }
     }
 
+    /// Selects one frame, or none so that the active panorama is marked.
+    pub(crate) fn select(&mut self, frame: Option<ImageId>) {
+        self.selection.clear();
+        self.selection.extend(frame);
+        self.anchor = frame;
+    }
+
     /// Starts the inline rename of a panorama. `current` is the user-given
     /// name, or empty for a panorama that still has its default name.
     pub(crate) fn rename(&mut self, id: PanoramaId, current: &str) {
