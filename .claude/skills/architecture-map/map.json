@@ -63,6 +63,7 @@
     }
   },
   "exceptions": [
+    "storage>application",
     "ui-egui>renderer-wgpu"
   ],
   "test_files": [
@@ -85,8 +86,9 @@
     "application/files": "Browses folders for the Open and Save panels and checks typed names.",
     "application/import": "Decides which files are scans and in which order they join the roll.",
     "application/library": "The roll service: loads frames in parallel within the memory limit, exports photos and stores panoramas.",
+    "application/orientation": "The rules for quarter turns and straightening, as the viewer sees the photo.",
     "application/roll_api": "The port through which agents work on the open roll: its requests, answers and refusals.",
-    "application/terminal_command": "Decides when the `ducttape` command for terminals can be installed or uninstalled.",
+    "application/terminal_command": "Decides when the “ducttape” command for terminals can be installed or uninstalled.",
     "application/stitch_service": "The stitch use case: match frames, line them up, plan the canvas and blend.",
     "contract-tests/agent": "Lets an agent take negatives to finished photos through the real socket, stitcher and files.",
     "contract-tests/architecture": "Checks which crate may depend on which, and that the inner crates use no framework.",
@@ -121,7 +123,7 @@
     "renderer-wgpu/lib": "The GPU pipeline that draws the preview photo. It uses no egui types.",
     "storage/agent_socket": "The private socket through which agents on this computer reach the open window.",
     "storage/agent_tools": "Reads the MCP settings of Claude Code and OpenCode, and runs their commands to change them.",
-    "storage/command_link": "Finds, makes and removes the link that is the `ducttape` command for terminals.",
+    "storage/command_link": "Finds, makes and removes the link that is the “ducttape” command for terminals.",
     "storage/config_file": "Finds, reads and writes the settings file of this user.",
     "storage/local_files": "Lists the folders, drives and favorites of this computer.",
     "storage/panorama_files": "Keeps full-size panoramas in the cache folder and deletes them when unused.",
@@ -132,15 +134,15 @@
     "ui-core/agent": "Carries out agent requests on the same workbench and jobs as the user, and asks the user when needed.",
     "ui-core/agent_door": "The side that agents call on their own threads. It waits for the window and draws the pictures for the agent.",
     "ui-core/agent_setup": "Finds the agents on this computer and sets them up in the background.",
-    "ui-core/command_setup": "Shows the state of the `ducttape` command and runs its installation in the background.",
+    "ui-core/command_setup": "Shows the state of the “ducttape” command and runs its installation in the background.",
     "ui-core/commands": "Says which roll commands can run now, so menus and buttons agree.",
     "ui-core/config_saver": "Saves changed settings on a background thread.",
     "ui-core/drag_and_drop": "Decides what a drop in the sidebar does: group frames, add them to a panorama or change the order.",
-    "ui-core/history": "Undo and redo: keeps earlier states of the roll with its edits and results.",
     "ui-core/edits": "Applies edits to the selected frame or panorama.",
     "ui-core/export": "Lists the files of a roll export and writes them.",
     "ui-core/file_panel": "State of an Open or Save panel: folder, entries, highlight and history.",
     "ui-core/fixtures": "Shared data for the tests of this crate. Not part of the app.",
+    "ui-core/history": "Undo and redo: compares states of the roll, so every change can be undone, whoever made it.",
     "ui-core/import": "Adds loaded frames to the roll, one by one or all at once.",
     "ui-core/jobs": "Runs imports, stitches, previews and exports on worker threads and reports back.",
     "ui-core/metadata": "Reads and changes the metadata of frames and panoramas.",
@@ -162,7 +164,7 @@
     "ui-egui/inspector": "The right panel with the Adjust, Info and Stitch tabs.",
     "ui-egui/menu": "The macOS menu bar.",
     "ui-egui/native": "macOS system file panels and the unified title bar.",
-    "ui-egui/settings": "The memory and agent settings and the handle that saves them.",
+    "ui-egui/settings": "The Settings window: memory, agents and the “ducttape” command, and the handle that saves changes.",
     "ui-egui/sheet": "The shared card, title and buttons that sheets, alerts and small windows are drawn with.",
     "ui-egui/sidebar": "The list of panoramas and frames, with drag and drop.",
     "ui-egui/style": "Colors, fonts and spacing in light and dark.",
@@ -174,16 +176,6 @@
   },
   "findings": [
     {
-      "group": "breaks",
-      "title": "Ports live in two crates",
-      "edges": [
-        "storage/config_file>application/config",
-        "storage/agent_tools>application/agent_setup"
-      ],
-      "text": "`ConfigStore` ([[application/config|pub trait ConfigStore]]) and the new `AgentRegistry` ([[application/agent_setup|pub trait AgentRegistry]]) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate, which the written rule does not allow. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
-      "fix": "This looks like a choice by now, and a fair one: settings are not film rules. Change the rule in `domain/lib.rs` to allow application ports, and add the agent crate to its drawing. Let `ConfigStore` load too."
-    },
-    {
       "group": "hidden",
       "title": "Export rules live in the UI core",
       "files": [
@@ -192,7 +184,7 @@
         "application/library",
         "domain/ports"
       ],
-      "text": "[[ui-core/export|service.repository().exists]] and [[ui-core/jobs|.repository()]] call the image port directly through `RollService::repository()`. The export sequence (check for existing files, create the folder, develop, write) is a use case, but it sits in `ui-core`, so any other entry point needs the UI core. The new agent feature does: its export goes through the same jobs.",
+      "text": "[[ui-core/export|service.repository().exists]] and [[ui-core/jobs|.repository()]] call the image port directly through `RollService::repository()`. The export sequence (check for existing files, create the folder, develop, write) is a use case, but it sits in `ui-core`, so any other entry point needs the UI core. The agent feature does: its export goes through the same jobs.",
       "fix": "Move the sequence into the application crate and make `repository()` private to it."
     },
     {
@@ -210,8 +202,8 @@
         "imaging/jpeg"
       ],
       "tests": true,
-      "text": "The contract suites do not cover `FileRepository`, `PanoramaStore`, `ConfigStore` or the new `PhotoEncoder` and `AgentRegistry`. The contract-tests crate now depends on storage, but uses only the agent socket, so `PanoramaFile`, a second `ImageRepository`, still never runs that port’s contract.",
-      "fix": "Add the missing suites and run them against storage and imaging."
+      "text": "The contract suites do not cover `FileRepository`, `PanoramaStore`, `ConfigStore`, `PhotoEncoder` or `AgentRegistry`. `TerminalCommand` has a suite, which storage runs in its own tests, but its in-memory double never runs it. `PanoramaFile` in storage is a second `ImageRepository`, but it never runs the contract of that port.",
+      "fix": "Add the missing suites and run them against storage and imaging, as `storage/command_link.rs` does. Run the suite of `TerminalCommand` against its double too."
     },
     {
       "group": "hidden",
@@ -260,7 +252,7 @@
         "ui-core/stitching",
         "ui-core/workbench"
       ],
-      "text": "`workbench` stores types from `edits`, `history`, `import`, `metadata`, `previews` and `stitching`, and each of those adds methods to `Workbench`. They are one unit in seven files, and each can touch all of its state.",
+      "text": "`workbench` stores types from `edits`, `history`, `import`, `metadata`, `previews` and `stitching`, and each of those adds methods to `Workbench`. They are one unit in seven files, and each can touch all of its state. `history` must know all of it, because it saves and restores the state for undo.",
       "fix": "Give preview caches and panorama work their own types with their own methods."
     },
     {
@@ -275,7 +267,7 @@
         "ui-egui/inspector",
         "ui-egui/menu"
       ],
-      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `app.rs` imports more files than any other: {imports ui-egui/app}. `toolbar` and the new `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar`, `dialog` and `export_sheet` avoid this: they return what the user asked for.",
+      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `app.rs` imports {imports ui-egui/app} files, more than any other file of the window. `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar`, `dialog` and `export_sheet` avoid this: they return what the user asked for.",
       "fix": "Let the inspector, crop, canvas and agent return actions, as the sidebar does."
     },
     {
@@ -287,6 +279,16 @@
       ],
       "text": "`canvas.rs` needs only `StitchFrame` from the service that calls it.",
       "fix": "Move `StitchFrame` to `canvas.rs`."
+    },
+    {
+      "group": "look",
+      "title": "Ports live in two crates",
+      "edges": [
+        "storage/config_file>application/config",
+        "storage/agent_tools>application/agent_setup"
+      ],
+      "text": "`ConfigStore` ([[application/config|pub trait ConfigStore]]) and `AgentRegistry` ([[application/agent_setup|pub trait AgentRegistry]]) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate. The architecture test accepts this, but the rule in `domain/lib.rs` does not name it. No rule says where a port goes: `TerminalCommand` ([[domain/ports|pub trait TerminalCommand]]) is also about the set-up of the program and not about film, but it is in the domain. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
+      "fix": "Settings and set-up are not film rules, so their ports fit in the application crate. Change the rule in `domain/lib.rs` to allow application ports, add the agent crate to its drawing, and move `TerminalCommand` next to its use case. Let `ConfigStore` load too."
     },
     {
       "group": "look",
@@ -332,8 +334,8 @@
         "ui-egui/app>renderer-wgpu/lib",
         "ui-egui/canvas>renderer-wgpu/lib"
       ],
-      "text": "Also adapter to adapter, but the crate documentation describes it as intended, and the renderer has no egui types.",
-      "fix": "No change needed. Write it into the rule as an allowed exception."
+      "text": "This is adapter to adapter. The crate documentation describes it as intended, the architecture test accepts it, and the renderer has no egui types.",
+      "fix": "No change needed."
     },
     {
       "group": "look",
@@ -351,7 +353,7 @@
         "ui-egui>domain",
         "ui-egui>application"
       ],
-      "text": "`ui-egui` imports domain files {ui-egui>domain} times and application files {ui-egui>application} times, but the UI core only {ui-egui>ui-core} times. These imports point inward, so they do no harm to the domain, but the written rule sends the UI through the UI core.",
+      "text": "`ui-egui` imports domain files {ui-egui>domain} times and application files {ui-egui>application} times, and files of the UI core {ui-egui>ui-core} times. These imports point inward, so they do no harm to the domain, but the written rule sends the UI through the UI core.",
       "fix": "Allow it in the rule, or re-export what the window needs from `ui-core`, as it already does for `PanoramaId`."
     }
   ]

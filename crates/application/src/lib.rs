@@ -13,6 +13,7 @@ pub mod config;
 pub mod files;
 pub mod import;
 pub mod library;
+pub mod orientation;
 pub mod roll_api;
 pub mod stitch_service;
 pub mod terminal_command;
@@ -28,6 +29,7 @@ pub use config::{
 pub use files::{path_name, sort_entries, Choosable, FileService, FolderEntry, SortColumn};
 pub use import::{is_raw_scan, is_supported_scan, ImportPlan, RAW_EXTENSIONS, SCAN_EXTENSIONS};
 pub use library::{FrameLoad, RollService};
+pub use orientation::Turn;
 pub use roll_api::{
     Adjusted, ContactSheet, FrameState, PanoramaState, PhotoEdits, PhotoRef, PhotoView, Picture,
     Refusal, Rendition, RollApi, RollReply, RollRequest, RollState, StitchState, ViewRequest, Work,
