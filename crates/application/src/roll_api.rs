@@ -236,6 +236,8 @@ pub enum Refusal {
     Closed,
     #[error("ducttape does not answer. A panel may be open in its window. Nothing was changed.")]
     NoAnswer,
+    #[error("The user is in crop mode. Nothing was exported. Ask the user to click Done or Cancel, then export again.")]
+    Cropping,
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]

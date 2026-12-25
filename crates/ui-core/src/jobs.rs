@@ -582,6 +582,11 @@ impl Jobs {
             log::warn!("did not export to {}: other work runs", folder.display());
             return;
         }
+        // Crop mode can open while the user decides if files are replaced.
+        if workbench.is_cropping() {
+            return workbench
+                .notify("Nothing was exported. Click Done or Cancel, then export again.");
+        }
         let job = match workbench.roll_export(folder, extension, options) {
             Ok(job) => job,
             Err(error) => return workbench.fail_stitch(error.to_string()),

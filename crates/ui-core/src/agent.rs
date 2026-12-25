@@ -472,6 +472,9 @@ impl Desk<'_> {
         format: SaveFormat,
         jpeg_quality: Option<u8>,
     ) -> Result<(), Refusal> {
+        if self.workbench.is_cropping() {
+            return Err(Refusal::Cropping);
+        }
         let quality = jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
         if !JPEG_QUALITIES.contains(&quality) {
             return Err(Refusal::Invalid(format!(
@@ -1307,6 +1310,56 @@ mod tests {
         window.state(export_to("/exports"));
         assert_eq!(saved(&window), 4);
         assert!(matches!(&window.asked[..], [Question::Replace(files), _] if files.len() == 2));
+    }
+
+    #[test]
+    fn an_export_is_refused_until_the_user_leaves_crop_mode() {
+        let mut window = window(2);
+        window.workbench.begin_crop();
+        window.workbench.turn_crop(90.0);
+        assert_eq!(window.call(export_to("/exports")), Err(Refusal::Cropping));
+        assert!(window.repo.saved.lock().unwrap().is_empty());
+        assert!(window.workbench.is_cropping());
+
+        window.workbench.finish_crop(None);
+        window.state(export_to("/exports"));
+        assert_eq!(window.repo.saved.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn crop_mode_that_opens_before_the_answer_stops_the_export() {
+        let mut window = window(2);
+        let saved = |window: &Window| window.repo.saved.lock().unwrap().len();
+        window.agent.configure(AgentConfig {
+            work_time: Duration::ZERO,
+            ..AgentConfig::default()
+        });
+        window.agrees = Some(true);
+        window.state(export_to("/exports"));
+        while saved(&window) < 2 || !window.jobs.is_idle(&window.workbench) {
+            window.state(LOOK);
+        }
+        window.agrees = None;
+        window.state(export_to("/exports"));
+        while window.agent.question().is_none() {
+            window.state(LOOK);
+        }
+
+        window.workbench.begin_crop();
+        window.workbench.turn_crop(90.0);
+        window.agrees = Some(true);
+        window.state(LOOK);
+        window.state(LOOK);
+        assert!(matches!(window.asked[..], [Question::Replace(_)]));
+        assert!(window.jobs.is_idle(&window.workbench));
+        assert_eq!(saved(&window), 2);
+
+        window.workbench.cancel_crop();
+        window.state(export_to("/exports"));
+        while window.asked.len() < 2 || !window.jobs.is_idle(&window.workbench) {
+            window.state(LOOK);
+        }
+        assert_eq!(saved(&window), 4);
     }
 
     #[test]
