@@ -4,6 +4,7 @@
 
 mod mcp;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -26,14 +27,26 @@ use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The icon of the window on X11. macOS and Wayland show the installed icon;
-/// the empty one keeps eframe from replacing it with its own logo.
+/// The icon of the window on X11, and of the Dock when macOS runs the bare
+/// program, as `just run` does. An app bundle and Wayland show the installed
+/// icon; the empty one keeps eframe from replacing it with its own logo.
 fn window_icon() -> eframe::egui::IconData {
-    if cfg!(target_os = "macos") {
-        return eframe::egui::IconData::default();
-    }
-    let png = include_bytes!("../../../packaging/icons/ducttape-256.png");
+    let png: &[u8] = if cfg!(target_os = "macos") {
+        if mcp::program().is_ok_and(|program| in_app_bundle(&program)) {
+            return eframe::egui::IconData::default();
+        }
+        // With the margin that macOS icons have around their shape.
+        include_bytes!("../../../packaging/macos/dock-icon.png")
+    } else {
+        include_bytes!("../../../packaging/icons/ducttape-256.png")
+    };
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+}
+
+fn in_app_bundle(program: &Path) -> bool {
+    program
+        .parent()
+        .is_some_and(|folder| folder.ends_with("Contents/MacOS"))
 }
 
 fn main() -> ExitCode {
@@ -173,4 +186,24 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_program_inside_an_app_bundle_has_the_icon_of_the_bundle() {
+        assert!(in_app_bundle(Path::new(
+            "/Applications/ducttape.app/Contents/MacOS/ducttape"
+        )));
+        assert!(!in_app_bundle(Path::new("/src/target/fast/ducttape")));
+    }
+
+    /// Tests run outside an app bundle, so every system has an icon here.
+    #[test]
+    fn the_bare_program_brings_its_own_icon() {
+        let icon = window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 }
