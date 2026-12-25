@@ -125,3 +125,53 @@ pub(crate) fn curve_editor(
     }
     changed
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::{pos2, vec2, Event, PointerButton, Rect};
+
+    use super::*;
+
+    #[test]
+    fn a_quick_drag_moves_the_point_it_began_on() {
+        let ctx = egui::Context::default();
+        let point = |x, y| CurvePoint { x, y };
+        let ends = [point(0.0, 0.0), point(1.0, 1.0)];
+        let mut curve = ToneCurve::through(vec![ends[0], point(0.5, 0.5), ends[1]]).unwrap();
+        let mut drag = None;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0))),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut rect = Rect::NOTHING;
+            let mut output = ctx.run_ui(input, |ui| {
+                let side = ui.available_width().clamp(160.0, 280.0);
+                rect = Rect::from_min_size(ui.cursor().min, vec2(side, side));
+                curve_editor(ui, &mut curve, &mut drag, egui::Color32::WHITE);
+            });
+            output.textures_delta.clear();
+            rect
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+
+        let rect = frame(Vec::new());
+        let start = curve_to_screen(point(0.5, 0.5), rect);
+        let end = curve_to_screen(point(0.25, 0.75), rect);
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+
+        assert_eq!(curve.points().len(), 3);
+        let moved = curve_to_screen(curve.points()[1], rect);
+        assert!(moved.distance(end) < 1.0, "{moved} is not at {end}");
+        assert_eq!(drag, None);
+    }
+}

@@ -1054,12 +1054,21 @@ mod tests {
             assert_eq!(crop(&mut window), Some(right));
         }
 
+        // Turned one by one, so the second turn starts from a turned photo.
         let turn = EditChange {
-            quarter_turns: 2,
+            quarter_turns: 1,
             ..EditChange::default()
         };
-        window.adjust(turn, CropChange::Keep).unwrap();
-        assert_eq!(crop(&mut window), Some(HALF));
+        let bottom = CropSelection {
+            left: 0.0,
+            top: 0.5,
+            right: 1.0,
+            bottom: 1.0,
+        };
+        for expected in [bottom, HALF] {
+            window.adjust(turn.clone(), CropChange::Keep).unwrap();
+            assert_eq!(crop(&mut window), Some(expected));
+        }
         let settings = window.state(LOOK).frames[0].edits.settings.clone();
         assert_eq!(settings.rotation, 180.0);
         assert!(settings.flip_horizontal && !settings.flip_vertical);

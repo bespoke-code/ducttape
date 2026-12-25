@@ -331,10 +331,9 @@ impl ToneCurve {
     }
 }
 
-/// Tone curves for the RGB composite, each channel and the gray channel.
+/// Per-channel tone curves. The gray curve applies after monochrome conversion.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Curves {
-    pub rgb: ToneCurve,
     pub red: ToneCurve,
     pub green: ToneCurve,
     pub blue: ToneCurve,
@@ -352,8 +351,7 @@ impl Curves {
     }
 
     pub(crate) fn is_identity(&self) -> bool {
-        self.rgb.is_identity()
-            && self.red.is_identity()
+        self.red.is_identity()
             && self.green.is_identity()
             && self.blue.is_identity()
             && self.gray.is_identity()

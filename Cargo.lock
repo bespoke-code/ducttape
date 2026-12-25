@@ -851,7 +851,6 @@ dependencies = [
  "mimalloc",
  "stitch-agent",
  "stitch-application",
- "stitch-domain",
  "stitch-imaging",
  "stitch-storage",
  "stitch-ui-core",

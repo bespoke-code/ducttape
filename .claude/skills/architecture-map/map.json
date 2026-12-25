@@ -348,16 +348,6 @@
       ],
       "text": "`ui-egui` imports domain files {ui-egui>domain} times and application files {ui-egui>application} times, but the UI core only {ui-egui>ui-core} times. These imports point inward, so they do no harm to the domain, but the written rule sends the UI through the UI core.",
       "fix": "Allow it in the rule, or re-export what the window needs from `ui-core`, as it already does for `PanoramaId`."
-    },
-    {
-      "group": "look",
-      "title": "One unused dependency",
-      "files": [
-        "app/main",
-        "app/mcp"
-      ],
-      "text": "The `app` manifest lists `stitch-domain`, but neither of its files uses it.",
-      "fix": "Remove the line."
     }
   ]
 }

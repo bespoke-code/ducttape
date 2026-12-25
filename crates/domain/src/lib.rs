@@ -48,9 +48,8 @@ pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, CommandStatus, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
     HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, NoProgress, PanoramaStore,
-    PhotoEncoder, Places, ProgressSink, SaveOptions, SharedCompositor, SharedEstimator,
-    SharedExtractor, SharedMatcher, SharedRepository, TerminalCommand, DEFAULT_JPEG_QUALITY,
-    JPEG_QUALITIES,
+    PhotoEncoder, Places, ProgressSink, SaveOptions, SharedRepository, TerminalCommand,
+    DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{

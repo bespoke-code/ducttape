@@ -734,17 +734,11 @@ impl EditSettings {
     pub fn set_tone_point(&mut self, point: TonePoint, sample: [f32; 3]) {
         let settings = self.clone().sanitized();
         if settings.monochrome {
-            let rgb_tangents = settings.curves.rgb.tangents();
             let luma: f32 = (0..3)
                 .map(|channel| {
                     let (_, curve) = channel_parts(&settings, channel);
-                    let value = channel_transform(
-                        &settings,
-                        channel,
-                        sample[channel],
-                        &curve.tangents(),
-                        &rgb_tangents,
-                    );
+                    let value =
+                        channel_transform(&settings, channel, sample[channel], &curve.tangents());
                     LUMA_WEIGHTS[channel] * value
                 })
                 .sum();
@@ -1042,16 +1036,9 @@ pub fn sample_color(image: &RgbaImage, x: u32, y: u32, radius: u32) -> Option<[f
 fn channel_lut(settings: &EditSettings, channel: usize) -> [u8; 256] {
     let (_, curve) = channel_parts(settings, channel);
     let tangents = curve.tangents();
-    let rgb_tangents = settings.curves.rgb.tangents();
     let mut lut = [0u8; 256];
     for (value, slot) in lut.iter_mut().enumerate() {
-        let normalized = channel_transform(
-            settings,
-            channel,
-            value as f32 / 255.0,
-            &tangents,
-            &rgb_tangents,
-        );
+        let normalized = channel_transform(settings, channel, value as f32 / 255.0, &tangents);
         *slot = (normalized.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
     lut
@@ -1061,13 +1048,12 @@ fn channel_lut(settings: &EditSettings, channel: usize) -> [u8; 256] {
 fn channel_intervals(settings: &EditSettings, channel: usize) -> [(f32, f32); 256] {
     let (_, curve) = channel_parts(settings, channel);
     let tangents = curve.tangents();
-    let rgb_tangents = settings.curves.rgb.tangents();
     let mut intervals = [(0.0, 0.0); 256];
     for (value, slot) in intervals.iter_mut().enumerate() {
         let low = ((value as f32 - 0.5) / 255.0).clamp(0.0, 1.0);
         let high = ((value as f32 + 0.5) / 255.0).clamp(0.0, 1.0);
-        let first = channel_transform(settings, channel, low, &tangents, &rgb_tangents);
-        let second = channel_transform(settings, channel, high, &tangents, &rgb_tangents);
+        let first = channel_transform(settings, channel, low, &tangents);
+        let second = channel_transform(settings, channel, high, &tangents);
         *slot = if first <= second {
             (first, second)
         } else {
@@ -1114,13 +1100,11 @@ fn channel_transform(
     settings: &EditSettings,
     channel: usize,
     normalized: f32,
-    curve_tangents: &[f32],
-    rgb_tangents: &[f32],
+    tangents: &[f32],
 ) -> f32 {
     let (levels, curve) = channel_parts(settings, channel);
-    let mut normalized = levels.apply(levels_input(settings, channel, normalized));
-    normalized = curve.evaluate_with(normalized, curve_tangents);
-    settings.curves.rgb.evaluate_with(normalized, rgb_tangents)
+    let normalized = levels.apply(levels_input(settings, channel, normalized));
+    curve.evaluate_with(normalized, tangents)
 }
 
 fn gray_transform(levels: &ChannelLevels, curve: &ToneCurve, value: f32, tangents: &[f32]) -> f32 {
@@ -1759,7 +1743,7 @@ mod tests {
             CurvePoint { x: 1.0, y: 1.0 },
         ];
         let curves = Curves {
-            rgb: ToneCurve::through(points).unwrap(),
+            red: ToneCurve::through(points).unwrap(),
             ..Curves::default()
         };
         let settings = EditSettings {
@@ -1768,6 +1752,7 @@ mod tests {
         };
         let pixel = settings.develop(&image).pixel(0, 0);
         assert!(pixel[0] > 200);
+        assert_eq!(pixel[1..], [128, 128, 255]);
     }
 
     #[test]
