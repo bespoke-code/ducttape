@@ -10,282 +10,14 @@ use rayon::prelude::*;
 
 use crate::error::{CoreError, CoreResult};
 use crate::image::RgbaImage;
+use crate::levels::{clamp, ChannelLevels, Curves, Levels, ToneCurve, TonePoint};
 
 /// The ranges the tone controls accept.
 pub const EXPOSURE_RANGE: RangeInclusive<f32> = -6.0..=6.0;
 pub const CONTRAST_RANGE: RangeInclusive<f32> = -1.0..=1.0;
-pub const GAMMA_RANGE: RangeInclusive<f32> = 0.05..=10.0;
-pub const BLACK_RANGE: RangeInclusive<f32> = 0.0..=0.98;
-/// Smallest distance between the black and the white point.
-pub const MIN_LEVELS_SPAN: f32 = 0.01;
-/// The brightest tone, where the white point ends.
-pub const MAX_TONE: f32 = 1.0;
 
 /// Below this many pixels the thread-pool overhead outweighs the parallelism.
 const PARALLEL_PIXEL_THRESHOLD: usize = 1 << 16;
-
-fn clamp(value: f32, range: RangeInclusive<f32>) -> f32 {
-    value.clamp(*range.start(), *range.end())
-}
-
-/// Input and output range for one channel.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChannelLevels {
-    pub black: f32,
-    pub white: f32,
-    pub gamma: f32,
-}
-
-impl Default for ChannelLevels {
-    fn default() -> Self {
-        Self {
-            black: 0.0,
-            white: 1.0,
-            gamma: 1.0,
-        }
-    }
-}
-
-impl ChannelLevels {
-    pub fn sanitized(self) -> Self {
-        let black = clamp(self.black, BLACK_RANGE);
-        let white = self.white.clamp(black + MIN_LEVELS_SPAN, 1.0);
-        Self {
-            black,
-            white,
-            gamma: clamp(self.gamma, GAMMA_RANGE),
-        }
-    }
-
-    fn is_identity(self) -> bool {
-        self.black <= f32::EPSILON
-            && (self.white - 1.0).abs() <= f32::EPSILON
-            && (self.gamma - 1.0).abs() <= f32::EPSILON
-    }
-
-    /// Moves one end of the range to `value` and keeps the range valid.
-    fn set_end(&mut self, point: TonePoint, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        match point {
-            TonePoint::Black => self.black = value.min(self.white - 0.01).clamp(0.0, 0.98),
-            TonePoint::White => self.white = value.max(self.black + 0.01).min(1.0),
-        }
-    }
-
-    fn apply(self, value: f32) -> f32 {
-        let normalized = ((value - self.black) / (self.white - self.black)).clamp(0.0, 1.0);
-        normalized.powf(1.0 / self.gamma)
-    }
-}
-
-/// Per-channel levels. The gray set applies after monochrome conversion.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Levels {
-    pub red: ChannelLevels,
-    pub green: ChannelLevels,
-    pub blue: ChannelLevels,
-    pub gray: ChannelLevels,
-}
-
-impl Levels {
-    pub fn sanitized(self) -> Self {
-        Self {
-            red: self.red.sanitized(),
-            green: self.green.sanitized(),
-            blue: self.blue.sanitized(),
-            gray: self.gray.sanitized(),
-        }
-    }
-
-    fn is_identity(self) -> bool {
-        self.red.is_identity()
-            && self.green.is_identity()
-            && self.blue.is_identity()
-            && self.gray.is_identity()
-    }
-}
-
-/// The end of the tone range that a picked sample defines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TonePoint {
-    Black,
-    White,
-}
-
-/// One control point on a tone curve in normalized input/output space.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CurvePoint {
-    pub x: f32,
-    pub y: f32,
-}
-
-/// A monotone tone curve built from sorted control points.
-///
-/// The identity curve has two points, `(0, 0)` and `(1, 1)`, so an unused curve
-/// costs nothing in the development lookup tables.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ToneCurve {
-    points: Vec<CurvePoint>,
-}
-
-impl Default for ToneCurve {
-    fn default() -> Self {
-        Self {
-            points: vec![CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }],
-        }
-    }
-}
-
-impl ToneCurve {
-    pub fn points(&self) -> &[CurvePoint] {
-        &self.points
-    }
-
-    /// Replaces the control points, clamping and sorting them into a valid
-    /// curve. Points that share an input value collapse into one.
-    pub fn set_points(&mut self, mut points: Vec<CurvePoint>) {
-        for point in &mut points {
-            point.x = point.x.clamp(0.0, 1.0);
-            point.y = point.y.clamp(0.0, 1.0);
-        }
-        points.sort_by(|a, b| a.x.total_cmp(&b.x));
-        points.dedup_by(|a, b| (a.x - b.x).abs() <= 1e-4);
-        if points.len() < 2 {
-            self.points = ToneCurve::default().points;
-        } else {
-            self.points = points;
-        }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn is_identity(&self) -> bool {
-        self.points.len() == 2
-            && self.points[0].x.abs() <= 1e-4
-            && self.points[0].y.abs() <= 1e-4
-            && (self.points[1].x - 1.0).abs() <= 1e-4
-            && (self.points[1].y - 1.0).abs() <= 1e-4
-    }
-
-    /// Evaluates the curve with monotone cubic Hermite interpolation.
-    pub fn evaluate(&self, x: f32) -> f32 {
-        self.evaluate_with(x, &self.tangents())
-    }
-
-    /// Evaluates the curve with tangents that the caller computed once.
-    fn evaluate_with(&self, x: f32, tangents: &[f32]) -> f32 {
-        let x = x.clamp(0.0, 1.0);
-        let points = &self.points;
-        let last = points.len() - 1;
-        if x <= points[0].x {
-            return points[0].y;
-        }
-        if x >= points[last].x {
-            return points[last].y;
-        }
-
-        let mut index = 0;
-        while index < last && x > points[index + 1].x {
-            index += 1;
-        }
-        let p0 = points[index];
-        let p1 = points[index + 1];
-        let h = p1.x - p0.x;
-        if h <= 1e-6 {
-            return p1.y;
-        }
-
-        let t = (x - p0.x) / h;
-        let t2 = t * t;
-        let t3 = t2 * t;
-        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-        let h10 = t3 - 2.0 * t2 + t;
-        let h01 = -2.0 * t3 + 3.0 * t2;
-        let h11 = t3 - t2;
-        let y = h00 * p0.y + h10 * h * tangents[index] + h01 * p1.y + h11 * h * tangents[index + 1];
-        y.clamp(0.0, 1.0)
-    }
-
-    /// Fritsch-Carlson tangents keep the interpolation monotone.
-    fn tangents(&self) -> Vec<f32> {
-        let points = &self.points;
-        let count = points.len();
-        let mut secants = Vec::with_capacity(count - 1);
-        for pair in points.windows(2) {
-            let dx = pair[1].x - pair[0].x;
-            let dy = pair[1].y - pair[0].y;
-            secants.push(if dx.abs() <= 1e-6 { 0.0 } else { dy / dx });
-        }
-        let mut tangents = vec![0.0; count];
-        tangents[0] = secants[0];
-        tangents[count - 1] = secants[count - 2];
-        for index in 1..count - 1 {
-            let left = secants[index - 1];
-            let right = secants[index];
-            tangents[index] = if left * right <= 0.0 {
-                0.0
-            } else {
-                (left + right) * 0.5
-            };
-        }
-        for index in 0..count - 1 {
-            let secant = secants[index];
-            if secant.abs() <= 1e-6 {
-                tangents[index] = 0.0;
-                tangents[index + 1] = 0.0;
-                continue;
-            }
-            let a = tangents[index] / secant;
-            let b = tangents[index + 1] / secant;
-            let sum = a * a + b * b;
-            if sum > 9.0 {
-                let scale = 3.0 / sum.sqrt();
-                tangents[index] = scale * a * secant;
-                tangents[index + 1] = scale * b * secant;
-            }
-        }
-        tangents
-    }
-}
-
-/// Tone curves for the RGB composite, each channel and the gray channel.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Curves {
-    pub rgb: ToneCurve,
-    pub red: ToneCurve,
-    pub green: ToneCurve,
-    pub blue: ToneCurve,
-    pub gray: ToneCurve,
-}
-
-impl Curves {
-    pub fn sanitized(mut self) -> Self {
-        self.rgb = self.rgb.sanitized();
-        self.red = self.red.sanitized();
-        self.green = self.green.sanitized();
-        self.blue = self.blue.sanitized();
-        self.gray = self.gray.sanitized();
-        self
-    }
-
-    fn is_identity(&self) -> bool {
-        self.rgb.is_identity()
-            && self.red.is_identity()
-            && self.green.is_identity()
-            && self.blue.is_identity()
-            && self.gray.is_identity()
-    }
-}
-
-impl ToneCurve {
-    fn sanitized(mut self) -> Self {
-        let points = std::mem::take(&mut self.points);
-        self.set_points(points);
-        self
-    }
-}
 
 /// Pixel counts per 8-bit level for each channel.
 ///
@@ -853,7 +585,6 @@ impl EditSettings {
         self.exposure = clamp(self.exposure, EXPOSURE_RANGE);
         self.contrast = clamp(self.contrast, CONTRAST_RANGE);
         self.levels = self.levels.sanitized();
-        self.curves = self.curves.sanitized();
         self.rotation = normalized_rotation(self.rotation);
         self
     }
@@ -1412,6 +1143,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::levels::CurvePoint;
 
     /// One display frame at 60 Hz.
     const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
@@ -2019,105 +1751,17 @@ mod tests {
     }
 
     #[test]
-    fn default_curve_is_identity() {
-        let curve = ToneCurve::default();
-        assert!(curve.is_identity());
-        for value in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            assert!((curve.evaluate(value) - value).abs() < 1e-5);
-        }
-    }
-
-    fn curve(points: &[(f32, f32)]) -> ToneCurve {
-        let mut curve = ToneCurve::default();
-        curve.set_points(points.iter().map(|&(x, y)| CurvePoint { x, y }).collect());
-        curve
-    }
-
-    fn assert_all_close(actual: &[f32], expected: &[f32]) {
-        assert_eq!(actual.len(), expected.len());
-        for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).abs() < 1e-5, "{actual:?} != {expected:?}");
-        }
-    }
-
-    #[test]
-    fn tangents_average_the_secants_and_stay_monotone() {
-        assert_all_close(
-            &curve(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]).tangents(),
-            &[0.5, 1.0, 1.5],
-        );
-        assert_all_close(
-            &curve(&[(0.0, 0.0), (0.5, 0.6), (1.0, 0.4)]).tangents(),
-            &[1.2, 0.0, -0.4],
-        );
-        let plateau = curve(&[(0.0, 0.0), (0.5, 0.5), (0.75, 0.5), (1.0, 1.0)]);
-        assert_all_close(&plateau.tangents(), &[1.0, 0.0, 0.0, 2.0]);
-        let steep = curve(&[(0.0, 0.0), (0.1, 0.9), (1.0, 1.0)]);
-        assert_all_close(&steep.tangents(), &[9.0, 0.333_234_2, 0.008_127_66]);
-    }
-
-    #[test]
-    fn curves_interpolate_with_cubic_hermite_segments() {
-        let rising = curve(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]);
-        let values: Vec<f32> = [-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0]
-            .map(|x| rising.evaluate(x))
-            .to_vec();
-        assert_all_close(&values, &[0.0, 0.0, 0.093_75, 0.25, 0.593_75, 1.0, 1.0]);
-        let inverted = curve(&[(0.0, 1.0), (1.0, 0.0)]);
-        assert_all_close(
-            &[0.0, 0.5, 1.0].map(|x| inverted.evaluate(x)),
-            &[1.0, 0.5, 0.0],
-        );
-        let inset = curve(&[(0.2, 0.3), (0.8, 0.6)]);
-        assert_all_close(
-            &[0.1, 0.2, 0.5, 0.8, 0.9].map(|x| inset.evaluate(x)),
-            &[0.3, 0.3, 0.45, 0.6, 0.6],
-        );
-    }
-
-    #[test]
-    fn curve_points_are_clamped_sorted_and_merged() {
-        let points = |curve: &ToneCurve| {
-            curve
-                .points()
-                .iter()
-                .map(|p| (p.x, p.y))
-                .collect::<Vec<_>>()
-        };
-        let messy = curve(&[(2.0, -1.0), (-1.0, 2.0), (0.5, 0.5), (0.50005, 0.9)]);
-        assert_eq!(points(&messy), [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)]);
-        assert_eq!(
-            points(&curve(&[(0.3, 0.3), (0.30001, 0.9)])),
-            [(0.0, 0.0), (1.0, 1.0)]
-        );
-        let mut edited = messy.clone();
-        edited.reset();
-        assert!(edited.is_identity() && !messy.is_identity());
-    }
-
-    #[test]
-    fn only_the_straight_diagonal_is_an_identity_curve() {
-        assert!(curve(&[(0.00005, 0.0), (1.0, 0.99995)]).is_identity());
-        for bent in [
-            [(0.001, 0.0), (1.0, 1.0)],
-            [(0.0, 0.001), (1.0, 1.0)],
-            [(0.0, 0.0), (0.999, 1.0)],
-            [(0.0, 0.0), (1.0, 0.999)],
-        ] {
-            assert!(!curve(&bent).is_identity(), "{bent:?}");
-        }
-        assert!(!curve(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]).is_identity());
-    }
-
-    #[test]
     fn curve_changes_the_developed_pixel() {
         let image = RgbaImage::filled(1, 1, [128, 128, 128, 255]);
-        let mut curves = Curves::default();
-        curves.rgb.set_points(vec![
+        let points = vec![
             CurvePoint { x: 0.0, y: 0.0 },
             CurvePoint { x: 0.5, y: 0.9 },
             CurvePoint { x: 1.0, y: 1.0 },
-        ]);
+        ];
+        let curves = Curves {
+            rgb: ToneCurve::through(points).unwrap(),
+            ..Curves::default()
+        };
         let settings = EditSettings {
             curves,
             ..EditSettings::default()

@@ -66,70 +66,30 @@ pub(crate) fn curve_editor(
         egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70)),
     );
 
-    let mut points = curve.points().to_vec();
     let mut changed = false;
-
-    if response.drag_started() {
-        if let Some(position) = response.interact_pointer_pos() {
-            match nearest_curve_point(&points, position, rect) {
-                Some(index) => *drag = Some(index),
-                None => {
-                    let point = screen_to_curve(position, rect);
-                    points.push(point);
-                    points.sort_by(|a, b| a.x.total_cmp(&b.x));
-                    *drag = points
-                        .iter()
-                        .position(|candidate| (candidate.x - point.x).abs() < 1e-6);
-                }
-            }
+    if let Some(position) = response.interact_pointer_pos() {
+        let nearest = nearest_curve_point(curve.points(), position, rect);
+        let target = screen_to_curve(position, rect);
+        if response.drag_started() {
+            // A quick drag has already left the point it began on.
+            let start = ui.input(|input| input.pointer.press_origin());
+            let start = start.unwrap_or(position);
+            *drag = nearest_curve_point(curve.points(), start, rect)
+                .or_else(|| curve.add_point(screen_to_curve(start, rect)));
+        }
+        if let Some(index) = drag.filter(|_| response.dragged()) {
+            curve.move_point(index, target);
             changed = true;
         }
-    }
-
-    if response.dragged() {
-        if let (Some(index), Some(position)) = (*drag, response.interact_pointer_pos()) {
-            let mut updated = screen_to_curve(position, rect);
-            if index == 0 {
-                updated.x = 0.0;
-            } else if index + 1 == points.len() {
-                updated.x = 1.0;
-            } else {
-                let low = points[index - 1].x + 0.004;
-                let high = points[index + 1].x - 0.004;
-                updated.x = updated.x.clamp(low, high.max(low));
-            }
-            if let Some(point) = points.get_mut(index) {
-                *point = updated;
-                changed = true;
-            }
+        if response.clicked() && nearest.is_none() {
+            changed |= curve.add_point(target).is_some();
+        }
+        if let Some(index) = nearest.filter(|_| response.secondary_clicked()) {
+            changed |= curve.remove_point(index);
         }
     }
     if response.drag_stopped() {
         *drag = None;
-    }
-
-    if response.clicked() {
-        if let Some(position) = response.interact_pointer_pos() {
-            if nearest_curve_point(&points, position, rect).is_none() {
-                points.push(screen_to_curve(position, rect));
-                changed = true;
-            }
-        }
-    }
-    if response.secondary_clicked() {
-        if let Some(position) = response.interact_pointer_pos() {
-            if let Some(index) = nearest_curve_point(&points, position, rect) {
-                if index > 0 && index + 1 < points.len() {
-                    points.remove(index);
-                    *drag = None;
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    if changed {
-        curve.set_points(points);
     }
 
     let samples: Vec<egui::Pos2> = (0..=128)

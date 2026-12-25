@@ -5,7 +5,7 @@ use stitch_application::{
     Adjusted, FrameState, PanoramaState, PhotoEdits, PhotoRef, PhotoView, Picture, Refusal,
     RollReply, RollState, StitchState, Work,
 };
-use stitch_domain::{ChannelLevels, CropSelection, PhotoMetadata};
+use stitch_domain::{ChannelLevels, CropSelection, CurvePoint, PhotoMetadata, ToneCurve};
 
 /// Four digits: enough for every control, and short to read.
 const PRECISION: f64 = 10_000.0;
@@ -158,7 +158,8 @@ fn photo_ref(photo: PhotoRef) -> Value {
     }
 }
 
-/// The edits under the names that `adjust` takes.
+/// The edits under the names that `adjust` takes. Only `rotation` differs: it
+/// is the sum of all turns, in degrees clockwise as the viewer sees it.
 fn edits(edits: &PhotoEdits) -> Value {
     let settings = &edits.settings;
     let levels = &settings.levels;
@@ -173,6 +174,15 @@ fn edits(edits: &PhotoEdits) -> Value {
             "blue": channel(levels.blue),
             "gray": channel(levels.gray),
         },
+        "curves": {
+            "red": curve(&settings.curves.red),
+            "green": curve(&settings.curves.green),
+            "blue": curve(&settings.curves.blue),
+            "gray": curve(&settings.curves.gray),
+        },
+        "rotation": rounded(settings.view_rotation()),
+        "flip_horizontal": settings.flip_horizontal,
+        "flip_vertical": settings.flip_vertical,
         "crop": edits.crop.map(area),
     })
 }
@@ -183,6 +193,11 @@ fn channel(levels: ChannelLevels) -> Value {
         "white": rounded(levels.white),
         "gamma": rounded(levels.gamma),
     })
+}
+
+fn curve(curve: &ToneCurve) -> Value {
+    let point = |point: &CurvePoint| json!([rounded(point.x), rounded(point.y)]);
+    curve.points().iter().map(point).collect()
 }
 
 fn area(area: CropSelection) -> Value {
@@ -279,6 +294,8 @@ mod tests {
                 settings: EditSettings {
                     invert,
                     exposure: if invert { 0.1 } else { 0.0 },
+                    rotation: if invert { 180.0 } else { 0.0 },
+                    flip_horizontal: invert,
                     ..EditSettings::default()
                 },
                 crop: None,
@@ -309,6 +326,9 @@ mod tests {
             json!({"frame": 1, "file": "1.tif", "size": [60, 40]})
         );
         assert_eq!(value["frames"][1]["edits"]["exposure"], json!(0.1));
+        assert_eq!(value["frames"][1]["edits"]["rotation"], json!(180.0));
+        assert_eq!(value["frames"][1]["edits"]["flip_horizontal"], json!(true));
+        assert_eq!(value["frames"][1]["edits"]["flip_vertical"], json!(false));
         assert_eq!(value["panoramas"][0]["state"], "failed");
         assert_eq!(value["panoramas"][0]["error"], "no overlap");
         assert_eq!(value["on_canvas"], json!({"frame": 2}));

@@ -121,6 +121,27 @@ fn work_as_agent(agent: &mut Agent, scans: &Path, exports: &Path) {
 
     let crop = json!({"left": 0.25, "top": 0.0, "right": 0.75, "bottom": 1.0});
     agent.read("adjust", json!({"photos": [{"frame": 3}], "crop": crop}));
+    let mut points = json!([[0.0, 0.0], [0.2, 0.2], [1.0, 1.0]]);
+    let bend = |agent: &mut Agent, points: &Value| {
+        let change = json!({"photos": [{"frame": 3}], "curves": {"red": points}});
+        agent.read("adjust", change);
+        let roll = agent.read("get_roll", json!({}));
+        roll["frames"][2]["edits"]["curves"]["red"].clone()
+    };
+    assert_eq!(bend(agent, &points), points);
+    points[1] = json!([0.6, 0.7]);
+    assert_eq!(bend(agent, &points), points);
+    assert_eq!(bend(agent, &json!([])), json!([[0.0, 0.0], [1.0, 1.0]]));
+
+    for rotation in [90.0, 180.0] {
+        let turn = json!({"photos": [{"frame": 3}], "rotate_right": 1});
+        let turned = agent.read("adjust", turn);
+        assert_eq!(turned["adjusted"][0]["after"]["rotation"], json!(rotation));
+    }
+    agent.read(
+        "adjust",
+        json!({"photos": [{"frame": 3}], "rotate_left": 2}),
+    );
     agent.read("export", json!({"format": "png", "parent_folder": exports}));
 }
 

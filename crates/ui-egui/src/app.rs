@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use stitch_application::{FileService, RollService, StitchService};
-use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions};
+use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions, ToneChannel};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
     Agent, AgentSetup, CommandSetup, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs,
@@ -18,7 +18,7 @@ use crate::arrange::ArrangeState;
 use crate::canvas::PreviewState;
 use crate::dialog::FileDialog;
 use crate::export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
-use crate::inspector::{InspectorTab, LevelChannel, Picker};
+use crate::inspector::{InspectorTab, Picker};
 #[cfg(target_os = "macos")]
 use crate::menu;
 #[cfg(target_os = "macos")]
@@ -64,7 +64,7 @@ pub struct DucttapeApp {
     pub(crate) preview: PreviewState,
     pub(crate) gpu_available: bool,
     pub(crate) picker: Option<Picker>,
-    pub(crate) level_channel: LevelChannel,
+    pub(crate) level_channel: ToneChannel,
     pub(crate) levels_open: bool,
     pub(crate) curve_drag: Option<usize>,
     /// True while the user drags the straighten slider.
@@ -347,7 +347,7 @@ impl DucttapeApp {
             preview: PreviewState::default(),
             gpu_available,
             picker: None,
-            level_channel: LevelChannel::Red,
+            level_channel: ToneChannel::Red,
             levels_open: false,
             curve_drag: None,
             straightening: false,

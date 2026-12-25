@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use stitch_application::{Rendition, RollRequest, ViewRequest};
 use stitch_domain::{
-    ChannelLevelsChange, CropChange, EditChange, MetadataChange, SaveFormat, BLACK_RANGE,
-    CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE, JPEG_QUALITIES, MAX_TONE,
+    ChannelLevelsChange, CropChange, CurvesChange, EditChange, MetadataChange, SaveFormat,
+    BLACK_RANGE, CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE, JPEG_QUALITIES, MAX_TONE,
 };
 
 use crate::arguments::{required, Arguments, Parsed};
@@ -28,6 +28,10 @@ to find them. Frames without overlap stay single photos.
 - Scans of negatives need invert. After that, set the black and the white point of red, green and \
 blue near the tone_range that view_photo gives. This also removes the orange cast of the film. \
 Crop the film border first, because it changes the tone range.
+- To make midtones brighter and keep the blacks dark, bend the curve and hold the shadows with \
+points on the diagonal. The gamma of the levels also lifts the shadows, which looks like haze.
+- Photos that are upside down need rotate_right: 2. If text in a photo reads mirrored, the film \
+was scanned from the wrong side: use one flip.
 - Stitching joins whole scans. Film borders that overlap the next frame can show as dark lines in \
 the panorama. These tools cannot remove them, so tell the user.
 - The film base and the arrangement of frames by hand are for the user. If a panorama does not \
@@ -42,6 +46,18 @@ pub(crate) fn definitions() -> Vec<Value> {
     let flag = |about: &str| json!({"type": "boolean", "description": about});
     let number = |about: &str| json!({"type": "number", "description": about});
     let frames = |about: &str| json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": about});
+    let turns = |direction: &str| {
+        json!({
+            "type": "integer",
+            "minimum": 1,
+            "description": format!(
+                "How many times to turn the photo by 90 degrees {direction}, from how it shows \
+                 now: 1 is a quarter turn, 2 is a half turn. A second call turns it further. \
+                 Turns come before flips. The crop keeps its content. Give rotate_left or \
+                 rotate_right, not both."
+            ),
+        })
+    };
     let area = |about: &str| {
         let side = json!({"type": "number", "minimum": 0, "maximum": 1});
         json!({
@@ -52,6 +68,15 @@ pub(crate) fn definitions() -> Vec<Value> {
             "additionalProperties": false,
         })
     };
+    let points = json!({
+        "type": "array",
+        "items": {
+            "type": "array",
+            "items": {"type": "number", "minimum": 0, "maximum": 1},
+            "minItems": 2,
+            "maxItems": 2,
+        },
+    });
     let photo = json!({
         "type": "object",
         "description": "Exactly one of: frame, a frame number; panorama, a panorama ID.",
@@ -180,7 +205,17 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "properties": {"red": levels, "green": levels, "blue": levels, "gray": levels},
                     "additionalProperties": false,
                 },
-                "crop": area("The part to keep, in shares of the uncropped photo from 0 to 1. Replaces the crop."),
+                "curves": {
+                    "type": "object",
+                    "description": "The tone curve of each channel as a list of [x, y] points. x is the tone after the levels, y the tone that shows, 0 is black and 1 is white. gray applies to monochrome photos. A list replaces all points of its curve, so to add, move or remove a point, take the list from the edits of the photo and give it back changed. A curve needs a point at x 0 and at x 1. An empty list makes it straight: [[0, 0], [1, 1]].",
+                    "properties": {"red": points, "green": points, "blue": points, "gray": points},
+                    "additionalProperties": false,
+                },
+                "rotate_left": turns("counterclockwise"),
+                "rotate_right": turns("clockwise"),
+                "flip_horizontal": flag("true mirrors the photo left to right, false shows it without this flip. true twice is still one flip."),
+                "flip_vertical": flag("true mirrors the photo top to bottom, false shows it without this flip. true twice is still one flip."),
+                "crop": area("The part to keep, in shares of the uncropped photo from 0 to 1, after rotation and flips. Replaces the crop."),
                 "remove_crop": flag("Shows the whole photo again."),
             }),
             &["photos"],
@@ -350,6 +385,9 @@ fn edit_change(given: &mut Arguments) -> Parsed<EditChange> {
         monochrome: given.flag("monochrome")?,
         exposure: given.number("exposure")?,
         contrast: given.number("contrast")?,
+        quarter_turns: quarter_turns(given)?,
+        flip_horizontal: given.flag("flip_horizontal")?,
+        flip_vertical: given.flag("flip_vertical")?,
         ..EditChange::default()
     };
     if let Some(mut levels) = given.object("levels")? {
@@ -359,7 +397,27 @@ fn edit_change(given: &mut Arguments) -> Parsed<EditChange> {
         change.gray = channel(&mut levels, "gray")?;
         levels.finish()?;
     }
+    if let Some(mut curves) = given.object("curves")? {
+        change.curves = CurvesChange {
+            red: curves.points("red")?,
+            green: curves.points("green")?,
+            blue: curves.points("blue")?,
+            gray: curves.points("gray")?,
+        };
+        curves.finish()?;
+    }
     Ok(change)
+}
+
+/// Clockwise turns of 90 degrees.
+fn quarter_turns(given: &mut Arguments) -> Parsed<i32> {
+    let left = given.whole::<u8>("rotate_left")?;
+    let right = given.whole::<u8>("rotate_right")?;
+    match (left, right) {
+        (Some(_), Some(_)) => Err("give rotate_left or rotate_right, not both".to_owned()),
+        (Some(turns), None) => Ok(-i32::from(turns)),
+        (None, turns) => Ok(turns.map_or(0, i32::from)),
+    }
 }
 
 fn channel(levels: &mut Arguments, name: &str) -> Parsed<ChannelLevelsChange> {
@@ -379,7 +437,7 @@ fn channel(levels: &mut Arguments, name: &str) -> Parsed<ChannelLevelsChange> {
 mod tests {
     use super::*;
     use stitch_application::PhotoRef;
-    use stitch_domain::CropSelection;
+    use stitch_domain::{CropSelection, CurvePoint};
 
     #[test]
     fn every_listed_tool_can_be_called() {
@@ -417,15 +475,30 @@ mod tests {
             "photos": [{"frame": 3}, {"panorama": 7}],
             "invert": true,
             "contrast": -0.25,
+            "rotate_left": 1,
+            "flip_horizontal": true,
+            "flip_vertical": false,
             "levels": {"blue": {"black": 0.5}},
+            "curves": {"red": [], "gray": [[0, 0.25], [1, 1]]},
             "crop": {"left": 0, "top": 0.25, "right": 1, "bottom": 0.75},
         });
         let change = EditChange {
             invert: Some(true),
             contrast: Some(-0.25),
+            quarter_turns: -1,
+            flip_horizontal: Some(true),
+            flip_vertical: Some(false),
             blue: ChannelLevelsChange {
                 black: Some(0.5),
                 ..ChannelLevelsChange::default()
+            },
+            curves: CurvesChange {
+                red: Some(Vec::new()),
+                gray: Some(vec![
+                    CurvePoint { x: 0.0, y: 0.25 },
+                    CurvePoint { x: 1.0, y: 1.0 },
+                ]),
+                ..CurvesChange::default()
             },
             ..EditChange::default()
         };
@@ -467,6 +540,22 @@ mod tests {
                 "adjust",
                 json!({"photos": [{"frame": 1}], "remove_crop": true,
                        "crop": {"left": 0, "top": 0, "right": 1, "bottom": 1}}),
+            ),
+            (
+                "adjust",
+                json!({"photos": [{"frame": 1}], "rotate_right": 0.5}),
+            ),
+            (
+                "adjust",
+                json!({"photos": [{"frame": 1}], "rotate_left": 1, "rotate_right": 1}),
+            ),
+            (
+                "adjust",
+                json!({"photos": [{"frame": 1}], "curves": {"gray": [[0]]}}),
+            ),
+            (
+                "adjust",
+                json!({"photos": [{"frame": 1}], "curves": {"cyan": []}}),
             ),
             ("export", json!({"format": "gif"})),
         ] {
