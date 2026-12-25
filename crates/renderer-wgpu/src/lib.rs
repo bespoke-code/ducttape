@@ -21,8 +21,6 @@ struct PreviewUniform {
 struct TextureState {
     bind_group: wgpu::BindGroup,
     _texture: wgpu::Texture,
-    width: u32,
-    height: u32,
     revision: u64,
 }
 
@@ -159,12 +157,6 @@ impl PreviewRenderer {
         self.format
     }
 
-    pub fn image_size(&self) -> Option<(u32, u32)> {
-        self.texture
-            .as_ref()
-            .map(|texture| (texture.width, texture.height))
-    }
-
     /// Uploads the image if its revision changed and updates the image rectangle.
     pub fn prepare(
         &mut self,
@@ -251,8 +243,6 @@ impl PreviewRenderer {
         self.texture = Some(TextureState {
             bind_group,
             _texture: texture,
-            width,
-            height,
             revision,
         });
     }

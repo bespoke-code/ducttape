@@ -263,14 +263,6 @@ pub trait ProgressSink: Send + Sync {
     fn report(&self, progress: StitchProgress);
 }
 
-/// A sink that discards progress updates.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoProgress;
-
-impl ProgressSink for NoProgress {
-    fn report(&self, _progress: StitchProgress) {}
-}
-
 impl<F> ProgressSink for F
 where
     F: Fn(StitchProgress) + Send + Sync,

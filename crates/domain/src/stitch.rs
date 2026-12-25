@@ -145,18 +145,6 @@ impl ColorCurve {
         Self { lut }
     }
 
-    /// Builds a curve from a per-channel multiplier, saturating at 255.
-    pub fn from_gain(gain: [f32; 3]) -> Self {
-        let mut curve = Self::identity();
-        for (lut, gain) in curve.lut.iter_mut().zip(gain) {
-            for (level, entry) in lut.iter_mut().enumerate() {
-                let value = level as f32 * gain;
-                *entry = value.round().clamp(0.0, 255.0) as u8;
-            }
-        }
-        curve
-    }
-
     /// Wraps precomputed lookup tables. Callers are responsible for keeping the
     /// tables monotone and within range.
     pub fn from_lut(lut: [[u8; 256]; 3]) -> Self {
@@ -366,6 +354,13 @@ fn top_left(homography: &Homography, width: f64, height: f64) -> (f64, f64) {
 mod tests {
     use super::*;
 
+    /// A curve that multiplies each channel, up to 255.
+    fn gain_curve(gain: [f32; 3]) -> ColorCurve {
+        ColorCurve::from_lut(
+            gain.map(|gain| std::array::from_fn(|level| (level as f32 * gain).round() as u8)),
+        )
+    }
+
     #[test]
     fn color_curve_identity_leaves_levels_unchanged() {
         let curve = ColorCurve::identity();
@@ -375,15 +370,15 @@ mod tests {
 
     #[test]
     fn color_curve_gain_saturates_instead_of_wrapping() {
-        let curve = ColorCurve::from_gain([2.0, 0.5, 1.0]);
+        let curve = gain_curve([2.0, 0.5, 1.0]);
         assert_eq!(curve.map([100, 100, 100]), [200, 50, 100]);
         assert_eq!(curve.map([200, 255, 10]), [255, 128, 10]);
     }
 
     #[test]
     fn color_curve_composition_applies_in_order() {
-        let brighten = ColorCurve::from_gain([1.5, 1.0, 1.0]);
-        let darken = ColorCurve::from_gain([0.5, 1.0, 1.0]);
+        let brighten = gain_curve([1.5, 1.0, 1.0]);
+        let darken = gain_curve([0.5, 1.0, 1.0]);
         assert_eq!(brighten.then(&darken).map([100, 100, 100]), [75, 100, 100]);
         assert_eq!(darken.then(&brighten).map([100, 100, 100]), [75, 100, 100]);
     }

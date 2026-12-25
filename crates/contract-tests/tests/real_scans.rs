@@ -83,7 +83,7 @@ fn real_roll() -> Option<&'static RealRoll> {
 
 fn stitch(images: &[SourceImage]) -> StitchResult {
     service()
-        .stitch(images, &StitchOptions::default(), &|_| {})
+        .stitch(images, &[], &[], &StitchOptions::default(), &|_| {})
         .unwrap()
 }
 

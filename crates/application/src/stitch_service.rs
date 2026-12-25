@@ -58,55 +58,16 @@ impl StitchService {
         }
     }
 
-    pub fn extractor(&self) -> &Arc<dyn FeatureExtractor> {
-        &self.extractor
-    }
-
-    pub fn matcher(&self) -> &Arc<dyn FeatureMatcher> {
-        &self.matcher
-    }
-
-    pub fn estimator(&self) -> &Arc<dyn HomographyEstimator> {
-        &self.estimator
-    }
-
-    pub fn compositor(&self) -> &Arc<dyn Compositor> {
-        &self.compositor
-    }
-
-    /// Runs the full pipeline. `progress` may be a closure thanks to the
-    /// blanket implementation on [`ProgressSink`].
-    pub fn stitch(
-        &self,
-        images: &[SourceImage],
-        options: &StitchOptions,
-        progress: &dyn ProgressSink,
-    ) -> CoreResult<StitchResult> {
-        self.stitch_with_manual(images, &[], options, progress)
-    }
-
-    /// Runs the pipeline with rough placements as a fallback.
-    ///
-    /// `manual[i]` maps image `i` into the reference frame of image 0. The
-    /// service still tries automatic registration first. A manual placement is
-    /// used only when no pair produces an acceptable homography, which lets a
-    /// user align featureless scans without losing automatic corrections for
-    /// the rest.
-    pub(crate) fn stitch_with_manual(
-        &self,
-        images: &[SourceImage],
-        manual: &[Option<Homography>],
-        options: &StitchOptions,
-        progress: &dyn ProgressSink,
-    ) -> CoreResult<StitchResult> {
-        self.stitch_with_rotations(images, &[], manual, options, progress)
-    }
-
     /// Runs the pipeline after applying a clockwise rotation to each source.
     ///
     /// `rotations[i]` is in degrees and may be empty when no image rotates.
-    /// Manual placements are expressed in the rotated image's coordinates.
-    pub fn stitch_with_rotations(
+    ///
+    /// `manual[i]` maps the rotated image `i` into the reference frame of
+    /// image 0, and may be empty too. Automatic registration comes first. A
+    /// manual placement is used only when no pair gives an acceptable
+    /// homography, so a user can align featureless scans and keep the
+    /// automatic corrections for the rest.
+    pub fn stitch(
         &self,
         images: &[SourceImage],
         rotations: &[f32],
@@ -727,9 +688,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use stitch_domain::{
-        Descriptor, Feature, FeatureMatch, GrayImage, Keypoint, NoProgress, Scan, WarpLayer,
-    };
+    use stitch_domain::{Descriptor, Feature, FeatureMatch, GrayImage, Keypoint, Scan, WarpLayer};
 
     /// A roll the doubles can see through. The gray level of a frame names
     /// it, `positions` is where each frame truly lies, and `overlaps` holds the
@@ -783,7 +742,7 @@ mod tests {
                     orientation: 0.0,
                     response: id as f32,
                 },
-                descriptor: Descriptor::from_slice(&[0.1; 128]).unwrap(),
+                descriptor: Descriptor::from_array([0.1; 128]),
             };
             Ok(FeatureSet::new((0..100).map(feature).collect()))
         }
@@ -928,6 +887,8 @@ mod tests {
         let result = service(scene)
             .stitch(
                 &frames(3, 200, 100),
+                &[],
+                &[],
                 &StitchOptions::default(),
                 &|progress: StitchProgress| {
                     stages
@@ -988,7 +949,7 @@ mod tests {
             ..StitchOptions::default()
         };
         let result = service(scene)
-            .stitch(&frames(3, 200, 100), &options, &NoProgress)
+            .stitch(&frames(3, 200, 100), &[], &[], &options, &|_| {})
             .unwrap();
         assert_eq!(
             pairs(&result),
@@ -1011,7 +972,13 @@ mod tests {
             .overlap(3, 2, 40, 40)
             .overlap(4, 2, 40, 40);
         let result = service(scene)
-            .stitch(&frames(4, 200, 100), &StitchOptions::default(), &NoProgress)
+            .stitch(
+                &frames(4, 200, 100),
+                &[],
+                &[],
+                &StitchOptions::default(),
+                &|_| {},
+            )
             .unwrap();
         assert_eq!(origins(&result)[3], (250.0, 0.0));
         let used: Vec<_> = pairs(&result)
@@ -1030,7 +997,13 @@ mod tests {
             .overlap(4, 3, 40, 40)
             .overlap(4, 2, 28, 28);
         let result = service(scene)
-            .stitch(&frames(4, 200, 100), &StitchOptions::default(), &NoProgress)
+            .stitch(
+                &frames(4, 200, 100),
+                &[],
+                &[],
+                &StitchOptions::default(),
+                &|_| {},
+            )
             .unwrap();
         assert_eq!(
             pairs(&result),
@@ -1052,7 +1025,13 @@ mod tests {
             .overlap(3, 2, 40, 80)
             .overlap(4, 3, 20, 16);
         let result = service(scene)
-            .stitch(&frames(4, 200, 100), &StitchOptions::default(), &NoProgress)
+            .stitch(
+                &frames(4, 200, 100),
+                &[],
+                &[],
+                &StitchOptions::default(),
+                &|_| {},
+            )
             .unwrap();
         let used: Vec<_> = pairs(&result)
             .into_iter()
@@ -1073,13 +1052,13 @@ mod tests {
         let images = frames(2, 200, 100);
         let options = StitchOptions::default();
         let error = service(Scene::new(&[(0.0, 0.0), (150.0, 0.0)]).overlap(2, 1, 12, 12))
-            .stitch(&images, &options, &NoProgress)
+            .stitch(&images, &[], &[], &options, &|_| {})
             .unwrap_err();
         assert!(matches!(error, CoreError::NotEnoughOverlap(name) if name == "frame-2"));
 
         let rough = [None, Some(Homography::translation(140.0, 5.0))];
         let result = service(scene)
-            .stitch_with_manual(&images, &rough, &options, &NoProgress)
+            .stitch(&images, &[], &rough, &options, &|_| {})
             .unwrap();
         assert_eq!(origins(&result), [(0.0, 0.0), (140.0, 5.0)]);
         assert_eq!(pairs(&result), [(2, 1, 12, 9, false, false)]);
@@ -1094,7 +1073,7 @@ mod tests {
             ..StitchOptions::default()
         };
         let result = service(scene)
-            .stitch(&frames(2, 1000, 400), &options, &NoProgress)
+            .stitch(&frames(2, 1000, 400), &[], &[], &options, &|_| {})
             .unwrap();
         assert_eq!(origins(&result), [(0.0, 0.0), (600.0, 0.0)]);
         assert_eq!(result.image.width(), 1600);
@@ -1103,12 +1082,12 @@ mod tests {
     #[test]
     fn requests_that_cannot_be_stitched_fail_early() {
         let stitch = |count, rotations: &[f32]| {
-            service(Scene::default()).stitch_with_rotations(
+            service(Scene::default()).stitch(
                 &frames(count, 20, 10),
                 rotations,
                 &[],
                 &StitchOptions::default(),
-                &NoProgress,
+                &|_| {},
             )
         };
         assert!(matches!(
@@ -1128,19 +1107,13 @@ mod tests {
     fn a_single_frame_comes_back_turned_by_its_rotation() {
         let images = frames(1, 200, 100);
         let result = service(Scene::default())
-            .stitch_with_rotations(
-                &images,
-                &[90.0],
-                &[],
-                &StitchOptions::default(),
-                &NoProgress,
-            )
+            .stitch(&images, &[90.0], &[], &StitchOptions::default(), &|_| {})
             .unwrap();
         assert_eq!((result.image.width(), result.image.height()), (100, 200));
         assert_eq!(result.placements[0].image_id, ImageId(1));
         assert!(result.diagnostics.pairs.is_empty());
         let unturned = service(Scene::default())
-            .stitch(&images, &StitchOptions::default(), &NoProgress)
+            .stitch(&images, &[], &[], &StitchOptions::default(), &|_| {})
             .unwrap();
         assert!(Arc::ptr_eq(
             &unturned.image,

@@ -200,7 +200,7 @@ impl FeatureMatcher for InMemoryMatcher {
             let mut second = f32::INFINITY;
             let mut best_index = 0;
             for (train_index, candidate) in train.iter().enumerate() {
-                let distance = feature.descriptor.squared_distance(&candidate.descriptor);
+                let distance = squared_distance(&feature.descriptor, &candidate.descriptor);
                 if distance < best {
                     second = best;
                     best = distance;
@@ -512,4 +512,9 @@ impl TerminalCommand for InMemoryTerminalCommand {
     fn unlink(&self) -> CoreResult<()> {
         self.change(&CommandStatus::Linked, CommandStatus::Missing)
     }
+}
+
+fn squared_distance(a: &Descriptor, b: &Descriptor) -> f32 {
+    let pairs = a.values.iter().zip(&b.values);
+    pairs.map(|(a, b)| (a - b) * (a - b)).sum()
 }
