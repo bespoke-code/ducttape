@@ -33,7 +33,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// icon; the empty one keeps eframe from replacing it with its own logo.
 fn window_icon() -> eframe::egui::IconData {
     let png: &[u8] = if cfg!(target_os = "macos") {
-        if mcp::program().is_ok_and(|program| in_app_bundle(&program)) {
+        if this_program().is_ok_and(|program| in_app_bundle(&program)) {
             return eframe::egui::IconData::default();
         }
         // With the margin that macOS icons have around their shape.
