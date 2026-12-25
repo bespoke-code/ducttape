@@ -538,7 +538,7 @@ impl DucttapeApp {
                     Ok(())
                 }
                 SidebarAction::Drop(target, dragged) => {
-                    self.workbench.drop_frames(target, &dragged).map(|effect| {
+                    self.workbench.drop_on(target, &dragged).map(|effect| {
                         if let Some(DropEffect::NewPanorama(_)) = effect {
                             self.sidebar.selection.clear();
                             self.close_arrange();

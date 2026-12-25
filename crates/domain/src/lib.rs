@@ -18,6 +18,7 @@ pub mod error;
 pub mod features;
 pub mod format;
 pub mod geometry;
+pub mod ids;
 pub mod image;
 pub mod levels;
 pub mod metadata;
@@ -25,6 +26,7 @@ pub mod naming;
 pub mod ports;
 pub mod quality;
 pub mod roll;
+pub mod roll_list;
 pub mod scan;
 pub mod stitch;
 
@@ -38,6 +40,7 @@ pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
 pub use format::SaveFormat;
 pub use geometry::{Homography, Point};
+pub use ids::{ImageId, PanoramaId};
 pub use image::{GrayImage, RgbaImage};
 pub use levels::{
     ChannelLevels, CurvePoint, Curves, Levels, ToneChannel, ToneCurve, TonePoint, BLACK_RANGE,
@@ -52,10 +55,8 @@ pub use ports::{
     JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
-pub use roll::{
-    ImageId, ImageLocator, LoadedFrame, Panorama, PanoramaId, Roll, RollItem, SourceImage,
-    MAX_PANORAMA_FRAMES,
-};
+pub use roll::{ImageLocator, LoadedFrame, Roll, SourceImage};
+pub use roll_list::{Panorama, RollItem, RollList, MAX_PANORAMA_FRAMES};
 pub use scan::{fit_preview, PreviewCache, Scan};
 pub use stitch::{
     ColorCurve, HomographyEstimate, ImagePlacement, PairDiagnostics, RoughPlacement,

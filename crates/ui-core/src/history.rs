@@ -261,7 +261,7 @@ impl Workbench {
         for panorama in before.roll.panoramas() {
             let name = panorama.name().unwrap_or_default();
             // Fails only for a panorama that is gone, which needs no name.
-            let _ = state.roll.rename_panorama(panorama.id(), name);
+            let _ = state.roll.list_mut().rename_panorama(panorama.id(), name);
         }
         state
     }

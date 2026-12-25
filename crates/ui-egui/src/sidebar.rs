@@ -1,18 +1,28 @@
 //! The sidebar: a source list of the roll with its panoramas and single
-//! photos. Frames move between them with drag and drop or a context menu.
+//! photos in one list. Drag and drop orders the list and groups frames; a
+//! context menu groups them too.
 //! The sidebar only reports intents; the caller applies them to the roll.
 
 use std::collections::HashSet;
 
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use stitch_domain::ImageId;
+use stitch_domain::{ImageId, RollItem};
 use stitch_ui_core::{
-    DropEffect, DropTarget, FrameRow, PanoramaId, PanoramaRow, RollView, StitchState,
+    Dragged, DropEffect, DropTarget, FrameRow, PanoramaId, PanoramaRow, RollView, StitchState,
 };
 
 const FRAME_ROW_HEIGHT: f32 = 44.0;
 const PANORAMA_ROW_HEIGHT: f32 = 46.0;
-const HEADER_HEIGHT: f32 = 24.0;
+const HEADER_HEIGHT: f32 = 32.0;
+const ROW_SPACING: f32 = 1.0;
+/// How close to the edge of a list entry frames drop next to it, not on it.
+const GAP_REACH: f32 = 11.0;
+/// Free space below the list, where a drop goes to its end.
+const LIST_END_HEIGHT: f32 = 24.0;
+/// How close to the edge of the sidebar a drag scrolls the list.
+const SCROLL_REACH: f32 = 36.0;
+/// Points per second.
+const SCROLL_SPEED: f32 = 480.0;
 const CHILD_INDENT: f32 = 22.0;
 const DISCLOSURE_WIDTH: f32 = 20.0;
 const STATUS_WIDTH: f32 = 22.0;
@@ -34,8 +44,8 @@ pub(crate) enum SidebarAction {
     RoughArrange(PanoramaId),
     SetMonochrome(Vec<ImageId>, bool),
     Remove(Vec<ImageId>),
-    /// Frames dropped on a target; the workbench decides what that does.
-    Drop(DropTarget, Vec<ImageId>),
+    /// A drop on a target; the workbench decides what that does.
+    Drop(DropTarget, Dragged),
 }
 
 pub(crate) struct Sidebar {
@@ -56,9 +66,10 @@ struct Rename {
 }
 
 /// Read-only state shared by all rows of one pass.
+#[derive(Clone, Copy)]
 struct Pass<'a> {
     view: &'a RollView,
-    dragged: Option<&'a [ImageId]>,
+    dragged: Option<&'a Dragged>,
     released: bool,
     busy: bool,
     active: Option<PanoramaId>,
@@ -112,12 +123,12 @@ impl Sidebar {
         let payload = if busy {
             None
         } else {
-            egui::DragAndDrop::payload::<Vec<ImageId>>(ui.ctx())
+            egui::DragAndDrop::payload::<Dragged>(ui.ctx())
         };
         let released = payload.is_some() && ui.input(|i| i.pointer.any_released());
         let pass = Pass {
             view,
-            dragged: payload.as_deref().map(Vec::as_slice),
+            dragged: payload.as_deref(),
             released,
             busy,
             active,
@@ -142,22 +153,56 @@ impl Sidebar {
         thumbnail: &mut Thumbnail<'_>,
         actions: &mut Vec<SidebarAction>,
     ) {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        if view.panoramas.is_empty() && view.singles.is_empty() {
+        ui.spacing_mut().item_spacing.y = ROW_SPACING;
+        let items = view.list.items();
+        if items.is_empty() {
             return;
         }
-        self.panorama_header(ui, pass, actions);
-        for row in &view.panoramas {
-            self.panorama_row(ui, pass, row, thumbnail, actions);
-            if self.expanded.contains(&row.id) {
-                for frame in &row.frames {
-                    self.frame_row(ui, pass, frame, Some(row.id), thumbnail, actions);
+        if pass.dragged.is_some() {
+            scroll_at_edges(ui);
+        }
+        self.header(ui, pass, actions);
+        let mut insertion = None;
+        for (index, item) in items.iter().enumerate() {
+            let height = self.item_height(view, *item) + ROW_SPACING;
+            let rect =
+                Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+            let next = items.get(index + 1).copied();
+            let gap = pointed_gap(ui, pass, rect, *item, next);
+            if let Some((before, y)) = gap {
+                insertion = drop_in_gap(ui, pass, before, actions).then_some((rect, y));
+            }
+            // In a gap, the rows are no targets.
+            let pass = &Pass {
+                dragged: pass.dragged.filter(|_| gap.is_none()),
+                ..*pass
+            };
+            match item {
+                RollItem::Panorama(id) => {
+                    let Some(row) = view.panorama(*id) else {
+                        continue;
+                    };
+                    self.panorama_row(ui, pass, row, thumbnail, actions);
+                    if self.expanded.contains(id) {
+                        for frame in &row.frames {
+                            self.frame_row(ui, pass, frame, Some(*id), thumbnail, actions);
+                        }
+                    }
+                }
+                RollItem::Single(id) => {
+                    if let Some(frame) = view.frame(*id) {
+                        self.frame_row(ui, pass, frame, None, thumbnail, actions);
+                    }
                 }
             }
         }
-        self.singles_header(ui, pass, actions);
-        for frame in &view.singles {
-            self.frame_row(ui, pass, frame, None, thumbnail, actions);
+        let height = ui.available_height().max(LIST_END_HEIGHT);
+        let (_, end) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+        if ui.rect_contains_pointer(end) && drop_in_gap(ui, pass, None, actions) {
+            insertion = Some((end, end.top()));
+        }
+        if let Some((rect, y)) = insertion {
+            paint_insertion(ui, rect, y);
         }
     }
 
@@ -187,16 +232,11 @@ impl Sidebar {
         }
     }
 
-    fn panorama_header(
-        &mut self,
-        ui: &mut egui::Ui,
-        pass: &Pass,
-        actions: &mut Vec<SidebarAction>,
-    ) {
+    fn header(&mut self, ui: &mut egui::Ui, pass: &Pass, actions: &mut Vec<SidebarAction>) {
         ui.horizontal(|ui| {
-            ui.set_min_height(HEADER_HEIGHT + 8.0);
+            ui.set_min_height(HEADER_HEIGHT);
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Panoramas").size(11.0).strong().weak());
+            ui.label(egui::RichText::new("Photos").size(11.0).strong().weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 let stitchable = pass.view.panoramas.iter().any(|row| {
@@ -232,28 +272,17 @@ impl Sidebar {
         });
     }
 
-    fn singles_header(&mut self, ui: &mut egui::Ui, pass: &Pass, actions: &mut Vec<SidebarAction>) {
-        ui.add_space(14.0);
-        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEADER_HEIGHT));
-        let hint = self.drop_feedback(ui, pass, rect, DropTarget::Singles, actions);
-        let visuals = ui.visuals();
-        let painter = ui.painter();
-        let title = painter.text(
-            egui::pos2(rect.left() + 6.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            "Single Photos",
-            FontId::proportional(11.0),
-            visuals.weak_text_color(),
-        );
-        painter.text(
-            egui::pos2(title.right() + 6.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            pass.view.singles.len(),
-            FontId::proportional(11.0),
-            visuals.weak_text_color(),
-        );
-        if let Some(label) = hint {
-            paint_drop_hint(ui, rect, label);
+    /// Height of a list entry with the frames it shows.
+    fn item_height(&self, view: &RollView, item: RollItem) -> f32 {
+        match item {
+            RollItem::Single(_) => FRAME_ROW_HEIGHT,
+            RollItem::Panorama(id) => {
+                let frames = view
+                    .panorama(id)
+                    .filter(|_| self.expanded.contains(&id))
+                    .map_or(0, |row| row.frames.len());
+                PANORAMA_ROW_HEIGHT + frames as f32 * (FRAME_ROW_HEIGHT + ROW_SPACING)
+            }
         }
     }
 
@@ -269,8 +298,11 @@ impl Sidebar {
         let response = ui.interact(
             rect,
             ui.make_persistent_id(("sidebar-panorama", row.id.0)),
-            Sense::click(),
+            row_sense(pass),
         );
+        if response.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), Dragged::Panorama(row.id));
+        }
         let disclosure = Rect::from_min_max(
             rect.min,
             egui::pos2(rect.left() + DISCLOSURE_WIDTH, rect.bottom()),
@@ -453,24 +485,19 @@ impl Sidebar {
         actions: &mut Vec<SidebarAction>,
     ) {
         let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), FRAME_ROW_HEIGHT));
-        let sense = if pass.busy {
-            Sense::click()
-        } else {
-            Sense::click_and_drag()
-        };
         let response = ui.interact(
             rect,
             ui.make_persistent_id(("sidebar-frame", frame.id.0)),
-            sense,
+            row_sense(pass),
         );
 
         if response.drag_started() {
-            let payload = if self.selection.contains(&frame.id) {
+            let frames = if self.selection.contains(&frame.id) {
                 self.selection.clone()
             } else {
                 vec![frame.id]
             };
-            egui::DragAndDrop::set_payload(ui.ctx(), payload);
+            egui::DragAndDrop::set_payload(ui.ctx(), Dragged::Frames(frames));
         }
         if response.clicked() {
             let modifiers = ui.input(|i| i.modifiers);
@@ -665,12 +692,98 @@ impl Sidebar {
             if let DropEffect::AddToPanorama(_, id) = &effect {
                 self.expanded.insert(*id);
             }
-            actions.push(SidebarAction::Drop(target, dragged.to_vec()));
+            actions.push(SidebarAction::Drop(target, dragged.clone()));
             None
         } else {
             drop_label(pass.view, &effect)
         }
     }
+}
+
+fn row_sense(pass: &Pass) -> Sense {
+    if pass.busy {
+        Sense::click()
+    } else {
+        Sense::click_and_drag()
+    }
+}
+
+/// The list entry that a drop at the pointer goes before, and the height of
+/// that gap, while the pointer is in a gap next to the entry in `rect`.
+fn pointed_gap(
+    ui: &egui::Ui,
+    pass: &Pass,
+    rect: Rect,
+    item: RollItem,
+    next: Option<RollItem>,
+) -> Option<(Option<RollItem>, f32)> {
+    let reach = match pass.dragged? {
+        Dragged::Frames(_) => GAP_REACH,
+        // A panorama only moves, so all of the entry belongs to its gaps.
+        Dragged::Panorama(_) => rect.height() / 2.0,
+    };
+    let pointer = ui
+        .ctx()
+        .pointer_interact_pos()
+        .filter(|_| ui.rect_contains_pointer(rect))?;
+    if pointer.y < rect.top() + reach {
+        Some((Some(item), rect.top()))
+    } else if pointer.y >= rect.bottom() - reach {
+        Some((next, rect.bottom()))
+    } else {
+        None
+    }
+}
+
+/// Emits the move on release. Returns true while the gap shows as a target.
+fn drop_in_gap(
+    ui: &egui::Ui,
+    pass: &Pass,
+    before: Option<RollItem>,
+    actions: &mut Vec<SidebarAction>,
+) -> bool {
+    let target = DropTarget::Before(before);
+    let Some(dragged) = pass
+        .dragged
+        .filter(|dragged| pass.view.drop_effect(target, dragged).is_some())
+    else {
+        return false;
+    };
+    if pass.released {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        actions.push(SidebarAction::Drop(target, dragged.clone()));
+    }
+    !pass.released
+}
+
+/// Scrolls the list while a drag is near its top or bottom edge.
+fn scroll_at_edges(ui: &egui::Ui) {
+    let shown = ui.clip_rect();
+    let Some(pointer) = ui
+        .ctx()
+        .pointer_interact_pos()
+        .filter(|pointer| shown.x_range().contains(pointer.x))
+    else {
+        return;
+    };
+    let direction = if pointer.y < shown.top() + SCROLL_REACH {
+        1.0
+    } else if pointer.y > shown.bottom() - SCROLL_REACH {
+        -1.0
+    } else {
+        return;
+    };
+    let step = direction * SCROLL_SPEED * ui.input(|i| i.stable_dt.min(0.1));
+    ui.scroll_with_delta_animation(egui::vec2(0.0, step), egui::style::ScrollAnimation::none());
+    ui.ctx().request_repaint();
+}
+
+/// The line that shows where a dragged list entry goes.
+fn paint_insertion(ui: &egui::Ui, rect: Rect, y: f32) {
+    let stroke = Stroke::new(2.0, crate::style::ACCENT);
+    let left = egui::pos2(rect.left() + 4.0, y);
+    ui.painter().circle_stroke(left, 3.0, stroke);
+    ui.painter().hline(left.x + 3.0..=rect.right(), y, stroke);
 }
 
 fn drop_label(view: &RollView, effect: &DropEffect) -> Option<String> {
@@ -679,7 +792,7 @@ fn drop_label(view: &RollView, effect: &DropEffect) -> Option<String> {
         DropEffect::AddToPanorama(_, id) => {
             view.panorama(*id).map(|row| format!("Add to {}", row.name))
         }
-        DropEffect::MakeSingle(_) => Some("Make Single Photo".to_owned()),
+        DropEffect::Move(..) => None,
     }
 }
 
@@ -735,13 +848,19 @@ fn apply_click(
 }
 
 fn visible_order(view: &RollView, expanded: &HashSet<PanoramaId>) -> Vec<ImageId> {
-    view.panoramas
-        .iter()
-        .filter(|row| expanded.contains(&row.id))
-        .flat_map(|row| row.frames.iter())
-        .chain(view.singles.iter())
-        .map(|frame| frame.id)
-        .collect()
+    let mut order = Vec::new();
+    for item in view.list.items() {
+        match item {
+            RollItem::Single(id) => order.push(id),
+            RollItem::Panorama(id) if expanded.contains(&id) => order.extend(
+                view.panorama(id)
+                    .into_iter()
+                    .flat_map(|row| row.frames.iter().map(|frame| frame.id)),
+            ),
+            RollItem::Panorama(_) => {}
+        }
+    }
+    order
 }
 
 fn status_line(row: &PanoramaRow) -> String {
@@ -877,6 +996,8 @@ fn paint_drop_hint(ui: &egui::Ui, rect: Rect, label: String) {
 
 #[cfg(test)]
 mod tests {
+    use stitch_domain::RollList;
+
     use super::*;
 
     fn frame(id: u64) -> FrameRow {
@@ -889,8 +1010,11 @@ mod tests {
     }
 
     fn view() -> RollView {
+        let mut list = RollList::new(ids(&[3, 1, 2, 4]));
+        list.group(&ids(&[1, 2])).unwrap();
         RollView {
             name: "Roll 12".to_owned(),
+            list,
             panoramas: vec![PanoramaRow {
                 id: PanoramaId(1),
                 name: "FSC_001".to_owned(),
@@ -942,7 +1066,7 @@ mod tests {
         let view = view();
         assert_eq!(visible_order(&view, &HashSet::new()), ids(&[3, 4]));
         let expanded = HashSet::from([PanoramaId(1)]);
-        assert_eq!(visible_order(&view, &expanded), ids(&[1, 2, 3, 4]));
+        assert_eq!(visible_order(&view, &expanded), ids(&[3, 1, 2, 4]));
     }
 
     #[test]
