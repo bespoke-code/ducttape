@@ -140,9 +140,16 @@ impl eframe::App for DucttapeApp {
         }
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.menu.take() {
+            // A focused text field has its own undo, and AppKit leaves it the key
+            // of a greyed-out item.
             let typing = ctx.text_edit_focused();
             menu.update(
-                |command| self.can_run(command) || (typing && command.belongs_to_text()),
+                |command| {
+                    if typing && command.belongs_to_text() {
+                        return true;
+                    }
+                    self.can_run(command) && !(typing && command.conflicts_with_text())
+                },
                 |command| self.menu_title(command),
             );
             self.menu = Some(menu);
@@ -431,7 +438,12 @@ impl DucttapeApp {
         // both can be checked on one machine.
         #[cfg(target_os = "macos")]
         if std::env::var_os("DUCTTAPE_BUILTIN_PANELS").is_none() {
-            if let Some(choice) = native::run(mode, start, filename) {
+            let run = || native::run(mode, start, filename);
+            let choice = match &self.menu {
+                Some(menu) => menu.with_system_editing(run),
+                None => run(),
+            };
+            if let Some(choice) = choice {
                 self.take_choice(choice);
             }
             return;

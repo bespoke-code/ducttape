@@ -9,6 +9,7 @@
 - Tests never write or delete files outside their own temporary folder. Code that deletes the files it finds takes its folder as a parameter; its tests give it a temporary folder, never a shared one such as the system temp folder or `$HOME`.
 - Run mutation tests only isolated from the host, never directly on it, and never on push.
 - Run, click through and photograph the app only in the `app-sandbox` skill (`.claude/skills/app-sandbox/`), never on the desktop of the user. Each agent, subagent or session that does this gets its own sandbox with its own virtual screen.
+- Before you ask the user for more permissions, always look for a skill that can help with what you want to do, first in `.claude/skills/` on the latest main.
 - Clean up after yourself and respect disk space. Remove the files, folders, containers and volumes your work creates once you no longer need them, also when a run stops early.
 - Naming: model code uses film digitization and panorama stitching terms (roll, frame, scan, preview, panorama, canvas, corners, crop, film base), never generic jargon such as `quad`. UI code uses Apple HIG component terms (toolbar, sidebar, inspector, segmented control, disclosure group, popover, HUD panel, sheet, pull-down button).
 

@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use stitch_domain::{
-    EditSettings, StitchOptions, ToneChannel, TonePoint, BLACK_RANGE, CONTRAST_RANGE,
+    EditSettings, PanoramaId, StitchOptions, ToneChannel, TonePoint, BLACK_RANGE, CONTRAST_RANGE,
     EXPOSURE_RANGE, GAMMA_RANGE, WHITE_RANGE,
 };
 use stitch_ui_core::StitchState;
@@ -50,6 +50,33 @@ fn metadata_field(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String
             .changed();
     });
     changed
+}
+
+/// Edits the name of a panorama and returns it when it changed. The roll stores
+/// names without outer spaces, so the field keeps the text as typed; otherwise
+/// the space between two words is lost before the second word starts.
+fn panorama_name_field(
+    ui: &mut egui::Ui,
+    panorama: PanoramaId,
+    stored: &str,
+    hint: &str,
+) -> Option<String> {
+    let draft_id = ui.scope_id().with(("panorama-name", panorama.0));
+    let mut name = ui
+        .data(|data| data.get_temp::<String>(draft_id))
+        .filter(|draft| draft.trim() == stored)
+        .unwrap_or_else(|| stored.to_owned());
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut name)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
+    );
+    if response.lost_focus() {
+        ui.data_mut(|data| data.remove::<String>(draft_id));
+    } else if response.changed() {
+        ui.data_mut(|data| data.insert_temp(draft_id, name.clone()));
+    }
+    response.changed().then_some(name)
 }
 
 fn draw_swatch(ui: &mut egui::Ui, color: [u8; 3]) {
@@ -369,19 +396,8 @@ impl DucttapeApp {
         disclosure(ui, "Panorama", true, |ui| match active {
             Some(row) => {
                 form_row(ui, "Name", |ui| {
-                    let mut name = if row.named {
-                        row.name.clone()
-                    } else {
-                        String::new()
-                    };
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut name)
-                                .hint_text(row.name.as_str())
-                                .desired_width(f32::INFINITY),
-                        )
-                        .changed()
-                    {
+                    let stored = if row.named { row.name.as_str() } else { "" };
+                    if let Some(name) = panorama_name_field(ui, row.id, stored, &row.name) {
                         self.workbench.rename_panorama(row.id, &name);
                     }
                 });
@@ -599,6 +615,40 @@ mod tests {
     use stitch_domain::RgbaImage;
 
     use super::*;
+
+    /// Types `keys` one frame at a time into the name field of a panorama and
+    /// returns the stored name, which has no outer spaces.
+    fn type_panorama_name(keys: &[&str]) -> String {
+        let ctx = egui::Context::default();
+        let mut stored = String::new();
+        let mut frame = |events: Vec<egui::Event>, focus: bool| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let field = ui.next_auto_id();
+                if let Some(name) = panorama_name_field(ui, PanoramaId(1), &stored, "FSC_001") {
+                    stored = name.trim().to_owned();
+                }
+                if focus {
+                    ui.memory_mut(|memory| memory.request_focus(field));
+                }
+            });
+            output.textures_delta.clear();
+        };
+        frame(Vec::new(), true);
+        for key in keys {
+            frame(vec![egui::Event::Text((*key).to_owned())], false);
+        }
+        stored
+    }
+
+    #[test]
+    fn panorama_name_keeps_spaces_typed_between_words() {
+        let typed = type_panorama_name(&["A", " ", "b", " ", " ", "c", " "]);
+        assert_eq!(typed, "A b  c");
+    }
 
     fn developed(settings: EditSettings) -> RgbaImage {
         let image = RgbaImage::from_fn(256, 1, |x, _| [x as u8, x as u8, x as u8, 255]);

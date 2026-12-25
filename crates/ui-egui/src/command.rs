@@ -163,7 +163,7 @@ impl Command {
 
     /// Commands that act on the sidebar must not fire while a text field
     /// is being edited, where the same keys edit text.
-    fn conflicts_with_text(self) -> bool {
+    pub(crate) fn conflicts_with_text(self) -> bool {
         matches!(self, Self::RemoveImage)
     }
 
@@ -345,33 +345,12 @@ impl DucttapeApp {
     fn shortcut_commands(&self, ctx: &egui::Context) -> Vec<Command> {
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
-            return menu.take_commands();
+            return menu.take_commands(ctx);
         }
         if self.dialog_open() {
             return Vec::new();
         }
-        // Shortcuts with Shift or Option first, so Command-O does not also
-        // match Shift-Command-O.
-        let mut shortcuts: Vec<(Command, egui::KeyboardShortcut)> = Command::ALL
-            .into_iter()
-            .filter_map(|command| {
-                let (modifiers, key) = command.shortcut()?;
-                Some((
-                    command,
-                    egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key),
-                ))
-            })
-            .collect();
-        shortcuts.sort_by_key(|(_, shortcut)| {
-            std::cmp::Reverse(shortcut.modifiers.shift as u8 + shortcut.modifiers.alt as u8)
-        });
-        ctx.input_mut(|input| {
-            shortcuts
-                .into_iter()
-                .filter(|(_, shortcut)| input.consume_shortcut(shortcut))
-                .map(|(command, _)| command)
-                .collect()
-        })
+        pressed_shortcuts(ctx)
     }
 
     /// Rough Arrange, the sheets and the question of an agent are about the
@@ -399,6 +378,35 @@ impl DucttapeApp {
     }
 }
 
+/// Takes the shortcuts of this frame out of the input. A focused text field
+/// keeps the keys that edit text.
+fn pressed_shortcuts(ctx: &egui::Context) -> Vec<Command> {
+    let typing = ctx.text_edit_focused();
+    // Shortcuts with Shift or Option first, so Command-O does not also
+    // match Shift-Command-O.
+    let mut shortcuts: Vec<(Command, egui::KeyboardShortcut)> = Command::ALL
+        .into_iter()
+        .filter(|command| !(typing && command.conflicts_with_text()))
+        .filter_map(|command| {
+            let (modifiers, key) = command.shortcut()?;
+            Some((
+                command,
+                egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key),
+            ))
+        })
+        .collect();
+    shortcuts.sort_by_key(|(_, shortcut)| {
+        std::cmp::Reverse(shortcut.modifiers.shift as u8 + shortcut.modifiers.alt as u8)
+    });
+    ctx.input_mut(|input| {
+        shortcuts
+            .into_iter()
+            .filter(|(_, shortcut)| input.consume_shortcut(shortcut))
+            .map(|(command, _)| command)
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +420,38 @@ mod tests {
             repeat,
             modifiers,
         }
+    }
+
+    /// Presses Control-Backspace after "Roll 12" with the text field or a
+    /// button focused, and returns the text and the commands.
+    fn control_backspace(in_text: bool) -> (String, Vec<Command>) {
+        let ctx = egui::Context::default();
+        let mut text = "Roll 12".to_owned();
+        let mut commands = Vec::new();
+        let modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+        for events in [Vec::new(), vec![press(Key::Backspace, modifiers, false)]] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                commands.extend(pressed_shortcuts(ui.ctx()));
+                let field = ui.text_edit_singleline(&mut text);
+                let button = ui.button("Export");
+                if in_text { field } else { button }.request_focus();
+            });
+            output.textures_delta.clear();
+        }
+        (text, commands)
+    }
+
+    #[test]
+    fn only_a_focused_text_field_keeps_the_keys_that_edit_text() {
+        assert_eq!(control_backspace(true), ("Roll ".to_owned(), Vec::new()));
+        assert_eq!(
+            control_backspace(false),
+            ("Roll 12".to_owned(), vec![Command::RemoveImage])
+        );
     }
 
     #[test]
