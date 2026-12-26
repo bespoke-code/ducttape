@@ -186,7 +186,10 @@ impl Workbench {
             id,
             number: self.roll.frame_number(id)?,
             file_name: image.name.clone(),
-            monochrome: self.photo_edits(id).monochrome,
+            monochrome: self
+                .photos
+                .get(&id.into())
+                .is_some_and(|photo| photo.edits.monochrome),
         })
     }
 

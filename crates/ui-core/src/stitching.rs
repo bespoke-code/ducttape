@@ -308,16 +308,10 @@ impl Workbench {
         let by_hand = !result.diagnostics.placed_by_hand.is_empty();
         let look = self.first_look(id);
         let stitch = self.stitches.entry(id).or_default();
-        let photo = self.photos.entry(id.into()).or_default();
+        let photo = self.photos.entry(id.into()).or_insert(look);
         let size = |result: &StitchedPanorama| (result.scan.width(), result.scan.height());
-        let previous = stitch.result.as_ref().map(size);
-        if photo.edits.is_identity() {
-            photo.edits = look.edits;
-        } else if previous.is_some_and(|previous| previous != size(&result)) {
+        if stitch.result.as_ref().map(size) != Some(size(&result)) {
             photo.edits.crop = None;
-        }
-        if previous.is_none() && photo.metadata.is_empty() {
-            photo.metadata = look.metadata;
         }
         stitch.result = Some(result);
         stitch.state = StitchState::Stitched;
@@ -914,5 +908,41 @@ mod tests {
 
         workbench.set_rough_placements(&[(ids[0], placement(0.0, 0.0))]);
         assert!(workbench.manual_placements().is_empty());
+    }
+
+    #[test]
+    fn a_panorama_keeps_its_own_look_in_the_next_stitch() {
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo_with(3), 3);
+        let ids = frame_ids(&workbench);
+        let negative = EditSettings {
+            invert: true,
+            ..EditSettings::default()
+        };
+        workbench.update_photo_edits(ids[0], negative.clone());
+        let id = workbench.group_frames(&ids[..2]).unwrap();
+        stitch_panorama(&mut workbench, id);
+        assert_eq!(workbench.photo_edits(id), negative);
+
+        workbench.update_photo_edits(id, EditSettings::default());
+        stitch_panorama(&mut workbench, id);
+        assert_eq!(workbench.photo_edits(id), EditSettings::default());
+
+        // The crop does not fit the panorama with one more frame.
+        let cropped = EditSettings {
+            exposure: 0.5,
+            crop: Some(stitch_domain::CropRect {
+                x: 1,
+                y: 1,
+                width: 4,
+                height: 4,
+            }),
+            ..EditSettings::default()
+        };
+        workbench.update_photo_edits(id, cropped);
+        workbench.add_to_panorama(&ids[2..], id).unwrap();
+        stitch_panorama(&mut workbench, id);
+        let edits = workbench.photo_edits(id);
+        assert_eq!((edits.crop, edits.exposure), (None, 0.5));
     }
 }

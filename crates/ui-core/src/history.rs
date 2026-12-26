@@ -122,10 +122,6 @@ impl Snapshot {
                 RollItem::Single(_) => true,
             }
     }
-
-    fn photo(&self, photo: RollItem) -> Photo {
-        self.photos.get(&photo).cloned().unwrap_or_default()
-    }
 }
 
 /// Clones of one result share its thumbnail. Without a stitch there is none.
@@ -232,7 +228,7 @@ impl Workbench {
     /// background only adds photos and replaces stitched results.
     fn is_edited(&self, before: &Snapshot) -> bool {
         let changed = |(id, now): (&RollItem, &Photo)| {
-            before.has_picture(*id, &self.stitches) && *now != before.photo(*id)
+            before.has_picture(*id, &self.stitches) && Some(now) != before.photos.get(id)
         };
         self.photos.iter().any(changed)
             || before.roll.panoramas().iter().any(|panorama| {
@@ -246,11 +242,13 @@ impl Workbench {
     /// the work in the background did, without what the user did meanwhile.
     fn without_edits_since(&self, before: &Snapshot) -> Snapshot {
         let mut state = self.snapshot();
-        for (id, photo) in &mut state.photos {
-            if before.has_picture(*id, &self.stitches) {
-                *photo = before.photo(*id);
+        state.photos.retain(|id, photo| {
+            if !before.has_picture(*id, &self.stitches) {
+                return true;
             }
-        }
+            let then = before.photos.get(id);
+            then.map(|then| photo.clone_from(then)).is_some()
+        });
         state.manual.clone_from(&before.manual);
         state.gear.clone_from(&before.gear);
         for panorama in before.roll.panoramas() {
