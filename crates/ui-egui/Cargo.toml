@@ -15,12 +15,12 @@ egui.workspace = true
 egui-wgpu.workspace = true
 eframe.workspace = true
 log.workspace = true
+# On Linux, it finds the desktop portal at run time and links to no library.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 
-# Native menu bar and Open/Save panels on macOS. Linux keeps the in-app
-# dialog, which needs no GTK or portal libraries.
+# Native menu bar on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.21", default-features = false }
-rfd = { version = "0.18", default-features = false }
 # Already built for winit; used to give the window a unified toolbar.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSToolbar", "NSWindow"] }

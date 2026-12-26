@@ -23,18 +23,18 @@
     },
     {
       "group": "hidden",
-      "title": "Five ports have no contract tests",
-      "files": ["domain/ports", "application/config", "application/agent_setup", "testkit/contracts", "storage/panorama_files", "storage/local_files", "storage/config_file", "storage/agent_tools", "imaging/jpeg"],
+      "title": "Four ports have no contract tests",
+      "files": ["domain/ports", "application/config", "application/agent_setup", "testkit/contracts", "storage/panorama_files", "storage/config_file", "storage/agent_tools", "imaging/jpeg"],
       "tests": true,
-      "text": "The contract suites do not cover `FileRepository`, `PanoramaStore`, `ConfigStore`, `PhotoEncoder` or `AgentRegistry`. `PanoramaFile` in storage is a second `ImageRepository`, but it never runs the contract of that port.",
+      "text": "The contract suites do not cover `PanoramaStore`, `ConfigStore`, `PhotoEncoder` or `AgentRegistry`. `PanoramaFile` in storage is a second `ImageRepository`, but it never runs the contract of that port.",
       "fix": "Add the missing suites and run them against storage and imaging."
     },
     {
       "group": "hidden",
       "title": "The image port does two jobs",
-      "files": ["domain/ports", "imaging/repository", "application/import", "application/files"],
-      "text": "`ImageRepository` decodes images and also lists and creates folders, which `FileRepository` does too. Its defaults hide gaps: an adapter that does not implement `create_folder` reports success and creates nothing.",
-      "fix": "Keep folder work in `FileRepository` and make the remaining methods required."
+      "files": ["domain/ports", "imaging/repository", "application/import"],
+      "text": "`ImageRepository` decodes images and also lists and creates folders. Its defaults hide gaps: an adapter that does not implement `create_folder` reports success and creates nothing.",
+      "fix": "Give folders a port of their own and make the methods of both required."
     },
     {
       "group": "hidden",

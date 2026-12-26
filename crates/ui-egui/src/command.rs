@@ -3,9 +3,8 @@
 
 use eframe::egui;
 
-use stitch_ui_core::FilePanelMode;
-
 use crate::app::DucttapeApp;
+use crate::file_panel::FilePanelMode;
 use crate::inspector::InspectorTab;
 use crate::sidebar::Sidebar;
 
@@ -374,7 +373,7 @@ impl DucttapeApp {
     }
 
     fn dialog_open(&self) -> bool {
-        self.dialog.is_open()
+        self.file_panel.is_open()
             || self.export_sheet.is_open()
             || self.replace_alert.is_some()
             || self.quit_alert

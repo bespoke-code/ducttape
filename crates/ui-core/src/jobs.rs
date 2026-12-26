@@ -553,12 +553,15 @@ impl Jobs {
     // ----- export -----
 
     /// Writes the shown photo with its edits to `path` in the background.
-    pub fn export_photo(&mut self, workbench: &mut Workbench, path: &Path) {
+    pub fn export_photo(&mut self, workbench: &mut Workbench, path: &Path, replace: bool) {
         if workbench.is_busy() {
             log::warn!("did not export {}: other work runs", path.display());
             return;
         }
         let locator = ImageLocator::from(path);
+        if !replace && self.roll_service.repository().exists(&locator) {
+            return workbench.fail_stitch(format!("{} already exists.", locator.display_name()));
+        }
         let job = match workbench.photo_export(&locator, SaveOptions::default()) {
             Ok(job) => job,
             Err(error) => return workbench.fail_stitch(error.to_string()),
@@ -1254,7 +1257,7 @@ mod tests {
         assert!(rig.workbench.is_busy(), "an edit does not end the export");
         // A second export does not start.
         rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"));
+            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"), false);
         drop(saved);
         rig.poll_until_idle();
         assert_eq!(
@@ -1325,7 +1328,7 @@ mod tests {
             },
         );
         rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"));
+            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"), false);
         assert!(rig.workbench.is_busy());
         assert_eq!(rig.workbench.unexported_photos(), 1);
         rig.poll_until_idle();
@@ -1333,7 +1336,11 @@ mod tests {
         assert_eq!(rig.saved(), ["/prints/frame.png"]);
         assert_eq!(rig.workbench.unexported_photos(), 0);
         rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("image-0.png"));
+            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"), false);
+        assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
+        assert_eq!(rig.saved().len(), 1, "the file stays as it is");
+        rig.jobs
+            .export_photo(&mut rig.workbench, Path::new("image-0.png"), true);
         assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
     }
 

@@ -1,4 +1,4 @@
-//! The card that sheets, file panels and alerts are drawn on, after the
+//! The card that sheets and alerts are drawn on, after the
 //! current macOS design: it floats over the dimmed window, is rounded on all
 //! sides, and its curve grows with its size.
 
