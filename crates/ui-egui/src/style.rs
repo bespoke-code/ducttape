@@ -13,7 +13,7 @@ pub(crate) fn apply(ctx: &egui::Context, fonts: Fonts) {
     ctx.style_mut_of(Theme::Dark, |style| configure(style, &Palette::DARK));
 }
 
-/// Colors of the mockup, per appearance.
+/// Colors per appearance.
 pub(crate) struct Palette {
     dark: bool,
     pub(crate) window: Color32,

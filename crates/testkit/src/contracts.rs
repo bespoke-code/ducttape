@@ -7,10 +7,9 @@
 use std::sync::Arc;
 
 use stitch_domain::{
-    Clock, ColorCurve, CommandStatus, Compositor, CoreError, FeatureExtractor, FeatureMatch,
-    FeatureMatcher, GrayImage, Homography, HomographyEstimator, ImageLocator, ImageRepository,
-    LensDistortion, OverlapAligner, Point, Reach, RgbaImage, StitchOptions, TerminalCommand,
-    WarpLayer, WarpOptions,
+    Clock, ColorCurve, Compositor, CoreError, FeatureExtractor, FeatureMatch, FeatureMatcher,
+    GrayImage, Homography, HomographyEstimator, ImageLocator, ImageRepository, LensDistortion,
+    OverlapAligner, Point, Reach, RgbaImage, StitchOptions, WarpLayer, WarpOptions,
 };
 
 use crate::fixtures::{features_at_points, film_grain, grid_points, textured_gray};
@@ -316,19 +315,6 @@ pub fn clock_contract(clock: &dyn Clock) {
     let first = clock.now_ms();
     let second = clock.now_ms();
     assert!(second >= first);
-}
-
-/// Contract for [`TerminalCommand`]. `command` is missing, and its user agrees
-/// to each change.
-pub fn terminal_command_contract(command: &dyn TerminalCommand) {
-    assert_eq!(command.status(), Ok(CommandStatus::Missing));
-    assert!(command.unlink().is_err(), "there is no link to remove");
-    for _ in 0..2 {
-        command.link().unwrap();
-        assert_eq!(command.status(), Ok(CommandStatus::Linked));
-        command.unlink().unwrap();
-        assert_eq!(command.status(), Ok(CommandStatus::Missing));
-    }
 }
 
 /// A curve that multiplies each channel, up to 255.

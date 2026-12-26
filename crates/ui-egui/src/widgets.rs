@@ -189,7 +189,7 @@ pub(crate) fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Res
 
 const FORM_LABEL_WIDTH: f32 = 84.0;
 
-/// A labelled slider as in the mockup: the name and value on one line, the
+/// A labelled slider: the name and value on one line, the
 /// slider across the full width below.
 pub(crate) fn slider_row(
     ui: &mut egui::Ui,

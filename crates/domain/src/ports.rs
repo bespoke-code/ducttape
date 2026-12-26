@@ -182,34 +182,6 @@ pub struct Places {
     pub locations: Vec<PathBuf>,
 }
 
-/// The `ducttape` command of the terminals on this computer.
-pub trait TerminalCommand: Send + Sync {
-    fn status(&self) -> CoreResult<CommandStatus>;
-
-    /// False while the system runs the program from a place that goes away,
-    /// such as a disk image.
-    fn program_stays(&self) -> bool;
-
-    /// Links the command to this program. Replaces a link to another copy of
-    /// the program and nothing else. The system can ask the user, who can
-    /// cancel: then nothing changes, and that is not an error.
-    fn link(&self) -> CoreResult<()>;
-
-    /// Removes the link, never the program. The user can cancel as well.
-    fn unlink(&self) -> CoreResult<()>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CommandStatus {
-    Missing,
-    /// A link to this program.
-    Linked,
-    /// The program itself is the command. It belongs to a package.
-    Packaged,
-    /// Something else is where the link would be.
-    Occupied(PathBuf),
-}
-
 /// Detects scale-space features. Production: SIFT. Tests: deterministic fakes.
 pub trait FeatureExtractor: Send + Sync {
     fn extract(&self, image: &GrayImage) -> CoreResult<FeatureSet>;

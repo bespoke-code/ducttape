@@ -92,7 +92,6 @@
     "application/orientation": "The rules for quarter turns and straightening, as the viewer sees the photo.",
     "application/registration": "The registration service: places every frame by its features or the hand of the user, then moves all of them onto their film.",
     "application/roll_api": "The port through which agents work on the open roll: its requests, answers and refusals.",
-    "application/terminal_command": "Decides when the “ducttape” command for terminals can be installed or uninstalled.",
     "application/stitch_service": "The stitch use case: decode, register, match the colors, plan the canvas and blend.",
     "contract-tests/agent": "Lets an agent take negatives to finished photos through the real socket, stitcher and files.",
     "contract-tests/architecture": "Checks which crate may depend on which, and that the inner crates use no framework.",
@@ -114,7 +113,7 @@
     "domain/image": "Plain RGBA and grayscale pixel buffers with resize and rotate.",
     "domain/metadata": "Camera, lens, film and exposure notes for a photo.",
     "domain/naming": "Names of exported files and folders, and natural name order.",
-    "domain/ports": "The traits that adapters implement: image files, folders, panorama store, JPEG encoder, terminal command, vision steps, clock and progress.",
+    "domain/ports": "The traits that adapters implement: image files, folders, panorama store, JPEG encoder, vision steps, clock and progress.",
     "domain/quality": "Measures how sharp an image is, so blending can prefer sharp pixels.",
     "domain/ids": "The stable identifiers of frames and panoramas.",
     "domain/roll": "The film roll: its name, its frames with their numbers, and the names of its files.",
@@ -130,18 +129,16 @@
     "renderer-wgpu/lib": "The GPU pipeline that draws the preview photo. It uses no egui types.",
     "storage/agent_socket": "The private socket through which agents on this computer reach the open window.",
     "storage/agent_tools": "Reads the MCP settings of Claude Code and OpenCode, and runs their commands to change them.",
-    "storage/command_link": "Finds, makes and removes the link that is the “ducttape” command for terminals.",
     "storage/config_file": "Finds, reads and writes the settings file of this user.",
     "storage/local_files": "Lists the folders, drives and favorites of this computer.",
     "storage/panorama_files": "Keeps full-size panoramas in the cache folder and deletes them when unused.",
     "storage/system_fonts": "Loads the interface font installed on this computer.",
     "testkit/contracts": "Checks that every adapter of a port must pass.",
-    "testkit/doubles": "In-memory stand-ins for the image, vision, clock and terminal command ports.",
+    "testkit/doubles": "In-memory stand-ins for the image, vision and clock ports.",
     "testkit/fixtures": "Generated test images and features.",
     "ui-core/agent": "Carries out agent requests on the same workbench and jobs as the user, and asks the user when needed.",
     "ui-core/agent_door": "The side that agents call on their own threads. It waits for the window and draws the pictures for the agent.",
     "ui-core/agent_setup": "Finds the agents on this computer and sets them up in the background.",
-    "ui-core/command_setup": "Shows the state of the “ducttape” command and runs its installation in the background.",
     "ui-core/commands": "Says which roll commands can run now, so menus and buttons agree.",
     "ui-core/config_saver": "Saves changed settings on a background thread.",
     "ui-core/drag_and_drop": "Decides what a drop in the sidebar does: group frames, add them to a panorama or change the order.",
@@ -171,7 +168,7 @@
     "ui-egui/inspector": "The right panel with the Adjust, Info and Stitch tabs.",
     "ui-egui/menu": "The macOS menu bar.",
     "ui-egui/native": "macOS system file panels and the unified title bar.",
-    "ui-egui/settings": "The Settings window: memory, agents and the “ducttape” command, and the handle that saves changes.",
+    "ui-egui/settings": "The Settings window: memory and agents, and the handle that saves changes.",
     "ui-egui/sheet": "The shared card, title and buttons that sheets, alerts and small windows are drawn with.",
     "ui-egui/sidebar": "The list of panoramas and frames, with drag and drop.",
     "ui-egui/style": "Colors, fonts and spacing in light and dark.",
@@ -210,8 +207,8 @@
         "imaging/jpeg"
       ],
       "tests": true,
-      "text": "The contract suites do not cover `FileRepository`, `PanoramaStore`, `ConfigStore`, `PhotoEncoder` or `AgentRegistry`. `TerminalCommand` has a suite, which storage runs in its own tests, but its in-memory double never runs it. `PanoramaFile` in storage is a second `ImageRepository`, but it never runs the contract of that port.",
-      "fix": "Add the missing suites and run them against storage and imaging, as `storage/command_link.rs` does. Run the suite of `TerminalCommand` against its double too."
+      "text": "The contract suites do not cover `FileRepository`, `PanoramaStore`, `ConfigStore`, `PhotoEncoder` or `AgentRegistry`. `PanoramaFile` in storage is a second `ImageRepository`, but it never runs the contract of that port.",
+      "fix": "Add the missing suites and run them against storage and imaging."
     },
     {
       "group": "hidden",
@@ -285,8 +282,8 @@
         "storage/config_file>application/config",
         "storage/agent_tools>application/agent_setup"
       ],
-      "text": "`ConfigStore` ([[application/config|pub trait ConfigStore]]) and `AgentRegistry` ([[application/agent_setup|pub trait AgentRegistry]]) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate. The architecture test accepts this, but the rule in `domain/lib.rs` does not name it. No rule says where a port goes: `TerminalCommand` ([[domain/ports|pub trait TerminalCommand]]) is also about the set-up of the program and not about film, but it is in the domain. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
-      "fix": "Settings and set-up are not film rules, so their ports fit in the application crate. Change the rule in `domain/lib.rs` to allow application ports, add the agent crate to its drawing, and move `TerminalCommand` next to its use case. Let `ConfigStore` load too."
+      "text": "`ConfigStore` ([[application/config|pub trait ConfigStore]]) and `AgentRegistry` ([[application/agent_setup|pub trait AgentRegistry]]) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate. The architecture test accepts this, but the rule in `domain/lib.rs` does not name it. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
+      "fix": "Settings and set-up are not film rules, so their ports fit in the application crate. Change the rule in `domain/lib.rs` to allow application ports, and add the agent crate to its drawing. Let `ConfigStore` load too."
     },
     {
       "group": "look",

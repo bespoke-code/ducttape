@@ -49,10 +49,10 @@ pub use levels::{
 pub use metadata::PhotoMetadata;
 pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
-    Clock, CommandStatus, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
+    Clock, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
     HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, OverlapAligner, PanoramaStore,
-    PhotoEncoder, Places, ProgressSink, SaveOptions, SharedRepository, TerminalCommand,
-    DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
+    PhotoEncoder, Places, ProgressSink, SaveOptions, SharedRepository, DEFAULT_JPEG_QUALITY,
+    JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{ImageLocator, LoadedFrame, Roll, SourceImage};

@@ -10,8 +10,8 @@ use stitch_application::{FileService, RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions, ToneChannel};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    Agent, AgentSetup, CommandSetup, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs,
-    PreviewTarget, Wake, Workbench, WorkbenchStatus,
+    Agent, AgentSetup, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake,
+    Workbench, WorkbenchStatus,
 };
 
 use crate::arrange::ArrangeState;
@@ -23,9 +23,7 @@ use crate::inspector::{InspectorTab, Picker};
 use crate::menu;
 #[cfg(target_os = "macos")]
 use crate::native;
-use crate::settings::{
-    advanced_section, command_section, pane_list, setup_sections, Settings, SettingsPane,
-};
+use crate::settings::{advanced_section, pane_list, setup_sections, Settings, SettingsPane};
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
@@ -47,7 +45,6 @@ pub struct Services {
     pub release_memory: Wake,
     pub agent: Agent,
     pub agent_setup: AgentSetup,
-    pub command_setup: CommandSetup,
 }
 
 /// The egui application shell.
@@ -56,7 +53,6 @@ pub struct DucttapeApp {
     pub(crate) jobs: Jobs,
     pub(crate) agent: Agent,
     pub(crate) agent_setup: AgentSetup,
-    command_setup: CommandSetup,
     pub(crate) dialog: FileDialog,
     /// What the in-app or system folder panel was opened for.
     pub(crate) folder_for_export: bool,
@@ -349,7 +345,6 @@ impl DucttapeApp {
             release_memory,
             agent,
             agent_setup,
-            command_setup,
         } = services;
         let gpu_available = if let Some(state) = cc.wgpu_render_state.as_ref() {
             let renderer = PreviewRenderer::new(&state.device, state.target_format, 1);
@@ -375,7 +370,6 @@ impl DucttapeApp {
             jobs,
             agent,
             agent_setup,
-            command_setup,
             dialog: FileDialog::new(FilePanel::new(files, wake)),
             folder_for_export: false,
             thumbnails: HashMap::new(),
@@ -620,14 +614,12 @@ impl DucttapeApp {
         self.settings_open = true;
         self.settings_pane = pane;
         self.agent_setup.check();
-        self.command_setup.check();
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
         }
-        self.command_setup.poll();
         let mut shown = self.settings_pane;
         let mut chosen = false;
         let closed = sheet::split_window(
@@ -672,7 +664,6 @@ impl DucttapeApp {
                             }
                         }
                         SettingsPane::Advanced => {
-                            command_section(ui, &mut self.command_setup);
                             advanced_section(ui, &mut self.show_stitching_details);
                         }
                     });
