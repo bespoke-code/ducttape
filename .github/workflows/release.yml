@@ -21,6 +21,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
+      # One run shows every package that fails.
+      fail-fast: false
       matrix:
         include:
           # A package runs on the Ubuntu release that builds it and newer.
@@ -73,7 +75,8 @@ jobs:
       - name: Check the Arch package
         if: matrix.recipe == 'package-arch'
         run: |
-          pacman -Qip dist/*.pkg.tar.xz
+          # Ubuntu has no pacman database, and pacman wants a folder for one.
+          pacman --dbpath "$(mktemp -d)" -Qip dist/*.pkg.tar.xz
           mkdir -p /tmp/ducttape
           bsdtar -xf dist/*.pkg.tar.xz -C /tmp/ducttape
           /tmp/ducttape/usr/bin/ducttape mcp --help
