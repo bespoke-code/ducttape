@@ -380,8 +380,8 @@ mod tests {
 
     #[test]
     fn overlap_is_blended_and_uncovered_area_is_transparent() {
-        let red = RgbaImage::filled(100, 50, [255, 0, 0, 255]);
-        let blue = RgbaImage::filled(100, 50, [0, 0, 255, 255]);
+        let red = RgbaImage::from_fn(100, 50, |_, _| [255, 0, 0, 255]);
+        let blue = RgbaImage::from_fn(100, 50, |_, _| [0, 0, 255, 255]);
         let layers = vec![
             layer(red, Homography::identity()),
             layer(blue, Homography::translation(50.0, 0.0)),
@@ -407,7 +407,7 @@ mod tests {
                 [255, 0, 0, 255]
             }
         });
-        let blue = RgbaImage::filled(200, 100, [0, 0, 255, 255]);
+        let blue = RgbaImage::from_fn(200, 100, |_, _| [0, 0, 255, 255]);
         let layers = vec![
             layer(red, Homography::identity()),
             layer(blue, Homography::translation(100.0, 0.0)),
@@ -432,8 +432,8 @@ mod tests {
 
     #[test]
     fn a_narrow_overlap_is_not_cropped_into_a_hole() {
-        let red = RgbaImage::filled(200, 100, [255, 0, 0, 255]);
-        let blue = RgbaImage::filled(200, 100, [0, 0, 255, 255]);
+        let red = RgbaImage::from_fn(200, 100, |_, _| [255, 0, 0, 255]);
+        let blue = RgbaImage::from_fn(200, 100, |_, _| [0, 0, 255, 255]);
         let layers = vec![
             layer(red, Homography::identity()),
             layer(blue, Homography::translation(199.0, 0.0)),
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn singular_transform_is_reported() {
-        let image = RgbaImage::filled(10, 10, [0, 0, 0, 255]);
+        let image = RgbaImage::from_fn(10, 10, |_, _| [0, 0, 0, 255]);
         let singular = Homography::from_rows([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]);
         let error = BilinearCompositor
             .composite(&[layer(image, singular)], &options(20, 20))
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn layer_color_curve_is_applied_before_blending() {
-        let dim = RgbaImage::filled(4, 4, [100, 50, 25, 255]);
+        let dim = RgbaImage::from_fn(4, 4, |_, _| [100, 50, 25, 255]);
         let mut warp = layer(dim, Homography::identity());
         warp.color = gain_curve([2.0, 0.5, 1.0]);
         let output = BilinearCompositor
@@ -515,12 +515,10 @@ mod tests {
         let blurred = RgbaImage::from_fn(128, 128, |x, y| {
             let mut sum = 0.0;
             let mut count = 0;
-            for dy in -4i64..=4 {
-                for dx in -4i64..=4 {
-                    if let Some(value) = sharp_gray.at_signed(x as i64 + dx, y as i64 + dy) {
-                        sum += value;
-                        count += 1;
-                    }
+            for near_y in y.saturating_sub(4)..=(y + 4).min(127) {
+                for near_x in x.saturating_sub(4)..=(x + 4).min(127) {
+                    sum += sharp_gray.at(near_x, near_y);
+                    count += 1;
                 }
             }
             let value = (sum / count as f32 * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -568,7 +566,7 @@ mod tests {
         // A sheared 11 x 11 frame has the corners (10, 5), (20, 5), (25, 15)
         // and (15, 15). Spans widen by a pixel and stay inside the bounds.
         let shear = Homography::from_rows([[1.0, 0.5, 10.0], [0.0, 1.0, 5.0], [0.0, 0.0, 1.0]]);
-        let layer = prepared(RgbaImage::filled(11, 11, [9; 4]), shear, (40, 30));
+        let layer = prepared(RgbaImage::from_fn(11, 11, |_, _| [9; 4]), shear, (40, 30));
         let spans: Vec<_> = [4, 5, 10, 15, 16].map(|row| layer.row_span(row)).to_vec();
         assert_eq!(
             spans,
@@ -595,7 +593,7 @@ mod tests {
     #[test]
     fn coverage_ramps_up_over_one_crop_band_inside_the_edge() {
         // A 101 x 101 frame has a crop band of 2.02 pixels.
-        let image = RgbaImage::filled(101, 101, [9, 9, 9, 255]);
+        let image = RgbaImage::from_fn(101, 101, |_, _| [9, 9, 9, 255]);
         let layer = prepared(image, Homography::identity(), (101, 101));
         let coverage = |x, y| layer.coverage(x, y);
         for (x, y, expected) in [

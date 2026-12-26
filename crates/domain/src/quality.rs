@@ -84,10 +84,6 @@ impl FocusMap {
         }
     }
 
-    pub fn values(&self) -> &[f64] {
-        &self.values
-    }
-
     /// Score of the tile containing the given pixel coordinate.
     #[inline]
     pub fn at(&self, x: f64, y: f64, width: u32, height: u32) -> f64 {
@@ -132,14 +128,10 @@ mod tests {
         GrayImage::from_fn(image.width(), image.height(), |x, y| {
             let mut sum = 0.0;
             let mut count = 0;
-            for dy in -(radius as i32)..=radius as i32 {
-                for dx in -(radius as i32)..=radius as i32 {
-                    if let Some(value) =
-                        image.at_signed((x as i64) + dx as i64, (y as i64) + dy as i64)
-                    {
-                        sum += value;
-                        count += 1;
-                    }
+            for near_y in y.saturating_sub(radius)..=(y + radius).min(image.height() - 1) {
+                for near_x in x.saturating_sub(radius)..=(x + radius).min(image.width() - 1) {
+                    sum += image.at(near_x, near_y);
+                    count += 1;
                 }
             }
             sum / count as f32
@@ -192,16 +184,16 @@ mod tests {
             }))
         };
         assert_eq!(
-            map.values(),
+            map.values,
             [corner(0, 0), corner(4, 0), corner(0, 3), corner(4, 3)]
         );
-        assert_eq!(map.values()[0], 5.640625);
+        assert_eq!(map.values[0], 5.640625);
         assert_eq!(
-            FocusMap::new(&tiled, 0, 0).values(),
+            FocusMap::new(&tiled, 0, 0).values,
             [laplacian_variance(&tiled)]
         );
         assert_eq!(
-            FocusMap::new(&tiled, 8, 1).values(),
+            FocusMap::new(&tiled, 8, 1).values,
             [0.0; 8],
             "tiles one pixel wide"
         );
@@ -278,7 +270,7 @@ mod tests {
             }
         });
         let map = FocusMap::new(&half, 4, 2);
-        let (top_left, top_right) = (map.values()[0], map.values()[2]);
+        let (top_left, top_right) = (map.values[0], map.values[2]);
         assert!(
             top_left < top_right * 0.2,
             "left={top_left} right={top_right}"

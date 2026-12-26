@@ -1186,7 +1186,7 @@ mod tests {
 
     #[test]
     fn a_fine_exposure_step_changes_a_pixel_by_at_most_one_level() {
-        let image = RgbaImage::filled(1, 1, [128, 128, 128, 255]);
+        let image = RgbaImage::from_fn(1, 1, |_, _| [128, 128, 128, 255]);
         let base = EditSettings::default().develop(&image).pixel(0, 0)[0];
         let nudged = EditSettings {
             exposure: 0.01,
@@ -1340,7 +1340,7 @@ mod tests {
 
     #[test]
     fn monochrome_sets_equal_channels() {
-        let image = RgbaImage::filled(1, 1, [200, 40, 10, 255]);
+        let image = RgbaImage::from_fn(1, 1, |_, _| [200, 40, 10, 255]);
         let settings = EditSettings {
             monochrome: true,
             ..EditSettings::default()
@@ -1352,7 +1352,7 @@ mod tests {
 
     #[test]
     fn exposure_and_levels_change_the_range() {
-        let image = RgbaImage::filled(1, 1, [64, 64, 64, 255]);
+        let image = RgbaImage::from_fn(1, 1, |_, _| [64, 64, 64, 255]);
         let settings = EditSettings {
             exposure: 1.0,
             levels: Levels {
@@ -1371,7 +1371,7 @@ mod tests {
     }
 
     fn sample_of(pixel: [u8; 4]) -> [f32; 3] {
-        sample_color(&RgbaImage::filled(1, 1, pixel), 0, 0, 0).expect("opaque sample")
+        sample_color(&RgbaImage::from_fn(1, 1, |_, _| pixel), 0, 0, 0).expect("opaque sample")
     }
 
     fn picked(mut settings: EditSettings, dark: [u8; 4], light: [u8; 4]) -> EditSettings {
@@ -1466,7 +1466,7 @@ mod tests {
 
     #[test]
     fn crop_limits_the_output() {
-        let image = RgbaImage::filled(10, 10, [10, 20, 30, 255]);
+        let image = RgbaImage::from_fn(10, 10, |_, _| [10, 20, 30, 255]);
         let settings = EditSettings {
             crop: Some(CropRect {
                 x: 2,
@@ -1718,7 +1718,7 @@ mod tests {
         });
         assert_eq!(suggest_film_base(&image), [220, 217, 217]);
         assert_eq!(
-            suggest_film_base(&RgbaImage::filled(4, 4, [9, 9, 9, 0])),
+            suggest_film_base(&RgbaImage::from_fn(4, 4, |_, _| [9, 9, 9, 0])),
             [0, 0, 0]
         );
     }
@@ -1736,7 +1736,7 @@ mod tests {
 
     #[test]
     fn curve_changes_the_developed_pixel() {
-        let image = RgbaImage::filled(1, 1, [128, 128, 128, 255]);
+        let image = RgbaImage::from_fn(1, 1, |_, _| [128, 128, 128, 255]);
         let points = vec![
             CurvePoint { x: 0.0, y: 0.0 },
             CurvePoint { x: 0.5, y: 0.9 },
@@ -1757,7 +1757,7 @@ mod tests {
 
     #[test]
     fn identity_histogram_counts_the_image_levels() {
-        let image = RgbaImage::filled(10, 10, [12, 34, 56, 255]);
+        let image = RgbaImage::from_fn(10, 10, |_, _| [12, 34, 56, 255]);
         let histogram = EditSettings::default().histogram(&image);
         assert_eq!(histogram.red[12], 100.0);
         assert_eq!(histogram.green[34], 100.0);

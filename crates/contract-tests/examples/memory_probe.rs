@@ -3,13 +3,15 @@
 //!
 //! `cargo run --release -p stitch-contract-tests --example memory_probe -- 36 a.jpg b.jpg`
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use stitch_application::{AppConfig, RollService, StitchService, SystemClock};
-use stitch_domain::{ImageLocator, SaveOptions};
+use stitch_domain::SaveOptions;
 use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
 use stitch_storage::PanoramaFiles;
-use stitch_ui_core::Workbench;
+use stitch_ui_core::{Jobs, Workbench};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 /// Physical memory the process uses, compressed pages included. Falls back
@@ -41,8 +43,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let count: usize = args.next().expect("frame count").parse().expect("number");
     let files: Vec<String> = args.collect();
-    let locators: Vec<ImageLocator> = (0..count)
-        .map(|index| ImageLocator::new(files[index % files.len()].clone()))
+    let paths: Vec<PathBuf> = (0..count)
+        .map(|index| PathBuf::from(&files[index % files.len()]))
         .collect();
 
     let mut config = AppConfig::default();
@@ -62,19 +64,39 @@ fn main() {
         Arc::new(SystemClock),
     );
     let mut workbench = Workbench::new();
+    let limits = roll_service.limits();
+    workbench.set_preview_size(limits.preview_size);
 
     let started = std::time::Instant::now();
-    workbench.add_images(&roll_service, &locators).unwrap();
+    let mut jobs = Jobs::new(
+        roll_service.clone(),
+        stitch_service.clone(),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    jobs.add(paths);
+    while !jobs.is_idle(&workbench) {
+        jobs.poll(&mut workbench);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(workbench.roll().len(), count, "every frame loads");
     println!(
         "loaded {count} frames in {:.1} s: {}",
         started.elapsed().as_secs_f32(),
         resident_mib()
     );
 
+    let previews: usize = workbench
+        .roll()
+        .images()
+        .iter()
+        .filter_map(|image| image.scan.cached_preview(limits.preview_size))
+        .map(|preview| preview.pixels().len())
+        .sum();
     println!(
         "previews keep {} MB of a {} MB limit",
-        roll_service.previews().bytes() >> 20,
-        roll_service.previews().limit() >> 20
+        previews >> 20,
+        limits.previews >> 20
     );
     if std::env::var_os("PROBE_DETAIL").is_some() {
         let output = std::process::Command::new("footprint")

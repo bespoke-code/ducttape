@@ -283,8 +283,8 @@ mod tests {
         LoadedFrame {
             locator: ImageLocator::new(name),
             name: name.to_owned(),
-            thumbnail: RgbaImage::filled(4, 4, [0, 0, 0, 255]),
-            scan: Scan::decoded(RgbaImage::filled(8, 8, [0, 0, 0, 255])),
+            thumbnail: RgbaImage::from_fn(4, 4, |_, _| [0, 0, 0, 255]),
+            scan: Scan::decoded(RgbaImage::from_fn(8, 8, |_, _| [0, 0, 0, 255])),
             metadata: PhotoMetadata::default(),
             jpeg_quality: None,
         }

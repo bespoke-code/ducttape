@@ -525,7 +525,7 @@ pub(crate) fn plural(count: usize) -> &'static str {
 mod tests {
     use stitch_application::RollService;
     use stitch_domain::{
-        CoreError, EditSettings, ImageId, ImageLocator, StitchOptions, StitchProgress, StitchStage,
+        CoreError, EditSettings, ImageId, StitchOptions, StitchProgress, StitchStage,
     };
 
     use crate::fixtures::*;
@@ -728,12 +728,8 @@ mod tests {
         add(&mut workbench, &repo, 2);
         let ids = frame_ids(&workbench);
         let job = workbench.begin_stitch().unwrap();
-        let service = RollService::new(repo.clone());
 
-        assert_eq!(
-            workbench.add_images(&service, &[ImageLocator::new("image-2.png")]),
-            Err(CoreError::Busy)
-        );
+        assert_eq!(workbench.begin_import(1), Err(CoreError::Busy));
         assert_eq!(workbench.remove_image(ids[0]), Err(CoreError::Busy));
         assert_eq!(workbench.make_single(&[ids[0]]), Err(CoreError::Busy));
         assert_eq!(workbench.group_frames(&ids), Err(CoreError::Busy));
@@ -840,19 +836,17 @@ mod tests {
         );
 
         let service = RollService::new(repo);
-        workbench
-            .add_images(&service, &[ImageLocator::new("image-1.png")])
-            .unwrap();
+        workbench.import(&service, &["image-1.png"]);
         assert!(workbench.can_stitch());
         workbench.begin_stitch().unwrap();
         assert!(!workbench.can_stitch());
         assert!(!workbench.can_export());
         workbench.finish_stitch(small_panorama());
 
-        let rest: Vec<ImageLocator> = (2..MAX_PANORAMA_FRAMES)
-            .map(|index| ImageLocator::new(format!("image-{index}.png")))
+        let rest: Vec<String> = (2..MAX_PANORAMA_FRAMES)
+            .map(|index| format!("image-{index}.png"))
             .collect();
-        workbench.add_images(&service, &rest).unwrap();
+        workbench.import(&service, &rest);
         assert_eq!(workbench.roll().len(), MAX_PANORAMA_FRAMES);
     }
 }

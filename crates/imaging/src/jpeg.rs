@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_picture_encodes_to_a_jpeg_of_its_size() {
-        let picture = RgbaImage::filled(60, 40, [200, 100, 50, 255]);
+        let picture = RgbaImage::from_fn(60, 40, |_, _| [200, 100, 50, 255]);
         let bytes = JpegPictures.encode(&picture, 90).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
         assert_eq!(decoded.dimensions(), (60, 40));

@@ -181,10 +181,6 @@ impl Jobs {
         }
     }
 
-    pub fn roll_service(&self) -> &RollService {
-        &self.roll_service
-    }
-
     /// Applies new memory limits to the loads that start from now on.
     pub fn reconfigure(&mut self, limits: MemoryLimits) {
         self.roll_service.reconfigure(limits);
@@ -778,8 +774,8 @@ mod tests {
                     LoadedImage {
                         locator: ImageLocator::new(path.as_str()),
                         name: (*name).to_owned(),
-                        image: RgbaImage::filled(40, 30, [90, 60, 30, 255]),
-                        thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                        image: RgbaImage::from_fn(40, 30, |_, _| [90, 60, 30, 255]),
+                        thumbnail: RgbaImage::from_fn(20, 15, |_, _| [0, 0, 0, 255]),
                         metadata: PhotoMetadata::default(),
                         jpeg_quality: None,
                     },
@@ -826,11 +822,7 @@ mod tests {
 
         /// Adds frames of the repository without a worker.
         fn frames(&mut self, names: &[&str]) {
-            let locators: Vec<ImageLocator> =
-                names.iter().map(|name| ImageLocator::new(*name)).collect();
-            self.workbench
-                .add_images(self.jobs.roll_service(), &locators)
-                .unwrap();
+            self.workbench.import(&self.jobs.roll_service, names);
         }
 
         fn export_roll(&mut self, folder: &Path, extension: &str, replace: bool) -> Polled {
@@ -972,15 +964,7 @@ mod tests {
     #[test]
     fn scans_wait_while_the_workbench_is_busy() {
         let mut rig = rig();
-        rig.workbench
-            .add_images(
-                rig.jobs.roll_service(),
-                &[
-                    ImageLocator::new("image-0.png"),
-                    ImageLocator::new("image-1.png"),
-                ],
-            )
-            .unwrap();
+        rig.frames(&["image-0.png", "image-1.png"]);
         rig.workbench.begin_stitch().unwrap();
         rig.jobs.add(vec![PathBuf::from("image-2.png")]);
         rig.jobs.add(vec![PathBuf::from("image-3.png")]);
@@ -1001,9 +985,7 @@ mod tests {
     #[test]
     fn a_stopped_import_keeps_the_frames_it_loaded() {
         let mut rig = rig();
-        rig.workbench
-            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
-            .unwrap();
+        rig.frames(&["image-0.png"]);
         let paths: Vec<PathBuf> = (0..4)
             .map(|index| PathBuf::from(format!("image-{index}.png")))
             .collect();
@@ -1026,12 +1008,9 @@ mod tests {
     }
 
     fn panoramas(rig: &mut Rig, count: usize) -> Vec<PanoramaId> {
-        let locators: Vec<ImageLocator> = (0..count * 2)
-            .map(|index| ImageLocator::new(format!("image-{}.png", index % 4)))
-            .collect();
-        rig.workbench
-            .add_images(rig.jobs.roll_service(), &locators)
-            .unwrap();
+        for index in 0..count * 2 {
+            rig.frames(&[&format!("image-{}.png", index % 4)]);
+        }
         let ids = frame_ids(&rig.workbench);
         ids.chunks(2)
             .map(|pair| rig.workbench.group_frames(pair).unwrap())
@@ -1313,9 +1292,7 @@ mod tests {
         );
 
         let mut rig = self::rig();
-        rig.workbench
-            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
-            .unwrap();
+        rig.frames(&["image-0.png"]);
         rig.repo.images.lock().unwrap().clear();
         rig.export_roll(Path::new("/prints/Roll"), "jpg", false);
         assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
@@ -1340,18 +1317,16 @@ mod tests {
     #[test]
     fn new_memory_limits_reach_the_roll_service() {
         let mut rig = rig();
-        let mut limits = rig.jobs.roll_service().limits();
+        let mut limits = rig.jobs.roll_service.limits();
         limits.preview_size = 777;
         rig.jobs.reconfigure(limits);
-        assert_eq!(rig.jobs.roll_service().limits().preview_size, 777);
+        assert_eq!(rig.jobs.roll_service.limits().preview_size, 777);
     }
 
     #[test]
     fn a_frame_preview_decodes_on_a_worker() {
         let mut rig = rig();
-        rig.workbench
-            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
-            .unwrap();
+        rig.frames(&["image-0.png"]);
         rig.workbench.set_preview_size(17);
         let revision = rig.workbench.preview().unwrap().revision;
         assert!(rig.workbench.pending_preview().is_some());
@@ -1366,9 +1341,7 @@ mod tests {
     #[test]
     fn an_unreadable_frame_keeps_its_thumbnail() {
         let mut rig = rig();
-        rig.workbench
-            .add_images(rig.jobs.roll_service(), &[ImageLocator::new("image-0.png")])
-            .unwrap();
+        rig.frames(&["image-0.png"]);
         rig.repo.images.lock().unwrap().clear();
         rig.workbench.set_preview_size(17);
         let revision = rig.workbench.preview().unwrap().revision;

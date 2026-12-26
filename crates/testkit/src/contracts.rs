@@ -35,7 +35,7 @@ pub fn image_repository_contract(
     assert!(loaded.thumbnail.width() <= loaded.image.width());
 
     // Overwriting must replace, not append.
-    let replacement = RgbaImage::filled(9, 5, [1, 2, 3, 255]);
+    let replacement = RgbaImage::from_fn(9, 5, |_, _| [1, 2, 3, 255]);
     repository.save(&round_trip, &replacement).unwrap();
     assert_eq!(repository.load(&round_trip).unwrap().image, replacement);
 
@@ -181,8 +181,8 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
     assert_eq!(single.height(), 32);
     assert_eq!(single, image);
 
-    let red = RgbaImage::filled(100, 40, [255, 0, 0, 255]);
-    let blue = RgbaImage::filled(100, 40, [0, 0, 255, 255]);
+    let red = RgbaImage::from_fn(100, 40, |_, _| [255, 0, 0, 255]);
+    let blue = RgbaImage::from_fn(100, 40, |_, _| [0, 0, 255, 255]);
     let overlap = compositor
         .composite(
             &[
@@ -218,7 +218,7 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
         .composite(
             &[WarpLayer {
                 name: "toned".to_owned(),
-                image: Arc::new(RgbaImage::filled(8, 8, [100, 50, 25, 255])),
+                image: Arc::new(RgbaImage::from_fn(8, 8, |_, _| [100, 50, 25, 255])),
                 homography: Homography::identity(),
                 color: gain_curve([2.0, 0.5, 1.0]),
             }],

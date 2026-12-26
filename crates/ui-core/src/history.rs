@@ -324,6 +324,7 @@ mod tests {
     use super::*;
     use crate::fixtures::*;
     use crate::view::StitchState;
+    use stitch_domain::RgbaImage;
     use stitch_domain::RollItem;
 
     /// A settled roll with a stitched panorama of three frames, then two
@@ -628,7 +629,7 @@ mod tests {
     #[test]
     fn an_import_is_one_step_without_the_edits_made_meanwhile() {
         let mut loaded = (0..3).map(|_| {
-            let image = stitch_domain::RgbaImage::filled(8, 8, [0, 0, 0, 255]);
+            let image = RgbaImage::from_fn(8, 8, |_, _| [0, 0, 0, 255]);
             stitch_domain::LoadedFrame {
                 locator: stitch_domain::ImageLocator::new("new.png"),
                 name: "new.png".to_owned(),

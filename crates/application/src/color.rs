@@ -466,7 +466,7 @@ mod tests {
     }
 
     fn solid(size: u32, level: u8, alpha: u8) -> RgbaImage {
-        RgbaImage::filled(size, size, [level, level, level, alpha])
+        RgbaImage::from_fn(size, size, |_, _| [level, level, level, alpha])
     }
 
     #[test]

@@ -46,7 +46,7 @@ impl PreviewCache {
         }
     }
 
-    pub fn limit(&self) -> u64 {
+    fn limit(&self) -> u64 {
         self.limit.load(Ordering::Relaxed)
     }
 
@@ -56,11 +56,6 @@ impl PreviewCache {
         self.limit.store(limit, Ordering::Relaxed);
         let mut state = self.lock();
         Self::evict(&mut state, limit, None);
-    }
-
-    /// Bytes of preview pixels in the cache now.
-    pub fn bytes(&self) -> u64 {
-        self.lock().bytes
     }
 
     fn key(&self) -> u64 {
@@ -297,6 +292,13 @@ mod tests {
 
     const PREVIEW: u32 = 3072;
 
+    impl PreviewCache {
+        /// Bytes of preview pixels in the cache now.
+        fn bytes(&self) -> u64 {
+            self.lock().bytes
+        }
+    }
+
     #[derive(Default)]
     struct CountingRepo {
         loads: AtomicUsize,
@@ -305,7 +307,7 @@ mod tests {
     impl ImageRepository for CountingRepo {
         fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
             self.loads.fetch_add(1, Ordering::Relaxed);
-            let image = RgbaImage::filled(4000, 100, [7, 7, 7, 255]);
+            let image = RgbaImage::from_fn(4000, 100, |_, _| [7, 7, 7, 255]);
             Ok(LoadedImage {
                 locator: locator.clone(),
                 name: locator.display_name(),
@@ -322,7 +324,7 @@ mod tests {
     }
 
     fn on_disk(repo: &Arc<CountingRepo>, cache: &Arc<PreviewCache>) -> Scan {
-        let image = RgbaImage::filled(4000, 100, [7, 7, 7, 255]);
+        let image = RgbaImage::from_fn(4000, 100, |_, _| [7, 7, 7, 255]);
         Scan::on_disk(
             &image,
             ImageLocator::new("frame.tif"),
@@ -387,7 +389,7 @@ mod tests {
 
         assert_eq!(scan.preview(1000).unwrap().width(), 1000);
         assert_eq!(repo.loads.load(Ordering::Relaxed), 1);
-        let decoded = Scan::decoded(RgbaImage::filled(4000, 100, [0; 4]));
+        let decoded = Scan::decoded(RgbaImage::from_fn(4000, 100, |_, _| [0; 4]));
         assert_eq!(decoded.preview(1000).unwrap().width(), 1000);
         assert_eq!(decoded.preview(PREVIEW).unwrap().width(), PREVIEW);
     }
@@ -406,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_small_decoded_scan_is_its_own_preview() {
-        let image = Arc::new(RgbaImage::filled(40, 30, [1, 2, 3, 255]));
+        let image = Arc::new(RgbaImage::from_fn(40, 30, |_, _| [1, 2, 3, 255]));
         let scan = Scan::decoded(image.clone());
         assert!(Arc::ptr_eq(&image, &scan.preview(PREVIEW).unwrap()));
         assert!(Arc::ptr_eq(&image, &scan.decode().unwrap()));
@@ -442,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_decoded_scan_always_has_a_cached_preview() {
-        let scan = Scan::decoded(RgbaImage::filled(4000, 100, [0; 4]));
+        let scan = Scan::decoded(RgbaImage::from_fn(4000, 100, |_, _| [0; 4]));
         assert_eq!(scan.cached_preview(1000).unwrap().width(), 1000);
     }
 }

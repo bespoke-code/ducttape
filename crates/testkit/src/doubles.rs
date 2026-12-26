@@ -129,12 +129,12 @@ impl FeatureExtractor for InMemoryFeatureExtractor {
         {
             return Ok(FeatureSet::default());
         }
-        let step = (image.width().min(image.height()) / 10).max(8) as i64;
+        let step = (image.width().min(image.height()) / 10).max(8);
         let mut features = Vec::new();
         let mut y = step / 2;
-        while y < image.height() as i64 {
+        while y < image.height() {
             let mut x = step / 2;
-            while x < image.width() as i64 {
+            while x < image.width() {
                 if let Some(feature) = describe_grid_point(image, x, y) {
                     features.push(feature);
                 }
@@ -146,12 +146,15 @@ impl FeatureExtractor for InMemoryFeatureExtractor {
     }
 }
 
-fn describe_grid_point(image: &GrayImage, x: i64, y: i64) -> Option<Feature> {
+fn describe_grid_point(image: &GrayImage, x: u32, y: u32) -> Option<Feature> {
+    if x < 8 || y < 4 || x + 8 > image.width() || y + 4 > image.height() {
+        return None;
+    }
     let mut values = [0.0f32; 128];
     let mut sum = 0.0f32;
     for row in 0..8 {
         for column in 0..16 {
-            let value = image.at_signed(x - 8 + column as i64, y - 4 + row as i64)?;
+            let value = image.at(x - 8 + column as u32, y - 4 + row as u32);
             let index = row * 16 + column;
             values[index] = value;
             sum += value;

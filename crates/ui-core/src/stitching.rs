@@ -630,7 +630,7 @@ mod tests {
             },
         );
         let result = |width, height| StitchResult {
-            image: Arc::new(RgbaImage::filled(width, height, [10, 20, 30, 255])),
+            image: Arc::new(RgbaImage::from_fn(width, height, |_, _| [10, 20, 30, 255])),
             placements: Vec::new(),
             diagnostics: stitch_domain::StitchDiagnostics::default(),
         };
@@ -670,7 +670,7 @@ mod tests {
         let ids = frame_ids(&workbench);
         let a = workbench.group_frames(&ids[0..2]).unwrap();
         let b = workbench.group_frames(&ids[2..4]).unwrap();
-        let canvas = Arc::new(RgbaImage::filled(5000, 40, [10, 20, 30, 255]));
+        let canvas = Arc::new(RgbaImage::from_fn(5000, 40, |_, _| [10, 20, 30, 255]));
         let stitch_on_disk = |workbench: &mut Workbench, id| {
             workbench.begin_stitch_panorama(id).unwrap();
             let result = StitchResult {
@@ -844,7 +844,7 @@ mod tests {
         stitch(
             &mut workbench,
             StitchResult {
-                image: Arc::new(RgbaImage::filled(10, 20, [1, 2, 3, 255])),
+                image: Arc::new(RgbaImage::from_fn(10, 20, |_, _| [1, 2, 3, 255])),
                 placements: Vec::new(),
                 diagnostics: stitch_domain::StitchDiagnostics::default(),
             },

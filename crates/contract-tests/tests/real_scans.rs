@@ -218,12 +218,11 @@ fn real_scans_expose_soft_frames_without_losing_sharpness() {
         source_tile_median * 1e6
     );
     let threshold = map.median() * 0.25;
-    let soft_tiles = map
-        .values()
-        .iter()
-        .filter(|&&value| value < threshold)
+    let soft_tiles = (0..8 * 6)
+        .map(|tile| (f64::from(tile % 8) + 0.5, f64::from(tile / 8) + 0.5))
+        .filter(|&(column, row)| map.at(column, row, 8, 6) < threshold)
         .count();
-    let soft = soft_tiles as f64 / map.values().len() as f64;
+    let soft = soft_tiles as f64 / (8.0 * 6.0);
     assert!(
         soft < 0.3,
         "soft tile fraction {:.3} is too high (median focus {:.1})",

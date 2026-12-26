@@ -1,6 +1,8 @@
 //! End-to-end stitching with the real SIFT/RANSAC/compositor adapters.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use stitch_application::{RollService, StitchService, SystemClock};
 use stitch_domain::{CoreError, CoreResult, ImageLocator, RgbaImage};
@@ -8,7 +10,7 @@ use stitch_imaging::BilinearCompositor;
 use stitch_storage::PanoramaFiles;
 use stitch_testkit::fixtures::{textured_rgba, warp_rgba};
 use stitch_testkit::InMemoryImageRepository;
-use stitch_ui_core::{StitchState, Workbench};
+use stitch_ui_core::{Jobs, StitchState, Workbench};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 use tempfile::TempDir;
 
@@ -20,6 +22,22 @@ fn production_service() -> StitchService {
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),
     )
+}
+
+/// Imports scans in the background, as the app does, and waits for them.
+fn import(workbench: &mut Workbench, roll_service: &RollService, names: &[&str]) {
+    let mut jobs = Jobs::new(
+        roll_service.clone(),
+        production_service(),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    jobs.add(names.iter().map(PathBuf::from).collect());
+    while !jobs.is_idle(workbench) {
+        jobs.poll(workbench);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(workbench.roll().len(), names.len());
 }
 
 /// Stitches the active panorama on the calling thread.
@@ -71,15 +89,7 @@ fn stitches_overlapping_scans_through_the_workbench() {
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository.clone(), &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(
-            &roll_service,
-            &[
-                ImageLocator::new("left.png"),
-                ImageLocator::new("right.png"),
-            ],
-        )
-        .unwrap();
+    import(&mut workbench, &roll_service, &["left.png", "right.png"]);
     assert_eq!(workbench.roll().len(), 2);
 
     stitch_now(&mut workbench, &roll_service).unwrap();
@@ -125,15 +135,7 @@ fn color_normalization_matches_exposure_between_frames() {
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(
-            &roll_service,
-            &[
-                ImageLocator::new("left.png"),
-                ImageLocator::new("right.png"),
-            ],
-        )
-        .unwrap();
+    import(&mut workbench, &roll_service, &["left.png", "right.png"]);
     stitch_now(&mut workbench, &roll_service).unwrap();
     let panorama = workbench.result().unwrap().scan.decode().unwrap();
 
@@ -162,23 +164,15 @@ fn color_normalization_matches_exposure_between_frames() {
 
 #[test]
 fn manual_placement_aligns_featureless_scans() {
-    let left = RgbaImage::filled(120, 80, [20, 20, 20, 255]);
-    let right = RgbaImage::filled(120, 80, [20, 20, 20, 255]);
+    let left = RgbaImage::from_fn(120, 80, |_, _| [20, 20, 20, 255]);
+    let right = RgbaImage::from_fn(120, 80, |_, _| [20, 20, 20, 255]);
     let repository = Arc::new(InMemoryImageRepository::new());
     repository.insert("left.png", left);
     repository.insert("right.png", right);
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(
-            &roll_service,
-            &[
-                ImageLocator::new("left.png"),
-                ImageLocator::new("right.png"),
-            ],
-        )
-        .unwrap();
+    import(&mut workbench, &roll_service, &["left.png", "right.png"]);
     let right_id = workbench.roll().images()[1].id;
     workbench.set_manual_placement(right_id, stitch_domain::Homography::translation(60.0, 0.0));
     stitch_now(&mut workbench, &roll_service).unwrap();
@@ -194,20 +188,12 @@ fn manual_placement_aligns_featureless_scans() {
 fn a_failed_stitch_reports_the_missing_overlap() {
     let repository = Arc::new(InMemoryImageRepository::new());
     for name in ["left.png", "right.png"] {
-        repository.insert(name, RgbaImage::filled(120, 80, [20, 20, 20, 255]));
+        repository.insert(name, RgbaImage::from_fn(120, 80, |_, _| [20, 20, 20, 255]));
     }
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(
-            &roll_service,
-            &[
-                ImageLocator::new("left.png"),
-                ImageLocator::new("right.png"),
-            ],
-        )
-        .unwrap();
+    import(&mut workbench, &roll_service, &["left.png", "right.png"]);
     let error = stitch_now(&mut workbench, &roll_service).unwrap_err();
     assert!(matches!(error, CoreError::NotEnoughOverlap(_)), "{error}");
     let panorama = workbench.active_panorama().unwrap();
@@ -231,15 +217,7 @@ fn automatic_registration_wins_over_a_rough_placement() {
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(
-            &roll_service,
-            &[
-                ImageLocator::new("left.png"),
-                ImageLocator::new("right.png"),
-            ],
-        )
-        .unwrap();
+    import(&mut workbench, &roll_service, &["left.png", "right.png"]);
     let right_id = workbench.roll().images()[1].id;
     workbench.set_manual_placement(
         right_id,
@@ -257,9 +235,7 @@ fn a_single_scan_is_a_photo_and_the_stitcher_passes_it_through() {
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(&roll_service, &[ImageLocator::new("single.png")])
-        .unwrap();
+    import(&mut workbench, &roll_service, &["single.png"]);
     assert!(matches!(
         stitch_now(&mut workbench, &roll_service),
         Err(CoreError::PanoramaSize { .. })
@@ -297,15 +273,7 @@ fn registers_a_rotated_scan() {
     let cache = TempDir::new().unwrap();
     let roll_service = roll_service(repository, &cache);
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(
-            &roll_service,
-            &[
-                ImageLocator::new("base.png"),
-                ImageLocator::new("rotated.png"),
-            ],
-        )
-        .unwrap();
+    import(&mut workbench, &roll_service, &["base.png", "rotated.png"]);
     stitch_now(&mut workbench, &roll_service).unwrap();
     let result = workbench.result().unwrap();
     assert!(result

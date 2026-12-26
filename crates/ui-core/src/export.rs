@@ -335,8 +335,8 @@ mod tests {
                 LoadedImage {
                     locator: ImageLocator::new(name),
                     name: name.to_owned(),
-                    image: RgbaImage::filled(4, 4, [9, 9, 9, 255]),
-                    thumbnail: RgbaImage::filled(4, 4, [9, 9, 9, 255]),
+                    image: RgbaImage::from_fn(4, 4, |_, _| [9, 9, 9, 255]),
+                    thumbnail: RgbaImage::from_fn(4, 4, |_, _| [9, 9, 9, 255]),
                     metadata: PhotoMetadata::default(),
                     jpeg_quality: None,
                 },
@@ -344,16 +344,7 @@ mod tests {
         }
         let service = RollService::new(repo.clone());
         let mut workbench = Workbench::new();
-        workbench
-            .add_images(
-                &service,
-                &[
-                    ImageLocator::new("a/scan.png"),
-                    ImageLocator::new("out/FSC_002.png"),
-                    ImageLocator::new("b/scan.png"),
-                ],
-            )
-            .unwrap();
+        workbench.import(&service, &["a/scan.png", "out/FSC_002.png", "b/scan.png"]);
         assert!(matches!(
             workbench.export_roll(&service, Path::new("out"), "png", &SaveOptions::default()),
             Err(CoreError::WouldOverwriteSource(_))
@@ -420,8 +411,10 @@ mod tests {
 
     #[test]
     fn a_roll_exports_next_to_its_scans_into_a_folder_named_after_it() {
-        let (mut workbench, _) =
-            workbench_with_frame("/scans/2024/negative.png", RgbaImage::filled(8, 8, [1; 4]));
+        let (mut workbench, _) = workbench_with_frame(
+            "/scans/2024/negative.png",
+            RgbaImage::from_fn(8, 8, |_, _| [1; 4]),
+        );
         assert_eq!(
             workbench.default_export_folder(),
             Some(PathBuf::from("/scans/2024"))
@@ -450,7 +443,7 @@ mod tests {
         for name in ["FSC_001_Lake_at_Dusk.jpg", "FSC_002.jpg", "FSC_003.png"] {
             repo.saved.lock().unwrap().push((
                 format!("/prints/Roll/{name}"),
-                RgbaImage::filled(1, 1, [0; 4]),
+                RgbaImage::from_fn(1, 1, |_, _| [0; 4]),
             ));
         }
         // FSC_002 is not stitched, so the export does not write it.
