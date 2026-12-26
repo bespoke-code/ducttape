@@ -165,14 +165,27 @@ mod macos {
 
     pub fn main() {
         if let Ok(process) = std::env::var(QUIT) {
-            let process = process.parse().unwrap();
-            let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process);
-            assert!(app.unwrap().terminate());
+            quit_process(process.parse().unwrap());
         } else if let Ok(name) = std::env::var(CASE) {
             run(&name);
         } else {
             run_all();
         }
+    }
+
+    /// Quits an app as the Dock does. The Dock shows only apps that the system
+    /// knows, which takes a moment after the start of one.
+    fn quit_process(process: i32) {
+        let start = Instant::now();
+        while start.elapsed() < PATIENCE {
+            let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process);
+            if let Some(app) = app {
+                assert!(app.terminate());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the system does not know the app");
     }
 
     fn this_program() -> Command {
