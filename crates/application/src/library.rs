@@ -143,20 +143,14 @@ impl RollService {
         fitting.clamp(1, most).min(locators.len().max(1))
     }
 
-    pub fn export(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
-        self.repository.save(locator, image)
-    }
-
-    /// Exports an image with metadata and explicit encoder settings.
-    pub fn export_with_metadata_and_options(
+    pub fn export(
         &self,
         locator: &ImageLocator,
         image: &RgbaImage,
         metadata: Option<&PhotoMetadata>,
         options: &SaveOptions,
     ) -> CoreResult<()> {
-        self.repository
-            .save_with_metadata_and_options(locator, image, metadata, options)
+        self.repository.save(locator, image, metadata, options)
     }
 
     /// Keeps stitched panoramas in `store`. Without one, they stay in memory.
@@ -230,7 +224,13 @@ mod tests {
             self.estimate
         }
 
-        fn save(&self, _locator: &ImageLocator, _image: &RgbaImage) -> CoreResult<()> {
+        fn save(
+            &self,
+            _: &ImageLocator,
+            _: &RgbaImage,
+            _: Option<&PhotoMetadata>,
+            _: &SaveOptions,
+        ) -> CoreResult<()> {
             Ok(())
         }
     }

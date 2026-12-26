@@ -63,7 +63,7 @@ impl ExportJob {
                 .photo
                 .edits
                 .develop(file.scan.decode()?.as_ref());
-            service.export_with_metadata_and_options(
+            service.export(
                 &file.locator,
                 &developed,
                 Some(&file.version.photo.metadata),
@@ -295,7 +295,8 @@ mod tests {
 
     use stitch_application::RollService;
     use stitch_domain::{
-        CoreError, EditSettings, ImageLocator, PhotoMetadata, RgbaImage, SaveOptions,
+        CoreError, EditSettings, ImageLocator, ImageRepository, PhotoMetadata, RgbaImage,
+        SaveOptions,
     };
 
     use crate::fixtures::*;
@@ -340,12 +341,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(written, 2);
-        let options = repo.saved_options.lock().unwrap();
+        let saved = repo.saved.lock().unwrap();
+        let qualities: Vec<_> = saved
+            .iter()
+            .map(|file| (file.path.as_str(), file.jpeg_quality))
+            .collect();
         assert_eq!(
-            *options,
+            qualities,
             [
-                ("Roll 12/FSC_001_Lake_at_Dusk.jpg".to_owned(), 95),
-                ("Roll 12/FSC_003.jpg".to_owned(), 95),
+                ("Roll 12/FSC_001_Lake_at_Dusk.jpg", 95),
+                ("Roll 12/FSC_003.jpg", 95),
             ]
         );
         assert!(matches!(
@@ -478,10 +483,10 @@ mod tests {
             .unwrap();
         assert_eq!(count, 2);
         let saved = repo.saved.lock().unwrap();
-        assert_eq!(saved[0].0, "roll/FSC_001.png");
-        assert_eq!(saved[1].0, "roll/FSC_002.png");
-        assert_eq!(saved[0].1.pixel(0, 0)[0], 255);
-        assert_eq!(saved[1].1.pixel(0, 0)[0], 1);
+        assert_eq!(saved[0].path, "roll/FSC_001.png");
+        assert_eq!(saved[1].path, "roll/FSC_002.png");
+        assert_eq!(saved[0].image.pixel(0, 0)[0], 255);
+        assert_eq!(saved[1].image.pixel(0, 0)[0], 1);
     }
 
     #[test]
@@ -535,10 +540,13 @@ mod tests {
         };
         assert!(files_to_replace("jpg").is_empty());
         for name in ["FSC_001_Lake_at_Dusk.jpg", "FSC_002.jpg", "FSC_003.png"] {
-            repo.saved.lock().unwrap().push((
-                format!("/prints/Roll/{name}"),
-                RgbaImage::from_fn(1, 1, |_, _| [0; 4]),
-            ));
+            repo.save(
+                &ImageLocator::new(format!("/prints/Roll/{name}")),
+                &RgbaImage::from_fn(1, 1, |_, _| [0; 4]),
+                None,
+                &SaveOptions::default(),
+            )
+            .unwrap();
         }
         // FSC_002 is not stitched, so the export does not write it.
         assert_eq!(files_to_replace("jpg"), ["FSC_001_Lake_at_Dusk.jpg"]);

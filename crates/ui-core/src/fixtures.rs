@@ -117,12 +117,18 @@ pub(crate) fn workbench_with(image: RgbaImage) -> Workbench {
     workbench_with_frame("frame.png", image).0
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SavedFile {
+    pub(crate) path: String,
+    pub(crate) image: RgbaImage,
+    pub(crate) metadata: Option<PhotoMetadata>,
+    pub(crate) jpeg_quality: u8,
+}
+
 #[derive(Default)]
 pub(crate) struct MemoryRepo {
     pub(crate) images: Mutex<HashMap<String, LoadedImage>>,
-    pub(crate) saved: Mutex<Vec<(String, RgbaImage)>>,
-    pub(crate) saved_metadata: Mutex<Vec<(String, Option<PhotoMetadata>)>>,
-    pub(crate) saved_options: Mutex<Vec<(String, u8)>>,
+    pub(crate) saved: Mutex<Vec<SavedFile>>,
     /// Folders and the files in them.
     pub(crate) folders: Mutex<HashMap<String, Vec<String>>>,
 }
@@ -148,28 +154,7 @@ impl ImageRepository for MemoryRepo {
             .ok_or_else(|| CoreError::NotFound(locator.as_str().to_owned()))
     }
 
-    fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
-        self.saved
-            .lock()
-            .unwrap()
-            .push((locator.as_str().to_owned(), image.clone()));
-        Ok(())
-    }
-
-    fn save_with_metadata(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        metadata: Option<&PhotoMetadata>,
-    ) -> CoreResult<()> {
-        self.saved_metadata
-            .lock()
-            .unwrap()
-            .push((locator.as_str().to_owned(), metadata.cloned()));
-        self.save(locator, image)
-    }
-
-    fn save_with_metadata_and_options(
+    fn save(
         &self,
         locator: &ImageLocator,
         image: &RgbaImage,
@@ -177,11 +162,13 @@ impl ImageRepository for MemoryRepo {
         options: &SaveOptions,
     ) -> CoreResult<()> {
         crash_at(locator);
-        self.saved_options
-            .lock()
-            .unwrap()
-            .push((locator.as_str().to_owned(), options.jpeg_quality));
-        self.save_with_metadata(locator, image, metadata)
+        self.saved.lock().unwrap().push(SavedFile {
+            path: locator.as_str().to_owned(),
+            image: image.clone(),
+            metadata: metadata.cloned(),
+            jpeg_quality: options.jpeg_quality,
+        });
+        Ok(())
     }
 
     fn is_folder(&self, locator: &ImageLocator) -> bool {
@@ -210,7 +197,7 @@ impl ImageRepository for MemoryRepo {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(saved, _)| saved == locator.as_str())
+                .any(|saved| saved.path == locator.as_str())
     }
 
     fn create_folder(&self, folder: &ImageLocator) -> CoreResult<()> {

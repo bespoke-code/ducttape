@@ -116,7 +116,9 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use stitch_domain::{CoreError, CoreResult, ImageRepository, LoadedImage, RgbaImage};
+    use stitch_domain::{
+        CoreError, CoreResult, ImageRepository, LoadedImage, PhotoMetadata, RgbaImage, SaveOptions,
+    };
 
     use super::*;
 
@@ -129,7 +131,13 @@ mod tests {
             Err(CoreError::NotFound(locator.as_str().to_owned()))
         }
 
-        fn save(&self, _: &ImageLocator, _: &RgbaImage) -> CoreResult<()> {
+        fn save(
+            &self,
+            _: &ImageLocator,
+            _: &RgbaImage,
+            _: Option<&PhotoMetadata>,
+            _: &SaveOptions,
+        ) -> CoreResult<()> {
             Ok(())
         }
 

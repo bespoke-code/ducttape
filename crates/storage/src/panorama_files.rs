@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use stitch_domain::{
     CoreError, CoreResult, ImageLocator, ImageRepository, LoadedImage, PanoramaStore,
-    PhotoMetadata, RgbaImage, SharedRepository,
+    PhotoMetadata, RgbaImage, SaveOptions, SharedRepository,
 };
 
 /// Writes each panorama to a file of its own.
@@ -102,7 +102,13 @@ impl ImageRepository for PanoramaFile {
         self.read()
     }
 
-    fn save(&self, locator: &ImageLocator, _: &RgbaImage) -> CoreResult<()> {
+    fn save(
+        &self,
+        locator: &ImageLocator,
+        _: &RgbaImage,
+        _: Option<&PhotoMetadata>,
+        _: &SaveOptions,
+    ) -> CoreResult<()> {
         Err(CoreError::UnsupportedFormat(locator.as_str().to_owned()))
     }
 }

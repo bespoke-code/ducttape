@@ -659,7 +659,10 @@ mod tests {
             .export(&service, &ImageLocator::new("out.png"))
             .unwrap();
         let saved = repo.saved.lock().unwrap();
-        assert_eq!((saved[0].1.width(), saved[0].1.height()), (1000, 40));
+        assert_eq!(
+            (saved[0].image.width(), saved[0].image.height()),
+            (1000, 40)
+        );
     }
 
     #[test]
@@ -815,7 +818,7 @@ mod tests {
             .export(&service, &ImageLocator::new("out.png"))
             .unwrap();
         let saved = repo.saved.lock().unwrap();
-        assert_eq!(saved[0].1.pixel(0, 0)[0], 255);
+        assert_eq!(saved[0].image.pixel(0, 0)[0], 255);
     }
 
     #[test]

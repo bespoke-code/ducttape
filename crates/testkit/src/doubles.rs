@@ -8,7 +8,7 @@ use stitch_domain::{
     Clock, Compositor, CoreError, CoreResult, Descriptor, Feature, FeatureExtractor, FeatureMatch,
     FeatureMatcher, FeatureSet, GrayImage, Homography, HomographyEstimate, HomographyEstimator,
     ImageLocator, ImageRepository, Keypoint, LoadedImage, OverlapAligner, OverlapFit,
-    PhotoMetadata, Point, Reach, RgbaImage, StitchOptions, WarpLayer, WarpOptions,
+    PhotoMetadata, Point, Reach, RgbaImage, SaveOptions, StitchOptions, WarpLayer, WarpOptions,
 };
 
 use crate::fixtures::pixel_near;
@@ -18,7 +18,6 @@ use crate::fixtures::pixel_near;
 pub struct InMemoryImageRepository {
     images: Mutex<HashMap<String, LoadedImage>>,
     saved: Mutex<Vec<String>>,
-    metadata: Mutex<HashMap<String, PhotoMetadata>>,
 }
 
 impl InMemoryImageRepository {
@@ -61,20 +60,21 @@ impl InMemoryImageRepository {
 
 impl ImageRepository for InMemoryImageRepository {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
-        let mut loaded = self
-            .images
+        self.images
             .lock()
             .unwrap()
             .get(locator.as_str())
             .cloned()
-            .ok_or_else(|| CoreError::NotFound(locator.as_str().to_owned()))?;
-        if let Some(metadata) = self.metadata.lock().unwrap().get(locator.as_str()) {
-            loaded.metadata = metadata.clone();
-        }
-        Ok(loaded)
+            .ok_or_else(|| CoreError::NotFound(locator.as_str().to_owned()))
     }
 
-    fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
+    fn save(
+        &self,
+        locator: &ImageLocator,
+        image: &RgbaImage,
+        metadata: Option<&PhotoMetadata>,
+        _: &SaveOptions,
+    ) -> CoreResult<()> {
         let name = locator.as_str().to_owned();
         self.saved.lock().unwrap().push(name.clone());
         let thumbnail = image.thumbnail(320);
@@ -85,31 +85,11 @@ impl ImageRepository for InMemoryImageRepository {
                 name,
                 image: image.clone(),
                 thumbnail,
-                metadata: PhotoMetadata::default(),
+                metadata: metadata.cloned().unwrap_or_default(),
                 jpeg_quality: None,
             },
         );
         Ok(())
-    }
-
-    fn save_with_metadata(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        metadata: Option<&PhotoMetadata>,
-    ) -> CoreResult<()> {
-        let name = locator.as_str().to_owned();
-        let mut stored = self.metadata.lock().unwrap();
-        match metadata {
-            Some(metadata) => {
-                stored.insert(name, metadata.clone());
-            }
-            None => {
-                stored.remove(&name);
-            }
-        }
-        drop(stored);
-        self.save(locator, image)
     }
 }
 

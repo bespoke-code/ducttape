@@ -32,7 +32,7 @@ mod macos {
     };
     use stitch_domain::{
         CoreResult, CropChange, EditChange, ImageLocator, ImageRepository, LoadedImage,
-        PhotoEncoder, RgbaImage, SaveFormat,
+        PhotoEncoder, PhotoMetadata, RgbaImage, SaveFormat, SaveOptions,
     };
     use stitch_testkit::{
         InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator,
@@ -250,12 +250,18 @@ mod macos {
             self.images.load(locator)
         }
 
-        fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
+        fn save(
+            &self,
+            locator: &ImageLocator,
+            image: &RgbaImage,
+            metadata: Option<&PhotoMetadata>,
+            options: &SaveOptions,
+        ) -> CoreResult<()> {
             self.saves.store(true, Ordering::Release);
             while !self.may_save.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            self.images.save(locator, image)
+            self.images.save(locator, image, metadata, options)
         }
     }
 

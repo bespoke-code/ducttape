@@ -436,7 +436,7 @@ mod tests {
             .export(&service, &ImageLocator::new("panorama.png"))
             .unwrap();
         let saved = repo.saved.lock().unwrap();
-        assert_eq!((saved[0].1.width(), saved[0].1.height()), (70, 30));
+        assert_eq!((saved[0].image.width(), saved[0].image.height()), (70, 30));
     }
 
     #[test]

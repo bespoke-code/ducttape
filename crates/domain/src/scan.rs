@@ -311,7 +311,7 @@ impl fmt::Debug for Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::LoadedImage;
+    use crate::ports::{LoadedImage, SaveOptions};
     use crate::{CoreError, PhotoMetadata};
     use std::sync::atomic::AtomicUsize;
 
@@ -343,7 +343,13 @@ mod tests {
             })
         }
 
-        fn save(&self, _: &ImageLocator, _: &RgbaImage) -> CoreResult<()> {
+        fn save(
+            &self,
+            _: &ImageLocator,
+            _: &RgbaImage,
+            _: Option<&PhotoMetadata>,
+            _: &SaveOptions,
+        ) -> CoreResult<()> {
             Err(CoreError::InvalidImage("read only".to_owned()))
         }
     }
