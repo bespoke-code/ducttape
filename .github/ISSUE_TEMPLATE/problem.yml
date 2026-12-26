@@ -1,0 +1,37 @@
+# "Report a Problem" in the app opens this form and fills in the fields
+# `version` and `system` by their ids.
+name: Problem
+description: Something in ducttape does not work as you expect
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of ducttape
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: macOS 26.2, Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log file (optional)
+      description: |
+        The log file shows what went wrong. It contains names of your files and folders, but no photos. This page is public, so look at it first, then drag it here.
+
+        - **macOS:** in Finder, choose **Go > Go to Folder** and enter `~/Library/Logs/ducttape`
+        - **Linux:** open `~/.local/state/ducttape`
+
+        `ducttape.log` is from the last time you opened ducttape, and `ducttape.old.log` from the time before. If ducttape closed by itself and you opened it again, add the old one.

@@ -321,6 +321,7 @@ mod macos {
                     Arc::new(SystemClock),
                 ),
                 home: None,
+                report_problem: wake.clone(),
                 release_memory: wake.clone(),
                 agent,
                 agent_setup: AgentSetup::new(Arc::new(Vec::new), Err(String::new()), wake),

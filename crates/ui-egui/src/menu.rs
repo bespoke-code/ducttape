@@ -220,9 +220,12 @@ impl MenuBar {
         )
         .ok()?;
 
-        let menu = Menu::with_items(&[&app, &file, &edit, &image, &view, &window]).ok()?;
+        let help = Submenu::with_items("Help", true, &[&item(Command::ReportProblem)]).ok()?;
+
+        let menu = Menu::with_items(&[&app, &file, &edit, &image, &view, &window, &help]).ok()?;
         menu.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
+        help.set_as_help_menu_for_nsapp();
         Some(Self {
             _menu: menu,
             items,

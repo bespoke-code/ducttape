@@ -358,6 +358,7 @@ impl DucttapeApp {
             });
             ui.separator();
             item(ui, Command::Settings);
+            item(ui, Command::ReportProblem);
             ui.separator();
             item(ui, Command::Quit);
         });
