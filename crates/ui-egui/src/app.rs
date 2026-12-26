@@ -714,6 +714,11 @@ impl DucttapeApp {
             return;
         }
         let count = self.workbench.unexported_photos();
+        if count == 0 {
+            // An export ended meanwhile.
+            self.quit_alert = false;
+            return;
+        }
         let text = format!("You lose the changes to {count} photo{}.", plural(count));
         let answer = sheet::destructive_alert(ctx, "Quit without Exporting?", &text, "Quit");
         if let Some(agreed) = answer {

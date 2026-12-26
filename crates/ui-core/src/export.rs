@@ -172,7 +172,9 @@ impl Workbench {
             .into_iter()
             .filter(|photo| {
                 let now = self.version(*photo);
-                now.is_none() || self.on_disk.get(photo) != now.as_ref()
+                now.is_none()
+                    || self.on_disk.get(photo) != now.as_ref()
+                    || self.has_open_crop(*photo)
             })
             .count()
     }
