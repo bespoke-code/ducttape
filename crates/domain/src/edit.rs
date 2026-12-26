@@ -217,11 +217,12 @@ impl Crop {
         Self { selection, drawn }
     }
 
-    /// True when both sides have at least [`MIN_CROP_SIZE`] pixels.
-    /// `photo_size` is always the size before any rotation.
-    pub fn is_usable(self, photo_size: (u32, u32)) -> bool {
-        self.selection
-            .to_crop(rotated_size(photo_size, self.drawn))
+    /// True when both sides have at least [`MIN_CROP_SIZE`] pixels in the
+    /// photo as it lies now. `photo_size` is always the size before any
+    /// rotation.
+    pub fn is_usable(self, photo_size: (u32, u32), now: Orientation) -> bool {
+        self.selection(photo_size, now)
+            .to_crop(rotated_size(photo_size, now))
             .is_some()
     }
 
@@ -1641,7 +1642,7 @@ mod tests {
     fn a_small_crop_survives_a_turn() {
         // Smaller than a crop the user can draw.
         let corner = crop_of([0, 0, 4, 4], (40, 30), Orientation::default());
-        assert!(!corner.is_usable((40, 30)));
+        assert!(!corner.is_usable((40, 30), Orientation::default()));
         let crop = corner.rect((40, 30), lying(30.0, false, false));
         assert!(
             (1..=5).contains(&crop.width) && (1..=5).contains(&crop.height),

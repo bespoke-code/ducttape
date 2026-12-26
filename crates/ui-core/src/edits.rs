@@ -182,11 +182,13 @@ impl Workbench {
         let Some(session) = self.crop_session.take() else {
             return;
         };
+        let mut edits = self.photo_edits(session.photo);
         let crop = session.selection.zip(self.photo_size(session.photo));
-        if let Some((crop, _)) = crop.filter(|(crop, size)| crop.is_usable(*size)) {
-            let mut edits = self.photo_edits(session.photo);
-            edits.crop = Some(crop);
-            self.update_photo_edits(session.photo, edits);
+        if let Some((crop, size)) = crop {
+            if crop.is_usable(size, edits.orientation()) {
+                edits.crop = Some(crop);
+                self.update_photo_edits(session.photo, edits);
+            }
         }
     }
 
@@ -850,17 +852,18 @@ mod tests {
     #[test]
     fn a_click_on_a_straightened_photo_keeps_the_drawn_crop() {
         let clicks = [
-            (CropHandle::Move, (0.41, 0.53)),
-            (CropHandle::Move, (0.37, 0.41)),
-            (CropHandle::East, (0.79, 0.5)),
-            (CropHandle::New, (0.95, 0.5)),
+            (CropHandle::Move, (0.41, 0.53), (0.41, 0.53)),
+            (CropHandle::Move, (0.37, 0.41), (0.37, 0.41)),
+            (CropHandle::East, (0.79, 0.5), (0.79, 0.5)),
+            // Too small a move for a new selection.
+            (CropHandle::New, (0.95, 0.5), (0.951, 0.5)),
         ];
-        for (handle, point) in clicks {
+        for (handle, start, end) in clicks {
             let mut workbench = crop_mode_on_a_large_photo(false);
             turn_to(&mut workbench, 5.0);
-            workbench.begin_crop_drag(handle, point);
+            workbench.begin_crop_drag(handle, start);
             // Away and back.
-            for pointer in [point, (0.6, 0.6), point] {
+            for pointer in [start, (0.6, 0.6), end] {
                 workbench.drag_crop(pointer, SMALLEST);
             }
             workbench.end_crop_drag();
@@ -868,6 +871,20 @@ mod tests {
             workbench.finish_crop();
             assert_eq!(shown_crop(&workbench), Some(LARGE_CROP), "{handle:?}");
         }
+    }
+
+    #[test]
+    fn done_keeps_the_crop_when_the_selection_left_the_photo() {
+        let mut workbench = crop_mode_on_a_large_photo(false);
+        turn_to(&mut workbench, 5.0);
+        // The empty corner beside the straightened photo.
+        workbench.begin_crop_drag(CropHandle::New, (0.0, 0.0));
+        workbench.drag_crop((0.02, 0.02), (0.01, 0.01));
+        workbench.end_crop_drag();
+        turn_to(&mut workbench, 21.0);
+        workbench.finish_crop();
+        turn_to(&mut workbench, 0.0);
+        assert_eq!(shown_crop(&workbench), Some(LARGE_CROP));
     }
 
     #[test]

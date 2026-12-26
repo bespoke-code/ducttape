@@ -536,7 +536,7 @@ impl Desk<'_> {
                 CropChange::To(selection) => {
                     selection.checked()?;
                     let crop = Crop::new(selection, settings.orientation());
-                    if !size.is_some_and(|size| crop.is_usable(size)) {
+                    if !size.is_some_and(|size| crop.is_usable(size, settings.orientation())) {
                         return Err(Refusal::Invalid(format!(
                             "A side of the crop is shorter than {MIN_CROP_SIZE} pixels."
                         )));
