@@ -157,30 +157,21 @@ impl Workbench {
     /// The unedited image of a photo: its cached preview, which is smaller
     /// than the scan, or its thumbnail until the preview is ready.
     fn unedited_photo(&self, photo: RollItem) -> Option<UneditedImage> {
+        let (scan, thumbnail) = self.picture(photo)?;
+        Some(UneditedImage {
+            image: self
+                .cached_preview(scan)
+                .unwrap_or_else(|| thumbnail.clone()),
+            label: self.photo_name(photo)?,
+            photo_size: (scan.width(), scan.height()),
+        })
+    }
+
+    /// The name of a panorama, or the file name of a frame.
+    fn photo_name(&self, photo: RollItem) -> Option<String> {
         match photo {
-            RollItem::Panorama(id) => {
-                let label = self.roll.panorama_name(id)?;
-                let panorama = self.panorama_result(id)?;
-                let image = self
-                    .cached_preview(&panorama.scan)
-                    .unwrap_or_else(|| panorama.thumbnail.clone());
-                Some(UneditedImage {
-                    photo_size: (panorama.scan.width(), panorama.scan.height()),
-                    image,
-                    label,
-                })
-            }
-            RollItem::Single(id) => {
-                let frame = self.roll.get(id)?;
-                let image = self
-                    .cached_preview(&frame.scan)
-                    .unwrap_or_else(|| frame.thumbnail.clone());
-                Some(UneditedImage {
-                    image,
-                    label: frame.name.clone(),
-                    photo_size: (frame.width(), frame.height()),
-                })
-            }
+            RollItem::Panorama(id) => self.roll.panorama_name(id),
+            RollItem::Single(id) => self.roll.get(id).map(|frame| frame.name.clone()),
         }
     }
 
@@ -188,12 +179,22 @@ impl Workbench {
         scan.cached_preview(self.preview_size.of(scan.longest_side()))
     }
 
-    /// The full-resolution scan of a photo.
-    pub(crate) fn scan_of(&self, photo: RollItem) -> Option<&Scan> {
+    /// The full-resolution scan of a photo and its thumbnail. `None` for a
+    /// panorama that is not stitched.
+    pub(crate) fn picture(&self, photo: RollItem) -> Option<(&Scan, &Arc<RgbaImage>)> {
         match photo {
-            RollItem::Panorama(id) => self.panorama_result(id).map(|panorama| &panorama.scan),
-            RollItem::Single(id) => self.roll.get(id).map(|frame| &frame.scan),
+            RollItem::Panorama(id) => self
+                .panorama_result(id)
+                .map(|result| (&result.scan, &result.thumbnail)),
+            RollItem::Single(id) => self
+                .roll
+                .get(id)
+                .map(|frame| (&frame.scan, &frame.thumbnail)),
         }
+    }
+
+    pub(crate) fn scan_of(&self, photo: RollItem) -> Option<&Scan> {
+        self.picture(photo).map(|(scan, _)| scan)
     }
 
     /// The photo on the canvas.
@@ -446,15 +447,15 @@ mod tests {
             ..EditSettings::default()
         };
         // A new rotation drops the crop, so the rotation goes first.
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 rotation: 90.0,
                 ..EditSettings::default()
             },
         );
-        workbench.update_edits(id, edits.clone());
-        assert_eq!(workbench.edits(id), edits);
+        workbench.update_photo_edits(id, edits.clone());
+        assert_eq!(workbench.photo_edits(id), edits);
 
         let preview = workbench.crop_preview().unwrap();
         let uncropped = EditSettings {
@@ -482,7 +483,7 @@ mod tests {
             rotation: 3.0,
             ..EditSettings::default()
         };
-        workbench.update_edits(id, edits.clone());
+        workbench.update_photo_edits(id, edits.clone());
         let first = workbench.crop_preview().unwrap().image;
 
         edits.crop = Some(CropRect {
@@ -491,20 +492,20 @@ mod tests {
             width: 40,
             height: 30,
         });
-        workbench.update_edits(id, edits.clone());
+        workbench.update_photo_edits(id, edits.clone());
         assert!(Arc::ptr_eq(
             &first,
             &workbench.crop_preview().unwrap().image
         ));
 
         edits.exposure = 1.0;
-        workbench.update_edits(id, edits.clone());
+        workbench.update_photo_edits(id, edits.clone());
         let brighter = workbench.crop_preview().unwrap().image;
         assert!(!Arc::ptr_eq(&first, &brighter));
         assert_ne!(first.as_ref(), brighter.as_ref());
 
         edits.flip_vertical = true;
-        workbench.update_edits(id, edits);
+        workbench.update_photo_edits(id, edits);
         let flipped = workbench.crop_preview().unwrap().image;
         let mut expected = brighter.as_ref().clone();
         expected.flip_vertical();
@@ -530,7 +531,7 @@ mod tests {
         let service = RollService::new(repo);
         workbench.import(&service, &["crop.png"]);
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 rotation: 90.0,
@@ -578,7 +579,7 @@ mod tests {
             }
         }));
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 crop: Some(CropRect {
@@ -627,7 +628,7 @@ mod tests {
             width: 1000,
             height: 40,
         };
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 crop: Some(crop),
@@ -675,7 +676,7 @@ mod tests {
         let id = workbench.selected().unwrap();
 
         let render = |workbench: &mut Workbench, exposure: f32| {
-            workbench.update_edits(
+            workbench.update_photo_edits(
                 id,
                 EditSettings {
                     invert: true,
@@ -732,7 +733,7 @@ mod tests {
         let service = RollService::new(repo);
         workbench.import(&service, &["crop-large.png"]);
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 rotation: 3.0,
@@ -763,7 +764,7 @@ mod tests {
         let mut workbench = workbench_with(patterned_image(12_000, 8000));
         let id = workbench.selected().unwrap();
         let mut straighten = |rotation: f32| {
-            workbench.update_edits(
+            workbench.update_photo_edits(
                 id,
                 EditSettings {
                     rotation,
@@ -797,7 +798,7 @@ mod tests {
             invert: true,
             ..EditSettings::default()
         };
-        workbench.update_edits(id, edits);
+        workbench.update_photo_edits(id, edits);
         let preview = workbench.preview().unwrap();
         assert_eq!(preview.image.pixel(0, 0)[0], 255);
 
@@ -828,7 +829,7 @@ mod tests {
         let service = RollService::new(repo);
         workbench.import(&service, &["ramp.png"]);
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 exposure: 0.4,
@@ -850,7 +851,7 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 1);
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 invert: true,
@@ -875,8 +876,8 @@ mod tests {
             invert: true,
             ..EditSettings::default()
         };
-        workbench.update_edits(ids[0], inverted.clone());
-        workbench.update_edits(ids[1], inverted.clone());
+        workbench.update_photo_edits(ids[0], inverted.clone());
+        workbench.update_photo_edits(ids[1], inverted.clone());
         let shown = |workbench: &Workbench| {
             let image = workbench.preview().unwrap().image;
             (image.width(), image.height(), image.pixel(0, 0)[0])
@@ -894,10 +895,10 @@ mod tests {
             rotation: 90.0,
             ..inverted
         };
-        workbench.update_edits(ids[1], rotated.clone());
+        workbench.update_photo_edits(ids[1], rotated.clone());
         assert_eq!(shown(&workbench), (30, 40, 254));
 
-        workbench.update_edits(
+        workbench.update_photo_edits(
             ids[1],
             EditSettings {
                 crop: Some(CropRect {
@@ -922,7 +923,7 @@ mod tests {
             let preview = workbench.crop_preview().unwrap();
             (preview.source_width, preview.source_height)
         };
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 rotation: 90.0,
@@ -936,7 +937,7 @@ mod tests {
         ));
         assert_eq!(size(&workbench), (30, 40));
 
-        workbench.update_edits(id, EditSettings::default());
+        workbench.update_photo_edits(id, EditSettings::default());
         assert_eq!(size(&workbench), (40, 30));
 
         stitch(&mut workbench, small_panorama());
@@ -964,7 +965,7 @@ mod tests {
         workbench.select_image(ids[0]).unwrap();
         assert_eq!(peak(&workbench), Some(0));
 
-        workbench.update_edits(
+        workbench.update_photo_edits(
             ids[0],
             EditSettings {
                 invert: true,

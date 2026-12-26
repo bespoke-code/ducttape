@@ -330,7 +330,7 @@ impl DucttapeApp {
         }
         let rotations: Vec<f32> = images
             .iter()
-            .map(|image| self.workbench.edits(image.id).rotation)
+            .map(|image| self.workbench.photo_edits(image.id).rotation)
             .collect();
         let sizes: Vec<egui::Vec2> = images
             .iter()

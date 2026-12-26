@@ -6,16 +6,17 @@ use std::sync::Arc;
 
 use stitch_application::AppConfig;
 use stitch_domain::{
-    CoreError, CoreResult, EditSettings, Histogram, Homography, ImageId, PanoramaId, PhotoMetadata,
-    PreviewSize, RgbaImage, Roll, RollItem, StitchOptions,
+    CoreError, CoreResult, Histogram, Homography, ImageId, PanoramaId, PreviewSize, RgbaImage,
+    Roll, RollItem, StitchOptions,
 };
 
 use crate::edits::CropSession;
 use crate::history::History;
 use crate::metadata::Gear;
+use crate::photo::Photo;
 use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
 use crate::running::Running;
-use crate::stitching::{PanoramaWork, StitchedPanorama};
+use crate::stitching::{Stitch, StitchedPanorama};
 use crate::view::{FrameRow, PanoramaRow, PreviewTarget, RollView, WorkbenchStatus};
 
 /// The UI-agnostic application state machine.
@@ -27,9 +28,9 @@ pub struct Workbench {
     pub(crate) preview_target: PreviewTarget,
     pub(crate) revision: u64,
     pub(crate) status: WorkbenchStatus,
-    pub(crate) edits: HashMap<ImageId, EditSettings>,
-    pub(crate) metadata: HashMap<ImageId, PhotoMetadata>,
-    pub(crate) work: HashMap<PanoramaId, PanoramaWork>,
+    /// Of every frame, and of each panorama that was stitched or changed.
+    pub(crate) photos: HashMap<RollItem, Photo>,
+    pub(crate) stitches: HashMap<PanoramaId, Stitch>,
     /// The panorama the panorama commands and [`PreviewTarget::Stitched`] use.
     pub(crate) active: Option<PanoramaId>,
     /// The canvas stays on its photo while an agent works on others.
@@ -58,17 +59,14 @@ pub struct Workbench {
 /// What a file of a photo shows, to tell if the photo changed since.
 #[derive(Clone, Debug)]
 pub(crate) struct PhotoVersion {
-    pub(crate) edits: EditSettings,
-    pub(crate) metadata: PhotoMetadata,
-    /// The thumbnail of a panorama. Each stitch makes a new one.
-    pub(crate) stitch: Option<Arc<RgbaImage>>,
+    pub(crate) photo: Photo,
+    /// Each stitch of a panorama makes a new one.
+    pub(crate) thumbnail: Arc<RgbaImage>,
 }
 
 impl PartialEq for PhotoVersion {
     fn eq(&self, other: &Self) -> bool {
-        self.edits == other.edits
-            && self.metadata == other.metadata
-            && self.stitch.as_ref().map(Arc::as_ptr) == other.stitch.as_ref().map(Arc::as_ptr)
+        self.photo == other.photo && Arc::ptr_eq(&self.thumbnail, &other.thumbnail)
     }
 }
 
@@ -88,9 +86,8 @@ impl Workbench {
             preview_target: PreviewTarget::Stitched,
             revision: 0,
             status: WorkbenchStatus::Empty,
-            edits: HashMap::new(),
-            metadata: HashMap::new(),
-            work: HashMap::new(),
+            photos: HashMap::new(),
+            stitches: HashMap::new(),
             active: None,
             canvas_held: false,
             running: None,
@@ -189,7 +186,10 @@ impl Workbench {
             id,
             number: self.roll.frame_number(id)?,
             file_name: image.name.clone(),
-            monochrome: self.edits.get(&id).is_some_and(|edits| edits.monochrome),
+            monochrome: self
+                .photos
+                .get(&id.into())
+                .is_some_and(|photo| photo.edits.monochrome),
         })
     }
 
@@ -309,8 +309,6 @@ impl Workbench {
         let references = self.references();
         let owner = self.roll.panorama_of(id);
         self.roll.remove(id)?;
-        self.edits.remove(&id);
-        self.metadata.remove(&id);
         self.manual.remove(&id);
         self.after_roll_change(&references, owner.as_slice());
         if self.selected == Some(id) {
@@ -407,11 +405,10 @@ impl Workbench {
         }
         self.roll.clear();
         self.selected = None;
-        self.edits.clear();
-        self.metadata.clear();
+        self.photos.clear();
         self.manual.clear();
         self.crop_session = None;
-        self.work.clear();
+        self.stitches.clear();
         self.active = None;
         self.preview_target = PreviewTarget::Stitched;
         self.bump_revision();
@@ -494,7 +491,7 @@ impl Workbench {
     }
 
     /// Drops the stitched results of the panoramas the roll reports as
-    /// changed, the work of dissolved panoramas and the rough placements
+    /// changed, what belongs to photos that are gone and the rough placements
     /// whose reference frame changed.
     pub(crate) fn after_roll_change(
         &mut self,
@@ -502,12 +499,13 @@ impl Workbench {
         changed: &[PanoramaId],
     ) {
         for id in changed {
-            if let Some(work) = self.work.get_mut(id) {
-                work.invalidate();
+            if let Some(stitch) = self.stitches.get_mut(id) {
+                stitch.invalidate();
             }
         }
         let roll = &self.roll;
-        self.work.retain(|id, _| roll.panorama(*id).is_some());
+        self.photos.retain(|photo, _| roll.has(*photo));
+        self.stitches.retain(|id, _| roll.panorama(*id).is_some());
         let after = self.references();
         self.manual.retain(|frame, _| {
             after

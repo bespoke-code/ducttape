@@ -234,6 +234,14 @@ impl Roll {
         &mut self.list
     }
 
+    /// True when the frame or the panorama is in the roll.
+    pub fn has(&self, photo: RollItem) -> bool {
+        match photo {
+            RollItem::Panorama(id) => self.panorama(id).is_some(),
+            RollItem::Single(id) => self.get(id).is_some(),
+        }
+    }
+
     /// Panoramas in list order.
     pub fn panoramas(&self) -> &[Panorama] {
         self.list.panoramas()

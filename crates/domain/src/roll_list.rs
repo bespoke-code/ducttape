@@ -39,6 +39,18 @@ pub enum RollItem {
     Single(ImageId),
 }
 
+impl From<PanoramaId> for RollItem {
+    fn from(id: PanoramaId) -> Self {
+        Self::Panorama(id)
+    }
+}
+
+impl From<ImageId> for RollItem {
+    fn from(id: ImageId) -> Self {
+        Self::Single(id)
+    }
+}
+
 /// Panoramas and single photos in list order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RollList {
