@@ -1,34 +1,30 @@
 //! End-to-end stitching with the real SIFT/RANSAC/compositor adapters.
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use stitch_application::{RollService, StitchService, SystemClock};
-use stitch_domain::{CoreError, CoreResult, ImageLocator, RgbaImage};
-use stitch_imaging::BilinearCompositor;
+use stitch_application::RollService;
+use stitch_domain::{
+    CoreError, CoreResult, ImageLocator, ImageRepository, LensDistortion, Point, RgbaImage,
+    StitchOptions,
+};
+use stitch_imaging::FileImageRepository;
 use stitch_storage::PanoramaFiles;
-use stitch_testkit::fixtures::{textured_rgba, warp_rgba};
+use stitch_testkit::fixtures::{film_grain, textured_rgba, warp_rgba};
 use stitch_testkit::InMemoryImageRepository;
 use stitch_ui_core::{Jobs, StitchState, Workbench};
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 use tempfile::TempDir;
 
-fn production_service() -> StitchService {
-    StitchService::new(
-        Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher),
-        Arc::new(RansacHomographyEstimator::default()),
-        Arc::new(BilinearCompositor),
-        Arc::new(SystemClock),
-    )
-}
+use common::{load, stitcher, to_canvas};
 
 /// Imports scans in the background, as the app does, and waits for them.
 fn import(workbench: &mut Workbench, roll_service: &RollService, names: &[&str]) {
     let mut jobs = Jobs::new(
         roll_service.clone(),
-        production_service(),
+        stitcher(),
         Arc::new(|| {}),
         Arc::new(|| {}),
     );
@@ -44,7 +40,7 @@ fn import(workbench: &mut Workbench, roll_service: &RollService, names: &[&str])
 fn stitch_now(workbench: &mut Workbench, roll_service: &RollService) -> CoreResult<()> {
     let job = workbench.begin_stitch()?;
     let panorama = job
-        .run(&production_service(), roll_service, &|_| {})
+        .run(&stitcher(), roll_service, &|_| {})
         .inspect_err(|error| workbench.fail_stitch_error(error))?;
     workbench.finish_stitch(panorama);
     Ok(())
@@ -242,7 +238,7 @@ fn a_single_scan_is_a_photo_and_the_stitcher_passes_it_through() {
     ));
     assert!(workbench.roll().panoramas().is_empty());
 
-    let result = production_service()
+    let result = stitcher()
         .stitch(
             workbench.roll().images(),
             &[],
@@ -300,5 +296,72 @@ fn registers_a_rotated_scan() {
             through_base.distance(through_rotated) < 1.5,
             "{probe:?}: {through_base:?} vs {through_rotated:?}"
         );
+    }
+}
+
+/// Four frames in two rows, scanned through a lens that bends them.
+#[test]
+fn matched_frames_come_out_straight_from_a_bent_lens() {
+    let size = (900, 600);
+    let bent = LensDistortion {
+        curvature: 0.012 / 450.0f64.powi(2),
+    };
+    let film = textured_rgba(1500, 1000, 33);
+    let grain = film_grain(1500, 1000, 34);
+    let film = RgbaImage::from_fn(1500, 1000, |x, y| {
+        let [level, _, _, alpha] = film.pixel(x, y);
+        let level = (level as f32 * 0.6 + grain.at(x, y) * 90.0) as u8;
+        [level, level, level, alpha]
+    });
+    let corners = [(20.0, 20.0), (570.0, 26.0), (14.0, 370.0), (575.0, 377.0)];
+    let folder = TempDir::new().unwrap();
+    let paths = corners.map(|(left, top)| {
+        let scan = RgbaImage::from_fn(size.0, size.1, |x, y| {
+            let straight = bent.straighten(Point::new(x as f64, y as f64), size.0, size.1);
+            let spot = straight.and_then(|p| film.sample_bilinear(p.x + left, p.y + top));
+            spot.expect("the film is larger than the frames")
+        });
+        let path = folder.path().join(format!("{left}-{top}.png"));
+        FileImageRepository::default()
+            .save(&ImageLocator::from(path.as_path()), &scan)
+            .unwrap();
+        path
+    });
+
+    let result = stitcher()
+        .stitch(&load(&paths), &[], &[], &StitchOptions::default(), &|_| {})
+        .unwrap();
+    let placements = &result.placements;
+    let found = placements[0].lens.curvature / bent.curvature;
+    assert!((found - 1.0).abs() < 0.1, "{found} of the lens");
+    for pair in &result.diagnostics.pairs {
+        assert!(
+            pair.rms_error < 0.5,
+            "{} -> {}: {}",
+            pair.from.0,
+            pair.to.0,
+            pair.rms_error
+        );
+    }
+    for (placement, (left, top)) in placements.iter().zip(corners) {
+        for (x, y) in [(620.0, 420.0), (700.0, 560.0), (800.0, 400.0)] {
+            let seen = |placement, (left, top): (f64, f64)| {
+                let scan = bent.bend(Point::new(x - left, y - top), size.0, size.1)?;
+                (scan.x >= 0.0 && scan.y >= 0.0 && scan.x < 899.0 && scan.y < 599.0)
+                    .then(|| to_canvas(placement, scan, size))?
+            };
+            let (Some(spot), Some(first)) = (
+                seen(placement, (left, top)),
+                seen(&placements[0], corners[0]),
+            ) else {
+                continue;
+            };
+            let off = spot.distance(first);
+            assert!(
+                off < 0.5,
+                "{} is {off:.2} px off at {x}, {y}",
+                placement.name
+            );
+        }
     }
 }

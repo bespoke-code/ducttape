@@ -1,8 +1,10 @@
 //! Canvas planning: turns source->reference homographies into a bounded,
 //! memory-safe canvas and a set of source->canvas homographies.
 
-use crate::stitch_service::StitchFrame;
-use stitch_domain::{ColorCurve, CoreError, CoreResult, Homography, StitchOptions, WarpLayer};
+use crate::frames::StitchFrame;
+use stitch_domain::{
+    ColorCurve, CoreError, CoreResult, Homography, LensDistortion, StitchOptions, WarpLayer,
+};
 
 /// Planned canvas geometry.
 #[derive(Clone, Debug)]
@@ -20,6 +22,7 @@ pub struct CanvasPlan {
 pub(crate) fn plan_canvas(
     images: &[StitchFrame],
     transforms: &[Homography],
+    lens: LensDistortion,
     options: &StitchOptions,
 ) -> CoreResult<CanvasPlan> {
     if images.is_empty() {
@@ -37,13 +40,13 @@ pub(crate) fn plan_canvas(
     let mut max_y = f64::NEG_INFINITY;
 
     for (image, transform) in images.iter().zip(transforms) {
-        let corners = transform
-            .project_corners(image.width(), image.height())
+        let outline = lens
+            .project_outline(transform, image.width(), image.height())
             .ok_or_else(|| CoreError::Homography(format!("'{}' maps to infinity", image.name)))?;
-        for point in corners {
+        for point in outline {
             if !point.is_finite() {
                 return Err(CoreError::Homography(format!(
-                    "'{}' produced a non-finite corner",
+                    "'{}' produced a non-finite outline",
                     image.name
                 )));
             }
@@ -96,6 +99,7 @@ pub(crate) fn plan_canvas(
             name: frame.name.clone(),
             image: frame.image.clone(),
             homography: normalize.then(transform),
+            lens,
             color: ColorCurve::identity(),
         })
         .collect();
@@ -144,7 +148,13 @@ mod tests {
             Homography::identity(),
             Homography::translation(-100.0, -30.0),
         ];
-        let plan = plan_canvas(&frames, &transforms, &StitchOptions::default()).unwrap();
+        let plan = plan_canvas(
+            &frames,
+            &transforms,
+            LensDistortion::NONE,
+            &StitchOptions::default(),
+        )
+        .unwrap();
         assert_eq!((plan.width, plan.height, plan.scale), (200, 80, 1.0));
         assert_eq!(canvas_point(&plan, 0, 0.0, 0.0), Point::new(100.0, 30.0));
         assert_eq!(canvas_point(&plan, 0, 99.0, 49.0), Point::new(199.0, 79.0));
@@ -156,6 +166,7 @@ mod tests {
         let plan = plan_canvas(
             &[frame(1, 4000, 1000)],
             &[Homography::identity()],
+            LensDistortion::NONE,
             &limits(1000, u64::MAX),
         )
         .unwrap();
@@ -167,6 +178,7 @@ mod tests {
         let tall = plan_canvas(
             &[frame(1, 1000, 4000)],
             &[Homography::identity()],
+            LensDistortion::NONE,
             &limits(1000, u64::MAX),
         )
         .unwrap();
@@ -180,6 +192,7 @@ mod tests {
         let wide = plan_canvas(
             &[frame(1, 3000, 1000)],
             &[Homography::identity()],
+            LensDistortion::NONE,
             &limits(16_384, 1_000_000),
         )
         .unwrap();
@@ -187,6 +200,7 @@ mod tests {
         let tall = plan_canvas(
             &[frame(1, 1000, 3000)],
             &[Homography::identity()],
+            LensDistortion::NONE,
             &limits(16_384, 1_000_000),
         )
         .unwrap();
@@ -199,18 +213,29 @@ mod tests {
         let frames = [frame(1, 10, 10), frame(2, 10, 10)];
         let options = StitchOptions::default();
         assert!(matches!(
-            plan_canvas(&[], &[], &options),
+            plan_canvas(&[], &[], LensDistortion::NONE, &options),
             Err(CoreError::EmptyRoll)
         ));
-        assert!(plan_canvas(&frames, &[Homography::identity()], &options).is_err());
+        assert!(plan_canvas(
+            &frames,
+            &[Homography::identity()],
+            LensDistortion::NONE,
+            &options
+        )
+        .is_err());
         assert!(matches!(
-            plan_canvas(&frames[..1], &[Homography::identity()], &limits(0, 0)),
+            plan_canvas(
+                &frames[..1],
+                &[Homography::identity()],
+                LensDistortion::NONE,
+                &limits(0, 0)
+            ),
             Err(CoreError::Compositing(_))
         ));
         let to_infinity =
             Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.125, 0.0, -1.125]]);
         assert!(matches!(
-            plan_canvas(&frames[..1], &[to_infinity], &options),
+            plan_canvas(&frames[..1], &[to_infinity], LensDistortion::NONE, &options),
             Err(CoreError::Homography(_))
         ));
     }

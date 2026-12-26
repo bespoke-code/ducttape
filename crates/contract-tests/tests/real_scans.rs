@@ -4,16 +4,16 @@
 //! tests report the reason and pass, so the workspace stays runnable from a
 //! clean checkout.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+mod common;
 
-use stitch_application::{StitchService, SystemClock};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
 use stitch_domain::{
-    laplacian_variance, FocusMap, ImageId, ImageLocator, ImageRepository, Point, Scan, SourceImage,
-    StitchOptions, StitchResult,
+    laplacian_variance, FocusMap, ImagePlacement, Point, SourceImage, StitchOptions, StitchResult,
 };
-use stitch_imaging::{BilinearCompositor, FileImageRepository};
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+
+use common::{from_canvas, load, stitcher, to_canvas};
 
 const SCAN_NAMES: [&str; 6] = [
     "DSC_0376.jpg",
@@ -34,37 +34,6 @@ fn scan_paths() -> Option<Vec<PathBuf>> {
     Some(paths)
 }
 
-fn service() -> StitchService {
-    StitchService::new(
-        Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher),
-        Arc::new(RansacHomographyEstimator::default()),
-        Arc::new(BilinearCompositor),
-        Arc::new(SystemClock),
-    )
-}
-
-fn load(paths: &[PathBuf]) -> Vec<SourceImage> {
-    let repository = FileImageRepository::default();
-    paths
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            let loaded = repository
-                .load(&ImageLocator::new(path.to_string_lossy().into_owned()))
-                .unwrap();
-            SourceImage {
-                id: ImageId(index as u64 + 1),
-                name: loaded.name,
-                locator: loaded.locator,
-                scan: Scan::decoded(loaded.image),
-                thumbnail: Arc::new(loaded.thumbnail),
-                jpeg_quality: loaded.jpeg_quality,
-            }
-        })
-        .collect()
-}
-
 /// The six scans and their stitch, shared by the tests that only inspect them.
 struct RealRoll {
     images: Vec<SourceImage>,
@@ -82,7 +51,7 @@ fn real_roll() -> Option<&'static RealRoll> {
 }
 
 fn stitch(images: &[SourceImage]) -> StitchResult {
-    service()
+    stitcher()
         .stitch(images, &[], &[], &StitchOptions::default(), &|_| {})
         .unwrap()
 }
@@ -116,11 +85,14 @@ fn real_scans_register_every_frame_with_low_reprojection_error() {
         .iter()
         .filter(|pair| pair.used_for_alignment)
         .collect();
-    assert_eq!(
-        used.len(),
-        images.len() - 1,
-        "every frame must be registered"
-    );
+    for image in images {
+        assert!(
+            used.iter()
+                .any(|pair| pair.from == image.id || pair.to == image.id),
+            "{} must be registered",
+            image.name
+        );
+    }
     for pair in &used {
         assert!(
             pair.num_inliers >= 100,
@@ -131,7 +103,7 @@ fn real_scans_register_every_frame_with_low_reprojection_error() {
         );
         assert!(
             pair.rms_error < 3.0,
-            "{} -> {} RMS {:.3} px at analysis scale",
+            "{} -> {} RMS {:.3} px",
             pair.from.0,
             pair.to.0,
             pair.rms_error
@@ -252,16 +224,11 @@ fn real_scans_blend_overlaps_without_visible_steps() {
         if query >= images.len() || target >= images.len() {
             continue;
         }
-        let Some(target_inverse) = result.placements[target].homography.inverse() else {
-            continue;
-        };
-        let query_to_target = target_inverse.then(&result.placements[query].homography);
         let report = overlap_agreement(
             images[query].scan.decode().unwrap().as_ref(),
             images[target].scan.decode().unwrap().as_ref(),
-            &query_to_target,
-            &result.placements[query].color,
-            &result.placements[target].color,
+            &result.placements[query],
+            &result.placements[target],
         );
         if report.samples < 2000 {
             continue;
@@ -335,10 +302,14 @@ struct Agreement {
 fn overlap_agreement(
     query: &stitch_domain::RgbaImage,
     target: &stitch_domain::RgbaImage,
-    query_to_target: &stitch_domain::Homography,
-    query_curve: &stitch_domain::ColorCurve,
-    target_curve: &stitch_domain::ColorCurve,
+    query_placement: &ImagePlacement,
+    target_placement: &ImagePlacement,
 ) -> Agreement {
+    let query_to_target = |point: Point| {
+        let canvas = to_canvas(query_placement, point, (query.width(), query.height()))?;
+        from_canvas(target_placement, canvas, (target.width(), target.height()))
+    };
+    let (query_curve, target_curve) = (&query_placement.color, &target_placement.color);
     let step = (query.width().max(query.height()) / 200).max(1);
     let mut mapped = Vec::new();
     let mut original = Vec::new();
@@ -347,9 +318,7 @@ fn overlap_agreement(
     while y < query.height() {
         let mut x = 0;
         while x < query.width() {
-            if let Some(point) =
-                query_to_target.transform(stitch_domain::Point::new(x as f64, y as f64))
-            {
+            if let Some(point) = query_to_target(Point::new(x as f64, y as f64)) {
                 if point.x >= 1.0
                     && point.y >= 1.0
                     && point.x < target.width() as f64 - 1.0

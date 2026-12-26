@@ -652,6 +652,11 @@ impl DucttapeApp {
                                 self.apply_settings();
                             }
                         }
+                        SettingsPane::Stitching => {
+                            if self.settings.stitching_section(ui) {
+                                self.apply_settings();
+                            }
+                        }
                         SettingsPane::Agents => {
                             setup_sections(ui, &mut self.agent_setup);
                             if self.settings.agents_section(ui) {
@@ -679,6 +684,8 @@ impl DucttapeApp {
     fn apply_settings(&mut self) {
         let limits = self.settings.limits();
         self.jobs.reconfigure(limits);
+        self.jobs
+            .configure_stitching(self.settings.config.stitching);
         self.workbench.set_preview_size(limits.preview_size);
         self.settings.save();
     }

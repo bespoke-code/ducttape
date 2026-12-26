@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::edit::normalized_rotation;
-use crate::geometry::{Homography, Point};
+use crate::geometry::{Homography, LensDistortion, Point};
 use crate::ids::ImageId;
 use crate::image::RgbaImage;
 
@@ -76,13 +76,33 @@ pub struct HomographyEstimate {
     pub num_matches: usize,
 }
 
+/// How far a rough placement can lie from the exact one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Other overlaps already hold both frames in place.
+    Near,
+    /// The hand of the user or a few matches give the placement.
+    Far,
+}
+
+/// How two overlapping frames line up, measured on their pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlapFit {
+    /// Query coordinates -> target coordinates.
+    pub homography: Homography,
+    /// The same spots of the film in the query and in the target.
+    pub points: Vec<(Point, Point)>,
+}
+
 /// One image's placement in the final canvas.
 #[derive(Clone, Debug)]
 pub struct ImagePlacement {
     pub image_id: ImageId,
     pub name: String,
-    /// Maps source image coordinates into result-canvas coordinates.
+    /// Maps source image coordinates, straightened by `lens`, into
+    /// result-canvas coordinates.
     pub homography: Homography,
+    pub lens: LensDistortion,
     /// Tone curve applied to the image before blending.
     pub color: ColorCurve,
 }
@@ -108,6 +128,9 @@ pub struct StitchDiagnostics {
     pub output_width: u32,
     pub output_height: u32,
     pub output_scale: f64,
+    /// Frames that stay where the user placed them, because their overlap
+    /// shows nothing to line them up with.
+    pub placed_by_hand: Vec<ImageId>,
 }
 
 /// The stitched panorama.
@@ -193,8 +216,9 @@ impl ColorCurve {
 pub struct WarpLayer {
     pub name: String,
     pub image: Arc<RgbaImage>,
-    /// Source image coordinates -> canvas coordinates.
+    /// Source image coordinates, straightened by `lens` -> canvas coordinates.
     pub homography: Homography,
+    pub lens: LensDistortion,
     /// Per-channel tone curve applied before blending.
     pub color: ColorCurve,
 }

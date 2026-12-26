@@ -13,7 +13,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use stitch_application::{FrameLoad, ImportPlan, MemoryLimits, RollService, StitchService};
+use stitch_application::{
+    FrameLoad, ImportPlan, MemoryLimits, RollService, StitchService, StitchingConfig,
+};
 use stitch_domain::{
     CoreError, CoreResult, ImageLocator, PanoramaId, RollItem, SaveOptions, Scan, StitchProgress,
     UNTITLED_ROLL,
@@ -184,6 +186,11 @@ impl Jobs {
     /// Applies new memory limits to the loads that start from now on.
     pub fn reconfigure(&mut self, limits: MemoryLimits) {
         self.roll_service.reconfigure(limits);
+    }
+
+    /// Applies to the stitches that start from now on.
+    pub fn configure_stitching(&mut self, config: StitchingConfig) {
+        self.stitch_service.configure(config);
     }
 
     /// Takes the results of the workers, starts the next batch stitch, the
@@ -1068,13 +1075,13 @@ mod tests {
             rig.workbench.panorama_state(ids[0]),
             Some(StitchState::Stitched)
         );
-        assert_eq!(rig.status(), ready("Stitched FSC_001."));
+        assert_eq!(rig.status(), ready("Stitched FSC_001 as arranged by hand."));
         assert_eq!(rig.workbench.result().unwrap().scan.width(), 70);
 
         // Nothing is left to stitch, so the status stays.
         rig.jobs.stitch_all(&mut rig.workbench);
         assert_eq!(rig.jobs.batch_progress(), None);
-        assert_eq!(rig.status(), ready("Stitched FSC_001."));
+        assert_eq!(rig.status(), ready("Stitched FSC_001 as arranged by hand."));
         rig.jobs.cancel_batch();
     }
 

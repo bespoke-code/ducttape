@@ -7,9 +7,12 @@ use nalgebra::DMatrix;
 use stitch_domain::{
     Clock, CommandStatus, Compositor, CoreError, CoreResult, Descriptor, Feature, FeatureExtractor,
     FeatureMatch, FeatureMatcher, FeatureSet, GrayImage, Homography, HomographyEstimate,
-    HomographyEstimator, ImageLocator, ImageRepository, Keypoint, LoadedImage, PhotoMetadata,
-    Point, RgbaImage, StitchOptions, TerminalCommand, WarpLayer, WarpOptions,
+    HomographyEstimator, ImageLocator, ImageRepository, Keypoint, LoadedImage, OverlapAligner,
+    OverlapFit, PhotoMetadata, Point, Reach, RgbaImage, StitchOptions, TerminalCommand, WarpLayer,
+    WarpOptions,
 };
+
+use crate::fixtures::pixel_near;
 
 /// Memory-backed image repository.
 #[derive(Default)]
@@ -373,6 +376,80 @@ fn normalize(points: &[Point]) -> (Vec<Point>, Homography) {
     (normalized, transform)
 }
 
+/// Aligner that tries every whole-pixel shift near the rough placement and
+/// compares the frames on a coarse grid of pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InMemoryOverlapAligner;
+
+const ALIGNER_REACH: i32 = 12;
+const ALIGNER_STEP: usize = 5;
+
+impl OverlapAligner for InMemoryOverlapAligner {
+    fn align(
+        &self,
+        query: &GrayImage,
+        target: &GrayImage,
+        rough: &Homography,
+        _reach: Reach,
+    ) -> Option<OverlapFit> {
+        let shifts = (-ALIGNER_REACH..=ALIGNER_REACH)
+            .flat_map(|y| (-ALIGNER_REACH..=ALIGNER_REACH).map(move |x| (x, y)));
+        let (homography, correlation) = shifts
+            .map(|(x, y)| Homography::translation(x as f64, y as f64).then(rough))
+            .map(|placement| {
+                let pairs = shared_pixels(query, target, &placement);
+                (placement, correlation(&pairs))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let points = grid(query)
+            .filter_map(|point| {
+                let mapped = homography.transform(point)?;
+                pixel_near(target, mapped).map(|_| (point, mapped))
+            })
+            .collect();
+        (correlation > 0.6).then_some(OverlapFit { homography, points })
+    }
+}
+
+fn grid(image: &GrayImage) -> impl Iterator<Item = Point> {
+    let (width, height) = (image.width(), image.height());
+    (0..height).step_by(ALIGNER_STEP).flat_map(move |y| {
+        (0..width)
+            .step_by(ALIGNER_STEP)
+            .map(move |x| Point::new(x as f64, y as f64))
+    })
+}
+
+fn shared_pixels(query: &GrayImage, target: &GrayImage, placement: &Homography) -> Vec<(f64, f64)> {
+    grid(query)
+        .filter_map(|point| {
+            let mapped = placement.transform(point)?;
+            let value = pixel_near(target, mapped)?;
+            Some((
+                f64::from(query.at(point.x as u32, point.y as u32)),
+                f64::from(value),
+            ))
+        })
+        .collect()
+}
+
+fn correlation(pairs: &[(f64, f64)]) -> f64 {
+    let count = pairs.len() as f64;
+    let mean_a = pairs.iter().map(|pair| pair.0).sum::<f64>() / count;
+    let mean_b = pairs.iter().map(|pair| pair.1).sum::<f64>() / count;
+    let (mut both, mut a, mut b) = (0.0, 0.0, 0.0);
+    for pair in pairs {
+        let (x, y) = (pair.0 - mean_a, pair.1 - mean_b);
+        both += x * y;
+        a += x * x;
+        b += y * y;
+    }
+    if pairs.len() < 20 || a < 1e-9 || b < 1e-9 {
+        return 0.0;
+    }
+    both / (a * b).sqrt()
+}
+
 /// Sequential compositor with the same semantics as the production adapter but
 /// without rayon, feathering or focus weighting.
 #[derive(Clone, Copy, Debug, Default)]
@@ -395,7 +472,15 @@ impl Compositor for InMemoryCompositor {
                 .ok_or_else(|| CoreError::Compositing(format!("'{}' is singular", layer.name)))?;
             for y in 0..height {
                 for x in 0..width {
-                    let Some(source) = inverse.transform(Point::new(x as f64, y as f64)) else {
+                    let Some(source) =
+                        inverse
+                            .transform(Point::new(x as f64, y as f64))
+                            .and_then(|straight| {
+                                layer
+                                    .lens
+                                    .bend(straight, layer.image.width(), layer.image.height())
+                            })
+                    else {
                         continue;
                     };
                     let Some(color) = layer.image.sample_bilinear(source.x, source.y) else {

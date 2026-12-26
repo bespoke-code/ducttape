@@ -159,9 +159,152 @@ impl Homography {
     }
 }
 
+/// Points per frame edge that follow the edge of a frame bent by the lens.
+const OUTLINE_POINTS_PER_EDGE: u32 = 16;
+
+/// Newton steps that straighten a point, and the distance in pixels that may
+/// be left after them.
+const STRAIGHTEN_STEPS: usize = 12;
+const STRAIGHTEN_TOLERANCE: f64 = 1e-3;
+
+/// Radial distortion of the lens that scanned the film.
+///
+/// The lens puts a point at distance `r` from the frame center at
+/// `r * (1 + curvature * r^2)`. The curvature is per square pixel, so one
+/// value fits all scans of a camera, also after a rotation that changes the
+/// size of the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensDistortion {
+    pub curvature: f64,
+}
+
+impl LensDistortion {
+    pub const NONE: Self = Self { curvature: 0.0 };
+
+    pub fn is_none(&self) -> bool {
+        self.curvature == 0.0
+    }
+
+    /// Where the lens puts a straight point in a scan of `width` x `height`
+    /// pixels. `None` where the model folds back into the frame, far outside
+    /// of what a lens sees.
+    #[inline]
+    pub fn bend(&self, point: Point, width: u32, height: u32) -> Option<Point> {
+        if self.is_none() {
+            return Some(point);
+        }
+        let center = frame_center(width, height);
+        let (dx, dy) = (point.x - center.x, point.y - center.y);
+        let bend = self.curvature * (dx * dx + dy * dy);
+        (1.0 + 3.0 * bend > 0.0)
+            .then(|| Point::new(center.x + dx * (1.0 + bend), center.y + dy * (1.0 + bend)))
+    }
+
+    /// The inverse of [`bend`](Self::bend): where a point of the scan lies
+    /// without the lens. `None` for a point that no straight point bends to.
+    pub fn straighten(&self, point: Point, width: u32, height: u32) -> Option<Point> {
+        if self.is_none() {
+            return Some(point);
+        }
+        let center = frame_center(width, height);
+        let (dx, dy) = (point.x - center.x, point.y - center.y);
+        let bent = (dx * dx + dy * dy).sqrt();
+        if bent == 0.0 {
+            return Some(point);
+        }
+        let mut radius = bent;
+        for _ in 0..STRAIGHTEN_STEPS {
+            let squared = self.curvature * radius * radius;
+            let slope = 1.0 + 3.0 * squared;
+            if slope <= 0.0 {
+                return None;
+            }
+            radius -= (radius * (1.0 + squared) - bent) / slope;
+        }
+        let ratio = radius / bent;
+        let straight = Point::new(center.x + dx * ratio, center.y + dy * ratio);
+        self.bend(straight, width, height)
+            .filter(|again| again.distance(point) < STRAIGHTEN_TOLERANCE)
+            .map(|_| straight)
+    }
+
+    /// Projects the edge of a frame through `homography`, clockwise from the
+    /// top left. A frame without distortion needs only its corners.
+    pub fn project_outline(
+        &self,
+        homography: &Homography,
+        width: u32,
+        height: u32,
+    ) -> Option<Vec<Point>> {
+        if self.is_none() {
+            return homography.project_corners(width, height).map(Vec::from);
+        }
+        let w = width.saturating_sub(1) as f64;
+        let h = height.saturating_sub(1) as f64;
+        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+        let mut outline = Vec::new();
+        for (index, from) in corners.iter().enumerate() {
+            let to = corners[(index + 1) % 4];
+            for step in 0..OUTLINE_POINTS_PER_EDGE {
+                let t = step as f64 / OUTLINE_POINTS_PER_EDGE as f64;
+                let edge = Point::new(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                outline.push(homography.transform(self.straighten(edge, width, height)?)?);
+            }
+        }
+        Some(outline)
+    }
+}
+
+fn frame_center(width: u32, height: u32) -> Point {
+    Point::new(
+        width.saturating_sub(1) as f64 / 2.0,
+        height.saturating_sub(1) as f64 / 2.0,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lens_bends_and_straightens_points_back() {
+        for curvature in [-8e-10, 8e-10] {
+            let lens = LensDistortion { curvature };
+            let corner = Point::new(5999.0, 3999.0);
+            let straight = lens.straighten(corner, 6000, 4000).unwrap();
+            assert!(straight.distance(corner) > 20.0);
+            assert_close(lens.bend(straight, 6000, 4000).unwrap(), corner, 1e-6);
+            let center = Point::new(2999.5, 1999.5);
+            assert_eq!(lens.bend(center, 6000, 4000), Some(center));
+            assert_eq!(lens.straighten(center, 6000, 4000), Some(center));
+        }
+        let point = Point::new(-40.0, 9000.0);
+        assert_eq!(LensDistortion::NONE.bend(point, 10, 10), Some(point));
+        assert_eq!(LensDistortion::NONE.straighten(point, 10, 10), Some(point));
+    }
+
+    #[test]
+    fn a_lens_never_folds_far_points_back_into_the_frame() {
+        let lens = LensDistortion { curvature: -1e-6 };
+        // Without the limit this point would land on the frame center.
+        assert_eq!(lens.bend(Point::new(1050.0, 50.0), 101, 101), None);
+        assert_eq!(lens.straighten(Point::new(1050.0, 50.0), 101, 101), None);
+    }
+
+    #[test]
+    fn the_outline_of_a_bent_frame_bulges_past_its_corners() {
+        let shift = Homography::translation(10.0, 20.0);
+        let corners = shift.project_corners(601, 401).unwrap();
+        assert_eq!(
+            LensDistortion::NONE.project_outline(&shift, 601, 401),
+            Some(corners.to_vec())
+        );
+        let lens = LensDistortion { curvature: 1e-7 };
+        let outline = lens.project_outline(&shift, 601, 401).unwrap();
+        let top = outline.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        assert!(top < outline[0].y - 0.5, "{top} against {:?}", outline[0]);
+        assert!(top > corners[0].y);
+    }
 
     fn assert_close(a: Point, b: Point, eps: f64) {
         assert!((a.x - b.x).abs() < eps, "{a:?} != {b:?}");

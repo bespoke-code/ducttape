@@ -8,13 +8,13 @@ use stitch_domain::{Clock, ImageLocator};
 use stitch_imaging::{BilinearCompositor, FileImageRepository};
 use stitch_testkit::contracts::{
     clock_contract, compositor_contract, feature_extractor_contract, feature_matcher_contract,
-    homography_estimator_contract, image_repository_contract,
+    homography_estimator_contract, image_repository_contract, overlap_aligner_contract,
 };
 use stitch_testkit::{
     FakeClock, InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator,
-    InMemoryImageRepository, InMemoryMatcher,
+    InMemoryImageRepository, InMemoryMatcher, InMemoryOverlapAligner,
 };
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+use stitch_vision::{PatchAligner, RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 #[test]
 fn file_repository_satisfies_contract() {
@@ -59,6 +59,16 @@ fn ransac_estimator_satisfies_contract() {
 #[test]
 fn in_memory_estimator_satisfies_contract() {
     homography_estimator_contract(&InMemoryHomographyEstimator);
+}
+
+#[test]
+fn patch_aligner_satisfies_contract() {
+    overlap_aligner_contract(&PatchAligner);
+}
+
+#[test]
+fn in_memory_aligner_satisfies_contract() {
+    overlap_aligner_contract(&InMemoryOverlapAligner);
 }
 
 #[test]

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use stitch_domain::{
-    Compositor, CoreError, CoreResult, FocusMap, Homography, Point, RgbaImage, WarpLayer,
-    WarpOptions,
+    Compositor, CoreError, CoreResult, FocusMap, Homography, LensDistortion, Point, RgbaImage,
+    WarpLayer, WarpOptions,
 };
 
 const ANALYSIS_LIMIT: u32 = 1024;
@@ -37,13 +37,14 @@ impl BilinearCompositor {
 struct PreparedLayer {
     image: Arc<RgbaImage>,
     inverse: Homography,
+    lens: LensDistortion,
     lut: [[u8; 256]; 3],
     min_x: i64,
     min_y: i64,
     max_x: i64,
     max_y: i64,
-    /// Canvas outline of the source pixel area when it is convex, used to clip
-    /// each row to the pixels the layer can cover.
+    /// Canvas outline of the source pixel area when it is convex and no lens
+    /// bends it, used to clip each row to the pixels the layer can cover.
     outline: Option<[Point; 4]>,
     feather: f64,
     crop: f64,
@@ -52,6 +53,14 @@ struct PreparedLayer {
 }
 
 impl PreparedLayer {
+    /// The pixel of the scan that shows a canvas point.
+    #[inline]
+    fn to_source(&self, canvas: Point) -> Option<Point> {
+        let straight = self.inverse.transform(canvas)?;
+        self.lens
+            .bend(straight, self.image.width(), self.image.height())
+    }
+
     /// Canvas columns of row `y` that can sample this layer. The span is
     /// widened by one pixel so rounding never drops a covered pixel; the
     /// sampler still rejects the points outside the source.
@@ -104,7 +113,7 @@ impl PreparedLayer {
         if self.crop <= 0.0 {
             return 0.0;
         }
-        let Some(Point { x, y }) = self.inverse.transform(Point::new(canvas_x, canvas_y)) else {
+        let Some(Point { x, y }) = self.to_source(Point::new(canvas_x, canvas_y)) else {
             return 0.0;
         };
         let width = self.image.width() as f64;
@@ -162,7 +171,7 @@ impl Compositor for BilinearCompositor {
                         let Some(Point {
                             x: sample_x,
                             y: sample_y,
-                        }) = layer.inverse.transform(Point::new(x as f64, y as f64))
+                        }) = layer.to_source(Point::new(x as f64, y as f64))
                         else {
                             continue;
                         };
@@ -256,25 +265,29 @@ fn prepare_layers(layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<Vec
             .homography
             .project_corners(layer.image.width(), layer.image.height())
             .ok_or_else(|| CoreError::Compositing(format!("'{}' maps to infinity", layer.name)))?;
-        let min_x = corners
+        let edge = layer
+            .lens
+            .project_outline(&layer.homography, layer.image.width(), layer.image.height())
+            .ok_or_else(|| CoreError::Compositing(format!("'{}' maps to infinity", layer.name)))?;
+        let min_x = edge
             .iter()
             .map(|p| p.x)
             .fold(f64::INFINITY, f64::min)
             .floor()
             .max(0.0) as i64;
-        let min_y = corners
+        let min_y = edge
             .iter()
             .map(|p| p.y)
             .fold(f64::INFINITY, f64::min)
             .floor()
             .max(0.0) as i64;
-        let max_x = corners
+        let max_x = edge
             .iter()
             .map(|p| p.x)
             .fold(f64::NEG_INFINITY, f64::max)
             .ceil()
             .min(options.canvas_width as f64 - 1.0) as i64;
-        let max_y = corners
+        let max_y = edge
             .iter()
             .map(|p| p.y)
             .fold(f64::NEG_INFINITY, f64::max)
@@ -286,7 +299,8 @@ fn prepare_layers(layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<Vec
             &corners,
             layer.image.width(),
             layer.image.height(),
-        );
+        )
+        .filter(|_| layer.lens.is_none());
 
         let preview = layer.image.resized_to_fit(ANALYSIS_LIMIT);
         let gray = preview.to_gray();
@@ -297,6 +311,7 @@ fn prepare_layers(layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<Vec
         prepared.push(PreparedLayer {
             image: layer.image.clone(),
             inverse,
+            lens: layer.lens,
             lut: *layer.color.lut(),
             min_x,
             min_y,
@@ -350,6 +365,7 @@ mod tests {
             name: "layer".to_owned(),
             image: Arc::new(image),
             homography: transform,
+            lens: LensDistortion::NONE,
             color: stitch_domain::ColorCurve::identity(),
         }
     }

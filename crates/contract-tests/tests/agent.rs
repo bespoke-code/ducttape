@@ -1,6 +1,8 @@
 //! An agent takes a folder of negatives to finished photos: over MCP and the
 //! socket, with the real stitcher and real files. Only the window is missing.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -9,13 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use stitch_application::{AgentConfig, RollService, StitchService, SystemClock};
+use stitch_application::{AgentConfig, RollService};
 use stitch_domain::{ImageLocator, ImageRepository, RgbaImage};
-use stitch_imaging::{BilinearCompositor, FileImageRepository, JpegPictures};
+use stitch_imaging::{FileImageRepository, JpegPictures};
 use stitch_storage::AgentSocket;
 use stitch_testkit::fixtures::textured_rgba;
 use stitch_ui_core::{agent_channel, Jobs, Workbench};
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+
+use common::stitcher;
 
 /// The part of `scene` from `x`, as a negative with an orange mask.
 fn negative(scene: &RgbaImage, x: u32) -> RgbaImage {
@@ -165,13 +168,7 @@ fn an_agent_takes_negatives_to_finished_photos() {
     let wake: stitch_ui_core::Wake = Arc::new(|| {});
     let mut jobs = Jobs::new(
         RollService::new(repository.clone()),
-        StitchService::new(
-            Arc::new(SiftExtractor::default()),
-            Arc::new(RatioMatcher),
-            Arc::new(RansacHomographyEstimator::default()),
-            Arc::new(BilinearCompositor),
-            Arc::new(SystemClock),
-        ),
+        stitcher(),
         wake.clone(),
         Arc::new(|| {}),
     );

@@ -1,32 +1,18 @@
-use std::sync::Arc;
+#[path = "../tests/common/mod.rs"]
+mod common;
 
-use stitch_application::{StitchService, SystemClock};
-use stitch_domain::{ImageLocator, ImageRepository, LoadedFrame, Roll, Scan, StitchOptions};
-use stitch_imaging::{BilinearCompositor, FileImageRepository};
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+use stitch_domain::{ImageLocator, ImageRepository, StitchOptions};
+use stitch_imaging::FileImageRepository;
+
+use common::{load, stitcher};
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().expect("output path");
-    let inputs: Vec<ImageLocator> = args.map(ImageLocator::new).collect();
+    let inputs: Vec<String> = args.collect();
 
-    let repository = Arc::new(FileImageRepository::default());
-    let stitch_service = StitchService::new(
-        Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher),
-        Arc::new(RansacHomographyEstimator::default()),
-        Arc::new(BilinearCompositor),
-        Arc::new(SystemClock),
-    );
-
-    let mut roll = Roll::new();
-    for input in &inputs {
-        let loaded = repository.load(input).unwrap();
-        let scan = Scan::decoded(loaded.image.clone());
-        roll.add_loaded(LoadedFrame::new(loaded, scan));
-    }
-    let result = stitch_service
-        .stitch(roll.images(), &[], &[], &StitchOptions::default(), &|_| {})
+    let result = stitcher()
+        .stitch(&load(&inputs), &[], &[], &StitchOptions::default(), &|_| {})
         .unwrap();
     println!(
         "{}x{} placements={} pairs={:?}",
@@ -40,7 +26,7 @@ fn main() {
             .map(|p| (p.num_matches, p.num_inliers, p.used_for_alignment))
             .collect::<Vec<_>>()
     );
-    repository
+    FileImageRepository::default()
         .save(&ImageLocator::new(out), &result.image)
         .unwrap();
 }

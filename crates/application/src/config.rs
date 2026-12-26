@@ -3,8 +3,8 @@
 //! The values come in layers: the defaults, then the config file, then the
 //! `DUCTTAPE_*` environment variables. Each later layer replaces the values
 //! it names. The file has one `key = value` pair on each line; `#` starts a
-//! comment. The keys for agents are in the section `[agents]`; their variables
-//! start with `DUCTTAPE_AGENTS_`.
+//! comment. A section such as `[agents]` holds keys of one topic; their variables
+//! have its name in front, as in `DUCTTAPE_AGENTS_`.
 
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
@@ -23,7 +23,25 @@ const MEBIBYTE: u64 = 1 << 20;
 pub struct AppConfig {
     pub memory: MemoryConfig,
     pub scan: ScanConfig,
+    pub stitching: StitchingConfig,
     pub agents: AgentConfig,
+}
+
+/// How the frames of a panorama line up on their film.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StitchingConfig {
+    /// The film in the overlaps moves the frames to their exact places, and
+    /// shows how the lens bends them. Without it, only the matches or the hand
+    /// of the user place the frames, which is enough for digital photos.
+    pub film_alignment: bool,
+}
+
+impl Default for StitchingConfig {
+    fn default() -> Self {
+        Self {
+            film_alignment: true,
+        }
+    }
 }
 
 /// What agents on this computer may do, and what they get.
@@ -242,6 +260,7 @@ impl AppConfig {
 
     fn get(&self, key: &str) -> String {
         let memory = &self.memory;
+        let stitching = &self.stitching;
         let agents = &self.agents;
         match key {
             "memory_limit_mb" => match memory.limit {
@@ -258,6 +277,7 @@ impl AppConfig {
                 .max_size
                 .map_or_else(|| NONE.to_owned(), |size| size.to_string()),
             "thumbnail_size" => self.scan.thumbnail_size.to_string(),
+            "stitching_film_alignment" => stitching.film_alignment.to_string(),
             "agents_allowed" => agents.allowed.to_string(),
             "agents_follow" => agents.follow.to_string(),
             "agents_picture_size" => agents.picture_size.to_string(),
@@ -300,6 +320,7 @@ impl AppConfig {
                 };
             }
             "thumbnail_size" => self.scan.thumbnail_size = number(value, 64..=1024)?,
+            "stitching_film_alignment" => self.stitching.film_alignment = truth(value)?,
             "agents_allowed" => self.agents.allowed = truth(value)?,
             "agents_follow" => self.agents.follow = truth(value)?,
             "agents_picture_size" => {
@@ -329,7 +350,7 @@ impl AppConfig {
 }
 
 /// The keys of each section. Those without a section come first in the file.
-const KEYS: [(&str, &[&str]); 2] = [
+const KEYS: [(&str, &[&str]); 3] = [
     (
         "",
         &[
@@ -341,6 +362,7 @@ const KEYS: [(&str, &[&str]); 2] = [
             "thumbnail_size",
         ],
     ),
+    ("stitching", &["film_alignment"]),
     (
         "agents",
         &[
@@ -406,6 +428,9 @@ mod tests {
         config.memory.limit = MemoryLimit::Fixed(2048);
         config.memory.parallel_imports = Some(3);
         config.scan.max_size = None;
+        config.stitching = StitchingConfig {
+            film_alignment: false,
+        };
         config.agents = AgentConfig {
             allowed: false,
             follow: true,
