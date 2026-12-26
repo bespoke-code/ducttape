@@ -15,7 +15,7 @@ use stitch_domain::{
     RgbaImage, Scan,
 };
 
-use crate::jobs::Wake;
+use crate::background::Wake;
 
 /// How often a call looks if its work ended.
 const WORK_CHECK: Duration = Duration::from_millis(100);

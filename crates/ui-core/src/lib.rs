@@ -14,6 +14,7 @@
 mod agent;
 mod agent_door;
 mod agent_setup;
+mod background;
 mod commands;
 mod config_saver;
 mod drag_and_drop;
@@ -34,10 +35,11 @@ mod fixtures;
 pub use agent::{agent_channel, Activity, Agent, AgentNews, Question};
 pub use agent_door::AgentDoor;
 pub use agent_setup::{AgentSetup, AgentStatus, FindAgents, SetupState};
+pub use background::{Background, News, Wake};
 pub use config_saver::ConfigSaver;
 pub use drag_and_drop::{Dragged, DropEffect, DropTarget};
 pub use export::ExportJob;
-pub use jobs::{Jobs, Polled, Wake};
+pub use jobs::{Jobs, Polled};
 pub use stitch_domain::{PanoramaId, RollItem};
 pub use stitching::{StitchJob, StitchedPanorama};
 pub use view::{

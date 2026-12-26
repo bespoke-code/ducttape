@@ -131,8 +131,16 @@ pub(crate) struct MemoryRepo {
 /// A folder name [`MemoryRepo`] refuses to create.
 pub(crate) const LOCKED_FOLDER: &str = "locked";
 
+/// Loading or saving a file with this name panics.
+pub(crate) const CRASHING_FILE: &str = "crash.png";
+
+fn crash_at(locator: &ImageLocator) {
+    assert_ne!(locator.display_name(), CRASHING_FILE, "a crash in a test");
+}
+
 impl ImageRepository for MemoryRepo {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage> {
+        crash_at(locator);
         self.images
             .lock()
             .unwrap()
@@ -169,6 +177,7 @@ impl ImageRepository for MemoryRepo {
         metadata: Option<&PhotoMetadata>,
         options: &SaveOptions,
     ) -> CoreResult<()> {
+        crash_at(locator);
         self.saved_options
             .lock()
             .unwrap()

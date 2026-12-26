@@ -1,12 +1,13 @@
 //! Use case: load frames into a roll and export results.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
 use stitch_domain::{
-    CoreResult, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore, PhotoMetadata,
-    PreviewCache, PreviewSize, RgbaImage, SaveOptions, Scan,
+    CoreError, CoreResult, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore,
+    PhotoMetadata, PreviewCache, PreviewSize, RgbaImage, SaveOptions, Scan,
 };
 
 use crate::config::{AppConfig, MemoryLimits};
@@ -98,7 +99,17 @@ impl RollService {
             let Some(locator) = locators.get(index) else {
                 break;
             };
-            deliver(index, self.load_frame(locator));
+            // A decoder that panics costs one frame, not the import.
+            let frame = catch_unwind(AssertUnwindSafe(|| self.load_frame(locator)));
+            deliver(
+                index,
+                frame.unwrap_or_else(|_| {
+                    Err(CoreError::Decode {
+                        name: locator.display_name(),
+                        message: "the decoder stopped unexpectedly".to_owned(),
+                    })
+                }),
+            );
         };
         let workers = self.load_workers(locators);
         if workers <= 1 {
@@ -180,7 +191,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::time::Duration;
-    use stitch_domain::{CoreError, LoadEstimate, LoadedImage};
+    use stitch_domain::{LoadEstimate, LoadedImage};
 
     /// Records how many loads overlap and fails one named locator.
     #[derive(Default)]
@@ -312,12 +323,19 @@ mod tests {
     }
 
     #[test]
-    fn one_failed_load_does_not_stop_the_others() {
-        let service = RollService::new(Arc::new(SlowRepository::default()));
-        let locators = ["0", "1", "broken", "3"].map(ImageLocator::new);
-        let results = load_all(&service, &locators);
-        assert!(matches!(results[2], Err(CoreError::NotFound(_))));
-        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 3);
-        assert_eq!(results.len(), 4);
+    fn a_load_that_fails_or_panics_does_not_stop_the_others() {
+        let locators = ["0", "no number panics", "broken", "3"].map(ImageLocator::new);
+        for parallel_imports in [1, 4] {
+            let service =
+                RollService::new(Arc::new(SlowRepository::default())).with_limits(MemoryLimits {
+                    parallel_imports,
+                    ..limits(8_000, 2_000)
+                });
+            let results = load_all(&service, &locators);
+            assert_eq!(results.len(), 4);
+            assert!(matches!(results[1], Err(CoreError::Decode { .. })));
+            assert!(matches!(results[2], Err(CoreError::NotFound(_))));
+            assert!(results[0].is_ok() && results[3].is_ok());
+        }
     }
 }
