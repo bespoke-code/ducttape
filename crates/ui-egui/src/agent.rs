@@ -25,6 +25,7 @@ impl DucttapeApp {
         self.agent.take_news(&self.workbench, &self.jobs, polled);
         let user_works = self.workbench.is_cropping()
             || self.arrange_open
+            || self.sidebar.selection.len() > 1
             || self.picker.is_some()
             || self.export_sheet.is_open()
             || self.replace_alert.is_some()

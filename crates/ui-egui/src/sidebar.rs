@@ -211,6 +211,8 @@ impl Sidebar {
             match shown {
                 Some(RollItem::Single(id)) if self.selection.contains(&id) => {}
                 Some(RollItem::Single(id)) => self.select(Some(id)),
+                // A stitch that ends does not take away what the user picks.
+                Some(RollItem::Panorama(_)) if self.selection.len() > 1 => {}
                 _ => self.select(None),
             }
         }
@@ -1040,6 +1042,25 @@ mod tests {
         assert_eq!(selection, ids(&[3, 4]));
         apply_click(&mut selection, anchor, ImageId(3), Click::Toggle, &[]);
         assert_eq!(selection, ids(&[4]));
+    }
+
+    #[test]
+    fn the_selection_follows_the_canvas() {
+        let mut sidebar = Sidebar::new();
+        let view = view();
+        let panorama = Some(RollItem::Panorama(PanoramaId(1)));
+        sidebar.sync(&view, Some(ImageId(3).into()));
+        assert_eq!(sidebar.selection, ids(&[3]));
+        sidebar.sync(&view, panorama);
+        assert_eq!(sidebar.selection, ids(&[]));
+
+        // A stitch ends while the user picks frames.
+        sidebar.sync(&view, Some(ImageId(1).into()));
+        sidebar.selection = ids(&[1, 2]);
+        sidebar.sync(&view, panorama);
+        assert_eq!(sidebar.selection, ids(&[1, 2]));
+        sidebar.sync(&view, Some(ImageId(4).into()));
+        assert_eq!(sidebar.selection, ids(&[4]));
     }
 
     #[test]

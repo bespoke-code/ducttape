@@ -505,7 +505,10 @@ impl DucttapeApp {
 
     pub(crate) fn group(&mut self, frames: Vec<ImageId>) {
         match self.workbench.group_frames(&frames) {
-            Ok(_) => self.close_arrange(),
+            Ok(_) => {
+                self.sidebar.selection.clear();
+                self.close_arrange();
+            }
             Err(error) => self.workbench.notify(error.to_string()),
         }
     }
@@ -559,6 +562,7 @@ impl DucttapeApp {
                 SidebarAction::Drop(target, dragged) => {
                     self.workbench.drop_on(target, &dragged).map(|effect| {
                         if let Some(DropEffect::NewPanorama(_)) = effect {
+                            self.sidebar.selection.clear();
                             self.close_arrange();
                         }
                     })
