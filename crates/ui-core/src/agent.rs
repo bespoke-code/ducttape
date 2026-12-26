@@ -1107,6 +1107,8 @@ mod tests {
         let mut window = window(0);
         let scan = RgbaImage::from_fn(6000, 4000, |_, _| [9, 9, 9, 255]);
         (window.workbench, _) = workbench_with_frame("scan.png", scan);
+        // The pixels of the preview are too few for the exact size.
+        window.workbench.set_preview_size(1024);
         for crop in [
             CropChange::Keep,
             CropChange::To(CropSelection {
