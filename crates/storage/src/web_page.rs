@@ -11,7 +11,10 @@ pub fn open_page(address: &str) {
     match Command::new(opener).arg(address).spawn() {
         // On Linux it can run as long as the browser does.
         Ok(mut opener) => {
-            std::thread::spawn(move || opener.wait());
+            std::thread::spawn(move || match opener.wait() {
+                Ok(status) if status.success() => {}
+                result => log::warn!("the browser did not open: {result:?}"),
+            });
         }
         Err(error) => log::warn!("cannot open {address}: {error}"),
     }

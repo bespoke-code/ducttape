@@ -29,7 +29,7 @@ body:
     attributes:
       label: Log file (optional)
       description: |
-        The log file shows what went wrong. It contains names of your files and folders, but no photos. This page is public, so look at it first, then drag it here.
+        The log file shows what went wrong. It contains names of your files, folders, rolls and panoramas, but no photos. This page is public, so look at it first, then drag it here.
 
         - **macOS:** in Finder, choose **Go > Go to Folder** and enter `~/Library/Logs/ducttape`
         - **Linux:** open `~/.local/state/ducttape`

@@ -47,10 +47,7 @@ mod tests {
 
     #[test]
     fn this_system_has_a_version() {
-        let name = system_name();
-        assert!(
-            name.contains(|letter: char| letter.is_ascii_digit()),
-            "{name}"
-        );
+        // Without a version, the name is only `macos` or `linux`.
+        assert!(!system_name().starts_with(std::env::consts::OS));
     }
 }
