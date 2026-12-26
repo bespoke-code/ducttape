@@ -7,7 +7,7 @@
 ## Code
 - Desktop app for Linux and macOS on x86-64 and ARM; no cloud.
 - Prefer the standard library; add a crate only when it clearly pays off.
-- Keep the architecture map current. When you add, move or remove a file or crate, or change what files import, update `.claude/skills/architecture-map/map.json` in the same change. Follow the `architecture-map` skill: its generator must report nothing under "Correct in map.json". When you add a crate or change which crates may depend on each other, update the architecture tests too.
+- Keep the architecture map current. Start each new file with a `//!` comment whose first sentence says what it does. When you add, move or remove a file or crate, or change what files import, run the generator of the `architecture-map` skill: it must report nothing under "Correct in map.json". When you add a crate or change which crates may depend on each other, update the architecture tests too.
 - Performance first: fast, low memory, responsive UI; use threads and parallelism.
 - Avoid comment bloat.
 - Tests check structure and behavior: state, types, API boundaries and lint configuration. Never test by matching strings in source or UI text; such tests go stale and add no value.
