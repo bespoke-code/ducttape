@@ -217,7 +217,7 @@ impl DucttapeApp {
                     if icons::toolbar_button(
                         ui,
                         Icon::Inspector,
-                        self.show_inspector,
+                        self.inspector.visible,
                         true,
                         &self.tooltip(Command::ToggleInspector),
                     )

@@ -260,7 +260,7 @@ impl DucttapeApp {
         match command {
             Command::ToggleSidebar if self.show_sidebar => "Hide Sidebar",
             Command::ToggleSidebar => "Show Sidebar",
-            Command::ToggleInspector if self.show_inspector => "Hide Inspector",
+            Command::ToggleInspector if self.inspector.visible => "Hide Inspector",
             Command::ToggleInspector => "Show Inspector",
             other => other.menu_title(),
         }
@@ -287,7 +287,7 @@ impl DucttapeApp {
             Command::OpenFolder => self.request_file(FilePanelMode::OpenFolder),
             Command::Export => self.export_sheet.open(),
             Command::ExportPhoto => self.request_file(FilePanelMode::SaveImage),
-            Command::Settings => self.open_settings(self.settings_pane),
+            Command::Settings => self.open_settings(self.settings.pane),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::Undo => {
                 self.workbench.undo();
@@ -309,9 +309,9 @@ impl DucttapeApp {
                 self.remove(frames);
             }
             Command::LevelsAndCurves => {
-                self.show_inspector = true;
-                self.inspector_tab = InspectorTab::Adjust;
-                self.levels_open = true;
+                self.inspector.visible = true;
+                self.inspector.tab = InspectorTab::Adjust;
+                self.inspector.levels_open = true;
             }
             Command::Crop => self.toggle_crop(),
             Command::ShowOriginal => {
@@ -323,7 +323,7 @@ impl DucttapeApp {
                 self.picker = None;
             }
             Command::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
-            Command::ToggleInspector => self.show_inspector = !self.show_inspector,
+            Command::ToggleInspector => self.inspector.visible = !self.inspector.visible,
             Command::ZoomIn => self.preview.zoom = (self.preview.zoom * 1.25).min(20.0),
             Command::ZoomOut => self.preview.zoom = (self.preview.zoom / 1.25).max(0.1),
             Command::ZoomToFit => {
@@ -360,7 +360,7 @@ impl DucttapeApp {
     fn history_is_free(&self) -> bool {
         self.jobs.is_idle(&self.workbench)
             && !self.dialog_open()
-            && !self.arrange_open
+            && self.arrange.is_none()
             && self.agent.question().is_none()
     }
 
@@ -368,18 +368,15 @@ impl DucttapeApp {
     /// Delete must not remove photos.
     fn holds_delete_key(&self, ctx: &egui::Context) -> bool {
         self.dialog_open()
-            || self.settings_open
-            || self.arrange_open
+            || self.settings.open
+            || self.arrange.is_some()
             || self.workbench.is_cropping()
             || egui::Popup::is_any_open(ctx)
             || ctx.memory(|memory| memory.top_modal_layer().is_some())
     }
 
-    fn dialog_open(&self) -> bool {
-        self.file_panel.is_open()
-            || self.export_sheet.is_open()
-            || self.replace_alert.is_some()
-            || self.quit_alert
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.file_panel.is_open() || self.export_sheet.is_open() || self.quit.is_open()
     }
 }
 

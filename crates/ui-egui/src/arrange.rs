@@ -312,7 +312,6 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
 impl DucttapeApp {
     pub(crate) fn close_arrange(&mut self) {
         self.arrange = None;
-        self.arrange_open = false;
     }
 
     pub(crate) fn open_arrange(&mut self, ctx: &egui::Context) {
@@ -398,27 +397,22 @@ impl DucttapeApp {
         };
         state.rebuild_scene();
         self.arrange = Some(state);
-        self.arrange_open = true;
     }
 
-    fn apply_arrangement(&mut self) {
-        let Some(state) = self.arrange.take() else {
-            return;
-        };
+    fn apply_arrangement(&mut self, state: &ArrangeState) {
         let placements: Vec<(ImageId, RoughPlacement)> = state
             .items
             .iter()
             .map(|item| (item.id, item.placement()))
             .collect();
         self.workbench.set_rough_placements(&placements);
-        self.arrange_open = false;
         self.jobs.stitch(&mut self.workbench);
     }
 
     pub(crate) fn arrange_window(&mut self, ctx: &egui::Context) {
-        if !self.arrange_open {
+        let Some(mut state) = self.arrange.take() else {
             return;
-        }
+        };
         let mut open = true;
         let mut action = ArrangeAction::default();
         sheet::window(ctx, "Rough Arrange")
@@ -438,40 +432,37 @@ impl DucttapeApp {
                         action.confirm = true;
                     }
                 });
-                if let Some(state) = self.arrange.as_mut() {
-                    if let Some(layout) = action.reset {
-                        state.layout = layout;
-                        state.reset_layout();
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("View Zoom");
-                        if ui.button("−").clicked() {
-                            state.view_zoom = (state.view_zoom / 1.25).clamp(0.1, 4.0);
-                        }
-                        ui.add(
-                            egui::Slider::new(&mut state.view_zoom, 0.1..=4.0)
-                                .logarithmic(true)
-                                .show_value(false),
-                        );
-                        if ui.button("+").clicked() {
-                            state.view_zoom = (state.view_zoom * 1.25).clamp(0.1, 4.0);
-                        }
-                        if ui.button("Fit").clicked() {
-                            state.view_zoom = 1.0;
-                        }
-                    });
-                    if arrange_frame_controls(ui, state) {
-                        state.rebuild_scene();
-                    }
-                    ui.separator();
-                    draw_arrange(ui, state);
+                if let Some(layout) = action.reset {
+                    state.layout = layout;
+                    state.reset_layout();
                 }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("View Zoom");
+                    if ui.button("−").clicked() {
+                        state.view_zoom = (state.view_zoom / 1.25).clamp(0.1, 4.0);
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut state.view_zoom, 0.1..=4.0)
+                            .logarithmic(true)
+                            .show_value(false),
+                    );
+                    if ui.button("+").clicked() {
+                        state.view_zoom = (state.view_zoom * 1.25).clamp(0.1, 4.0);
+                    }
+                    if ui.button("Fit").clicked() {
+                        state.view_zoom = 1.0;
+                    }
+                });
+                if arrange_frame_controls(ui, &mut state) {
+                    state.rebuild_scene();
+                }
+                ui.separator();
+                draw_arrange(ui, &mut state);
             });
-        self.arrange_open = open && !action.confirm;
         if action.confirm {
-            self.apply_arrangement();
-        } else if !self.arrange_open {
-            self.arrange = None;
+            self.apply_arrangement(&state);
+        } else if open {
+            self.arrange = Some(state);
         }
     }
 }

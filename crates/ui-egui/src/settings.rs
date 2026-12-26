@@ -90,8 +90,10 @@ const ABOUT_ALLOW: &str = "Agents on this computer can work on the open roll";
 const FOLLOW: &str = "Follow agent";
 const ABOUT_FOLLOW: &str = "Show each photo that an agent works on. If off, your photo stays.";
 
-/// The settings that the Settings window edits, and where they are saved.
+/// The Settings window, the settings it edits and where they are saved.
 pub struct Settings {
+    pub(crate) open: bool,
+    pub(crate) pane: SettingsPane,
     pub config: AppConfig,
     /// Memory limit that `Automatic` stands for on this machine, in bytes.
     pub automatic_memory: u64,
@@ -105,6 +107,8 @@ impl Settings {
         store: Option<Arc<dyn ConfigStore>>,
     ) -> Self {
         Self {
+            open: false,
+            pane: SettingsPane::Memory,
             automatic_memory: config.memory.automatic(physical_memory),
             config,
             saver: ConfigSaver::new(store),

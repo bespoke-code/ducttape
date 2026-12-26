@@ -24,13 +24,10 @@ impl DucttapeApp {
     pub(crate) fn serve_agents(&mut self, ctx: &egui::Context, polled: &mut Polled) {
         self.agent.take_news(&self.workbench, &self.jobs, polled);
         let user_works = self.workbench.is_cropping()
-            || self.arrange_open
+            || self.arrange.is_some()
             || self.sidebar.selection.len() > 1
             || self.picker.is_some()
-            || self.export_sheet.is_open()
-            || self.replace_alert.is_some()
-            || self.quit_alert
-            || self.file_panel.is_open()
+            || self.dialog_open()
             || ctx.input(|input| input.pointer.any_down())
             || ctx.egui_wants_keyboard_input();
         let arranged = self.arranged();
@@ -47,7 +44,7 @@ impl DucttapeApp {
 
     /// The frames in Rough Arrange while it is open.
     fn arranged(&self) -> Vec<ImageId> {
-        if self.arrange_open {
+        if self.arrange.is_some() {
             self.workbench.arrange_frames()
         } else {
             Vec::new()
@@ -81,9 +78,11 @@ impl DucttapeApp {
                  roll. The scans stay on disk.",
                 "New Roll",
             ),
-            Some(Question::Replace(files)) => {
-                ReplaceAlert::new(self.workbench.roll_folder_name(), files.clone()).show(ctx)
+            Some(Question::Replace(files)) => ReplaceAlert {
+                folder_name: self.workbench.roll_folder_name(),
+                files: files.clone(),
             }
+            .show(ctx),
             None => None,
         };
         if let Some(agreed) = answer {
