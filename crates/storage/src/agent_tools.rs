@@ -26,6 +26,13 @@ pub struct OpenCode {
     folder: PathBuf,
 }
 
+/// The path of this program, without links. An agent starts it from there.
+pub fn this_program() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| format!("ducttape does not know its own path: {error}"))
+}
+
 impl ClaudeCode {
     pub fn locate() -> Self {
         let folder = variable("CLAUDE_CONFIG_DIR").or_else(|| variable("HOME"));

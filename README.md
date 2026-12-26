@@ -98,10 +98,7 @@ Download the package for your system from
 | macOS | `.pkg` | Open, then follow the installer |
 
 These packages also install the `ducttape` command. For macOS there is a `.dmg`
-too: drag the app to Applications. To add the command, open **Settings >
-Advanced** in the app and click **Install**. This adds one link,
-`/usr/local/bin/ducttape` (`~/.local/bin/ducttape` on Linux). **Uninstall** in
-the same place removes it.
+too, without the command: drag the app to Applications.
 
 Apple has not notarized the app, so macOS blocks each version once. Open the
 package, or the app from the `.dmg`, then go to **System Settings > Privacy &
