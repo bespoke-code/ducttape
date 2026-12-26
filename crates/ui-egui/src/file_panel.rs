@@ -72,16 +72,18 @@ impl FilePanel {
         }
     }
 
-    /// The choice, once the user made one. A photo to save comes only when
-    /// it `can_export`; until then the panel counts as open.
+    /// The choice, once the user made one. A photo to save and a crash, whose
+    /// message would end the work that runs, come only when no work runs:
+    /// then it `can_export`. Until then the panel counts as open.
     pub(crate) fn poll(&mut self, can_export: bool) -> Option<FileChoice> {
         match Background::poll(&mut self.answer) {
             Some(News::Done(choice)) => self.waiting = choice,
             Some(News::Crashed) => self.waiting = Some(FileChoice::Failed),
             Some(News::Progress(())) | None => {}
         }
-        self.waiting
-            .take_if(|choice| can_export || !matches!(choice, FileChoice::SaveImage(_)))
+        self.waiting.take_if(|choice| {
+            can_export || !matches!(choice, FileChoice::SaveImage(_) | FileChoice::Failed)
+        })
     }
 }
 
@@ -154,7 +156,7 @@ mod tests {
         let mut panel = FilePanel::new(Arc::new(|| {}));
         let wake: Wake = Arc::new(|| {});
         // `None` is a dialog that crashes.
-        let mut answer = |answer: Option<Option<FileChoice>>, can_export| {
+        let answer = |panel: &mut FilePanel, answer: Option<Option<FileChoice>>, can_export| {
             let (user, dialog) = mpsc::channel::<()>();
             panel.answer = Some(Background::start("a test", &wake, move |_| {
                 let _ = dialog.recv();
@@ -174,14 +176,28 @@ mod tests {
         let folder = FileChoice::OpenFolder("/roll".into());
         let photo = FileChoice::SaveImage("/scan.jpg".into());
         assert_eq!(
-            answer(Some(Some(folder.clone())), false),
+            answer(&mut panel, Some(Some(folder.clone())), false),
             (Some(folder), false)
         );
-        assert_eq!(answer(Some(None), true), (None, false), "canceled");
-        assert_eq!(answer(None, true), (Some(FileChoice::Failed), false));
-        assert_eq!(answer(Some(Some(photo.clone())), false), (None, true));
-        assert_eq!(panel.poll(true), Some(photo), "after the other work");
-        assert!(!panel.is_open());
+        assert_eq!(
+            answer(&mut panel, Some(None), true),
+            (None, false),
+            "canceled"
+        );
+        assert_eq!(
+            answer(&mut panel, None, true),
+            (Some(FileChoice::Failed), false)
+        );
+        for (crashes, late) in [(false, photo), (true, FileChoice::Failed)] {
+            let given = (!crashes).then(|| Some(late.clone()));
+            assert_eq!(
+                answer(&mut panel, given, false),
+                (None, true),
+                "other work runs"
+            );
+            assert_eq!(panel.poll(true), Some(late));
+            assert!(!panel.is_open());
+        }
     }
 
     #[test]
