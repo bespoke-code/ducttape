@@ -2,38 +2,13 @@
 
 use stitch_domain::{PhotoMetadata, RollItem};
 
+use crate::photo::Gear;
 use crate::workbench::{plural, Workbench};
-
-/// Camera and lens the user entered, carried over to new images because
-/// they rarely change between frames.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Gear {
-    pub(crate) camera: String,
-    pub(crate) lens: String,
-}
-
-impl Gear {
-    pub(crate) fn of(metadata: &PhotoMetadata) -> Self {
-        Self {
-            camera: metadata.camera.clone(),
-            lens: metadata.lens.clone(),
-        }
-    }
-
-    pub(crate) fn fill(&self, metadata: &mut PhotoMetadata) {
-        if !self.camera.trim().is_empty() {
-            metadata.camera.clone_from(&self.camera);
-        }
-        if !self.lens.trim().is_empty() {
-            metadata.lens.clone_from(&self.lens);
-        }
-    }
-}
 
 impl Workbench {
     /// The metadata of a photo, on the canvas or not.
     pub fn photo_metadata(&self, photo: impl Into<RollItem>) -> PhotoMetadata {
-        self.photo(photo.into()).metadata
+        self.document.photo(photo.into()).metadata
     }
 
     /// Metadata for the current preview: the panorama or the selected frame.
@@ -46,12 +21,12 @@ impl Workbench {
     /// Changes the metadata of a photo, on the canvas or not.
     pub fn update_photo_metadata(&mut self, photo: impl Into<RollItem>, metadata: PhotoMetadata) {
         let photo = photo.into();
-        if !self.roll.has(photo) {
+        if !self.document.roll.has(photo) {
             return;
         }
         let metadata = metadata.bounded();
-        let now = self.photo(photo);
-        let stored = &mut self.photos.entry(photo).or_insert(now).metadata;
+        let now = self.document.photo(photo);
+        let stored = &mut self.document.photos.entry(photo).or_insert(now).metadata;
         let previous = std::mem::replace(stored, metadata.clone());
         self.remember_gear(&previous, &metadata);
     }
@@ -69,12 +44,15 @@ impl Workbench {
     /// Copies metadata to every frame and every stitched panorama.
     pub fn apply_metadata_to_all(&mut self, metadata: PhotoMetadata) {
         let metadata = metadata.bounded();
-        self.gear = Gear::of(&metadata);
-        if self.change_all(|photo| photo.metadata = metadata.clone()) {
+        self.document.gear = Gear::of(&metadata);
+        if self
+            .document
+            .change_all(|photo| photo.metadata = metadata.clone())
+        {
             self.notify(format!(
                 "Applied metadata to {} photo{}.",
-                self.roll.len(),
-                plural(self.roll.len())
+                self.document.roll.len(),
+                plural(self.document.roll.len())
             ));
         }
     }
@@ -83,7 +61,7 @@ impl Workbench {
     pub(crate) fn remember_gear(&mut self, previous: &PhotoMetadata, current: &PhotoMetadata) {
         let gear = Gear::of(current);
         if Gear::of(previous) != gear {
-            self.gear = gear;
+            self.document.gear = gear;
         }
     }
 }

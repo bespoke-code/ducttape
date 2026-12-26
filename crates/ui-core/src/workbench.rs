@@ -1,58 +1,40 @@
 //! The workbench: one film roll and what the user does with it.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use stitch_application::AppConfig;
 use stitch_domain::{
-    CoreError, CoreResult, Histogram, Homography, ImageId, Panorama, PanoramaId, PreviewSize,
-    RgbaImage, Roll, RollItem, StitchOptions,
+    CoreError, CoreResult, ImageId, Panorama, PanoramaId, RgbaImage, Roll, RollItem, StitchOptions,
 };
 
+use crate::document::Document;
 use crate::edits::CropSession;
 use crate::history::History;
-use crate::metadata::Gear;
-use crate::photo::Photo;
-use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
+use crate::photo::{Photo, StitchedPanorama};
+use crate::previews::Previews;
 use crate::running::Running;
-use crate::stitching::{Stitch, StitchedPanorama};
 use crate::view::{FrameRow, PanoramaRow, RollView, WorkbenchStatus};
 
 /// The UI-agnostic application state machine.
 #[derive(Clone, Debug)]
 pub struct Workbench {
-    pub(crate) roll: Roll,
+    pub(crate) document: Document,
     pub(crate) options: StitchOptions,
     /// The photo on the canvas. The commands work on it, or on the panorama
     /// it belongs to.
     pub(crate) shown: Option<RollItem>,
     pub(crate) revision: u64,
     pub(crate) status: WorkbenchStatus,
-    /// Of every frame, and of each panorama that was stitched or changed.
-    pub(crate) photos: HashMap<RollItem, Photo>,
-    pub(crate) stitches: HashMap<PanoramaId, Stitch>,
     /// The canvas stays on its photo while an agent works on others.
     pub(crate) canvas_held: bool,
     pub(crate) running: Option<Running>,
-    pub(crate) gear: Gear,
-    /// Rough placements relative to the reference frame of their panorama.
-    pub(crate) manual: HashMap<ImageId, Homography>,
     pub(crate) crop_session: Option<CropSession>,
     pub(crate) history: History,
     /// What the files on disk show: the scans and the last exports.
     pub(crate) on_disk: HashMap<RollItem, PhotoVersion>,
     pub(crate) show_edits: bool,
-    pub(crate) preview_cache: RefCell<Option<PreviewCache>>,
-    pub(crate) prepared_preview_cache: RefCell<Option<PreparedPreviewCache>>,
-    pub(crate) crop_preview_cache: RefCell<Option<CropPreviewCache>>,
-    pub(crate) histogram_cache: RefCell<Option<(u64, Histogram)>>,
-    /// Longest side of the image shown on the canvas.
-    pub(crate) preview_size: PreviewSize,
-    /// Longest side of the photo in the crop tool.
-    pub(crate) crop_preview_size: u32,
-    /// Photos and preview sizes a worker could not decode.
-    pub(crate) unreadable_previews: std::collections::HashSet<(RollItem, u32)>,
+    pub(crate) previews: Previews,
 }
 
 /// What a file of a photo shows, to tell if the photo changed since.
@@ -79,33 +61,23 @@ impl Workbench {
     pub fn new() -> Self {
         let config = AppConfig::default();
         Self {
-            roll: Roll::new(),
+            document: Document::default(),
             options: StitchOptions::default(),
             shown: None,
             revision: 0,
             status: WorkbenchStatus::Empty,
-            photos: HashMap::new(),
-            stitches: HashMap::new(),
             canvas_held: false,
             running: None,
-            gear: Gear::default(),
-            manual: HashMap::new(),
             crop_session: None,
             history: History::new(config.history_steps),
             on_disk: HashMap::new(),
             show_edits: true,
-            preview_cache: RefCell::new(None),
-            prepared_preview_cache: RefCell::new(None),
-            crop_preview_cache: RefCell::new(None),
-            histogram_cache: RefCell::new(None),
-            preview_size: config.preview,
-            crop_preview_size: config.crop_preview_size,
-            unreadable_previews: std::collections::HashSet::new(),
+            previews: Previews::new(config.preview, config.crop_preview_size),
         }
     }
 
     pub fn roll(&self) -> &Roll {
-        &self.roll
+        &self.document.roll
     }
 
     pub fn options(&self) -> &StitchOptions {
@@ -118,7 +90,7 @@ impl Workbench {
 
     /// The stitched result of the active panorama.
     pub fn result(&self) -> Option<&StitchedPanorama> {
-        self.panorama_result(self.active_panorama()?)
+        self.document.result_of(self.active_panorama()?)
     }
 
     /// The photo on the canvas.
@@ -135,34 +107,39 @@ impl Workbench {
     }
 
     pub fn roll_name(&self) -> &str {
-        self.roll.name()
+        self.document.roll.name()
     }
 
     /// Renames the roll. A blank name keeps the current one.
     pub fn rename_roll(&mut self, name: &str) {
-        self.roll.rename(name);
+        self.document.roll.rename(name);
     }
 
     pub fn roll_folder_name(&self) -> String {
-        self.roll.folder_name()
+        self.document.roll.folder_name()
     }
 
     pub fn frame_number(&self, id: ImageId) -> Option<usize> {
-        self.roll.frame_number(id)
+        self.document.roll.frame_number(id)
     }
 
     /// The roll as the sidebar lists it.
     pub fn roll_view(&self) -> RollView {
         RollView {
-            name: self.roll.name().to_owned(),
-            list: self.roll.list().clone(),
+            name: self.document.roll.name().to_owned(),
+            list: self.document.roll.list().clone(),
             panoramas: self
+                .document
                 .roll
                 .panoramas()
                 .iter()
                 .map(|panorama| PanoramaRow {
                     id: panorama.id(),
-                    name: self.roll.panorama_name(panorama.id()).unwrap_or_default(),
+                    name: self
+                        .document
+                        .roll
+                        .panorama_name(panorama.id())
+                        .unwrap_or_default(),
                     named: panorama.name().is_some(),
                     frames: panorama
                         .frames()
@@ -173,6 +150,7 @@ impl Workbench {
                 })
                 .collect(),
             singles: self
+                .document
                 .roll
                 .list()
                 .singles()
@@ -183,12 +161,13 @@ impl Workbench {
     }
 
     pub(crate) fn frame_row(&self, id: ImageId) -> Option<FrameRow> {
-        let image = self.roll.get(id)?;
+        let image = self.document.roll.get(id)?;
         Some(FrameRow {
             id,
-            number: self.roll.frame_number(id)?,
+            number: self.document.roll.frame_number(id)?,
             file_name: image.name.clone(),
             monochrome: self
+                .document
                 .photos
                 .get(&id.into())
                 .is_some_and(|photo| photo.edits.monochrome),
@@ -200,13 +179,13 @@ impl Workbench {
     pub fn active_panorama(&self) -> Option<PanoramaId> {
         match self.shown? {
             RollItem::Panorama(id) => Some(id),
-            RollItem::Single(id) => self.roll.panorama_of(id),
+            RollItem::Single(id) => self.document.roll.panorama_of(id),
         }
     }
 
     /// Shows a panorama, stitched or not.
     pub fn select_panorama(&mut self, id: PanoramaId) -> CoreResult<()> {
-        if self.roll.panorama(id).is_none() {
+        if self.document.roll.panorama(id).is_none() {
             return Err(CoreError::UnknownPanorama(id.0));
         }
         self.shown = Some(id.into());
@@ -228,8 +207,8 @@ impl Workbench {
     /// held.
     pub fn group_frames(&mut self, frames: &[ImageId]) -> CoreResult<PanoramaId> {
         self.ensure_idle()?;
-        let before = self.roll.clone();
-        let (id, changed) = self.roll.list_mut().group(frames)?;
+        let before = self.document.roll.clone();
+        let (id, changed) = self.document.roll.list_mut().group(frames)?;
         self.after_roll_change(&before, &changed);
         if !self.canvas_held {
             self.select_panorama(id)?;
@@ -239,8 +218,12 @@ impl Workbench {
 
     pub fn add_to_panorama(&mut self, frames: &[ImageId], target: PanoramaId) -> CoreResult<()> {
         self.ensure_idle()?;
-        let before = self.roll.clone();
-        let changed = self.roll.list_mut().add_to_panorama(frames, target)?;
+        let before = self.document.roll.clone();
+        let changed = self
+            .document
+            .roll
+            .list_mut()
+            .add_to_panorama(frames, target)?;
         self.after_roll_change(&before, &changed);
         Ok(())
     }
@@ -248,8 +231,8 @@ impl Workbench {
     /// Takes frames out of their panoramas.
     pub fn make_single(&mut self, frames: &[ImageId]) -> CoreResult<()> {
         self.ensure_idle()?;
-        let before = self.roll.clone();
-        let changed = self.roll.list_mut().make_single(frames)?;
+        let before = self.document.roll.clone();
+        let changed = self.document.roll.list_mut().make_single(frames)?;
         self.after_roll_change(&before, &changed);
         Ok(())
     }
@@ -257,7 +240,7 @@ impl Workbench {
     /// Moves a panorama before a list entry, or to the end of the list.
     pub fn move_panorama(&mut self, id: PanoramaId, before: Option<RollItem>) -> CoreResult<()> {
         self.ensure_idle()?;
-        self.roll.list_mut().move_panorama(id, before)?;
+        self.document.roll.list_mut().move_panorama(id, before)?;
         self.bump_revision();
         Ok(())
     }
@@ -266,8 +249,8 @@ impl Workbench {
     /// photos.
     pub fn move_singles(&mut self, frames: &[ImageId], before: Option<RollItem>) -> CoreResult<()> {
         self.ensure_idle()?;
-        let old = self.roll.clone();
-        let changed = self.roll.list_mut().move_singles(frames, before)?;
+        let old = self.document.roll.clone();
+        let changed = self.document.roll.list_mut().move_singles(frames, before)?;
         if changed.is_empty() {
             // Only the order is new, so the canvas stays as it is.
             self.bump_revision();
@@ -279,15 +262,21 @@ impl Workbench {
 
     pub fn ungroup(&mut self, id: PanoramaId) -> CoreResult<()> {
         self.ensure_idle()?;
-        let before = self.roll.clone();
-        self.roll.list_mut().ungroup(id)?;
+        let before = self.document.roll.clone();
+        self.document.roll.list_mut().ungroup(id)?;
         self.after_roll_change(&before, &[id]);
         Ok(())
     }
 
     /// Names a panorama. A blank name brings back its default name.
     pub fn rename_panorama(&mut self, id: PanoramaId, name: &str) {
-        if self.roll.list_mut().rename_panorama(id, name).is_ok() {
+        if self
+            .document
+            .roll
+            .list_mut()
+            .rename_panorama(id, name)
+            .is_ok()
+        {
             self.bump_revision();
         }
     }
@@ -310,12 +299,11 @@ impl Workbench {
 
     pub fn remove_image(&mut self, id: ImageId) -> CoreResult<()> {
         self.ensure_idle()?;
-        let before = self.roll.clone();
-        let owner = self.roll.panorama_of(id);
-        self.roll.remove(id)?;
-        self.manual.remove(&id);
+        let before = self.document.roll.clone();
+        let owner = self.document.roll.panorama_of(id);
+        self.document.roll.remove(id)?;
         self.after_roll_change(&before, owner.as_slice());
-        if self.roll.is_empty() {
+        if self.document.roll.is_empty() {
             self.set_status(WorkbenchStatus::Empty);
         } else {
             self.set_status(WorkbenchStatus::Ready("Removed photo.".to_owned()));
@@ -331,6 +319,7 @@ impl Workbench {
         }
         match self.shown {
             Some(RollItem::Panorama(id)) => self
+                .document
                 .roll
                 .panorama(id)
                 .map(|panorama| panorama.frames().to_vec())
@@ -359,13 +348,14 @@ impl Workbench {
     /// panorama comes first, then the next one in the list.
     fn next_after_removal(&self, removed: &[ImageId]) -> Option<RollItem> {
         let groups: Vec<(Option<PanoramaId>, Vec<ImageId>)> = self
+            .document
             .roll
             .list()
             .items()
             .into_iter()
             .filter_map(|item| match item {
                 RollItem::Panorama(id) => {
-                    let panorama = self.roll.panorama(id)?;
+                    let panorama = self.document.roll.panorama(id)?;
                     Some((Some(id), panorama.frames().to_vec()))
                 }
                 RollItem::Single(id) => Some((None, vec![id])),
@@ -403,19 +393,16 @@ impl Workbench {
         if self.is_busy() {
             return;
         }
-        self.roll.clear();
+        self.document.clear();
         self.shown = None;
-        self.photos.clear();
-        self.manual.clear();
         self.crop_session = None;
-        self.stitches.clear();
         self.bump_revision();
         self.set_status(WorkbenchStatus::Empty);
     }
 
     /// Shows a frame.
     pub fn select_image(&mut self, id: ImageId) -> CoreResult<()> {
-        if self.roll.get(id).is_none() {
+        if self.document.roll.get(id).is_none() {
             return Err(CoreError::UnknownImage(id.0));
         }
         self.shown = Some(id.into());
@@ -464,20 +451,8 @@ impl Workbench {
     /// whose reference frame changed. When the shown photo is gone, a frame
     /// of that panorama shows, or the first of the roll.
     pub(crate) fn after_roll_change(&mut self, before: &Roll, changed: &[PanoramaId]) {
-        for id in changed {
-            if let Some(stitch) = self.stitches.get_mut(id) {
-                stitch.invalidate();
-            }
-        }
-        let roll = &self.roll;
-        self.photos.retain(|photo, _| roll.has(*photo));
-        self.stitches.retain(|id, _| roll.panorama(*id).is_some());
-        let (before_references, after) = (references(before), references(roll));
-        self.manual.retain(|frame, _| {
-            after
-                .get(frame)
-                .is_some_and(|r| before_references.get(frame) == Some(r))
-        });
+        self.document.follow_roll(before, changed);
+        let roll = &self.document.roll;
         if let Some(gone) = self.shown.filter(|photo| !roll.has(*photo)) {
             let former = match gone {
                 RollItem::Panorama(id) => before.panorama(id).map(Panorama::frames),
@@ -492,6 +467,68 @@ impl Workbench {
         self.bump_revision();
     }
 
+    /// Ends the current change, so that it is one step to undo. Call it when
+    /// the user is not in the middle of a drag or of typing. Returns true when
+    /// there was a change.
+    pub fn settle(&mut self) -> bool {
+        self.settle_changes(self.is_busy())
+    }
+
+    /// As [`Self::settle`], while frames load or panoramas stitch.
+    pub fn settle_during_work(&mut self) -> bool {
+        self.settle_changes(true)
+    }
+
+    fn settle_changes(&mut self, working: bool) -> bool {
+        !self.is_cropping() && self.history.settle(&self.document, self.shown, working)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo() && self.history_is_free()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo() && self.history_is_free()
+    }
+
+    /// An error waits until the user has read it.
+    fn history_is_free(&self) -> bool {
+        !self.is_busy() && !self.is_cropping() && !matches!(self.status, WorkbenchStatus::Failed(_))
+    }
+
+    pub fn undo(&mut self) {
+        self.settle();
+        if !self.can_undo() {
+            return;
+        }
+        if let Some(step) = self.history.undo() {
+            let (document, shown) = (step.document.clone(), step.left);
+            self.go_to(document, shown, "Undid the last change.");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.settle();
+        if !self.can_redo() {
+            return;
+        }
+        if let Some(step) = self.history.redo() {
+            let (document, shown) = (step.document.clone(), step.arrived);
+            self.go_to(document, shown, "Redid the last change.");
+        }
+    }
+
+    fn go_to(&mut self, document: Document, shown: Option<RollItem>, message: &str) {
+        self.document.restore(document);
+        self.shown = shown;
+        self.bump_revision();
+        self.set_status(if self.document.roll.is_empty() {
+            WorkbenchStatus::Empty
+        } else {
+            WorkbenchStatus::Ready(message.to_owned())
+        });
+    }
+
     pub(crate) fn set_status(&mut self, status: WorkbenchStatus) {
         self.status = status;
     }
@@ -499,20 +536,6 @@ impl Workbench {
     pub(crate) fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
-}
-
-/// The frame that the rough placement of each frame is relative to: the first
-/// frame of its panorama, or of the roll while it has no panorama.
-pub(crate) fn references(roll: &Roll) -> HashMap<ImageId, ImageId> {
-    let panoramas = roll.panoramas().iter().map(|it| it.frames().to_vec());
-    let mut groups: Vec<Vec<ImageId>> = panoramas.collect();
-    if groups.is_empty() {
-        groups.push(roll.images().iter().map(|image| image.id).collect());
-    }
-    groups
-        .iter()
-        .flat_map(|frames| frames.iter().map(|id| (*id, frames[0])))
-        .collect()
 }
 
 pub(crate) fn plural(count: usize) -> &'static str {
@@ -658,9 +681,9 @@ mod tests {
         });
 
         workbench.add_to_panorama(&[ids[2]], b).unwrap();
-        assert!(workbench.panorama_result(a).is_none());
-        assert!(workbench.panorama_result(b).is_none());
-        assert!(workbench.panorama_result(c).is_some());
+        assert!(workbench.document.result_of(a).is_none());
+        assert!(workbench.document.result_of(b).is_none());
+        assert!(workbench.document.result_of(c).is_some());
         assert_eq!(workbench.panorama_state(a), Some(StitchState::NotStitched));
         workbench.select_panorama(a).unwrap();
         assert!(workbench.current_edits().invert, "edits survive a restitch");
@@ -674,16 +697,16 @@ mod tests {
             "a panorama of one dissolves"
         );
         assert_eq!(workbench.active_panorama(), None);
-        assert!(workbench.panorama_result(b).is_some());
+        assert!(workbench.document.result_of(b).is_some());
 
         let d = workbench.group_frames(&[ids[0], ids[1]]).unwrap();
         assert_eq!(workbench.active_panorama(), Some(d));
-        assert!(workbench.panorama_result(b).is_some());
-        assert!(workbench.panorama_result(c).is_some());
+        assert!(workbench.document.result_of(b).is_some());
+        assert!(workbench.document.result_of(c).is_some());
 
         workbench.ungroup(b).unwrap();
         assert_eq!(workbench.panorama_state(b), None);
-        assert!(workbench.panorama_result(c).is_some());
+        assert!(workbench.document.result_of(c).is_some());
         assert!(workbench.select_panorama(b).is_err());
     }
 

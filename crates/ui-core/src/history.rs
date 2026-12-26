@@ -2,73 +2,107 @@
 //! edits and metadata, and stitched results.
 //!
 //! The history compares states instead of recording commands, so every change
-//! is undoable, whoever made it. Frames and stitched panoramas are shared
-//! between the states; no pixels are copied.
+//! is undoable, whoever made it.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::collections::VecDeque;
 
-use stitch_domain::{Homography, ImageId, PanoramaId, Roll, RollItem};
+use stitch_domain::RollItem;
 
-use crate::metadata::Gear;
-use crate::photo::Photo;
-use crate::stitching::Stitch;
-use crate::view::WorkbenchStatus;
-use crate::workbench::Workbench;
+use crate::document::Document;
+
+/// The roll after a change.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Step {
+    pub(crate) document: Document,
+    /// The photo the user looked at after the change that led here. Redo
+    /// shows it.
+    pub(crate) arrived: Option<RollItem>,
+    /// The photo the user looked at before the next change. Undo shows it.
+    pub(crate) left: Option<RollItem>,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct History {
     /// The roll after the last finished change.
-    settled: Snapshot,
+    settled: Step,
     /// What the user looks at now, for the next change.
     looking: Option<RollItem>,
     /// The roll with what the work in the background did since `settled`.
-    worked: Option<Snapshot>,
-    undo: VecDeque<Snapshot>,
-    redo: Vec<Snapshot>,
+    worked: Option<Document>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     /// Most steps to go back, and so also forth.
     steps: usize,
-}
-
-#[derive(Clone, Debug)]
-struct Snapshot {
-    roll: Roll,
-    photos: HashMap<RollItem, Photo>,
-    stitches: HashMap<PanoramaId, Stitch>,
-    manual: HashMap<ImageId, Homography>,
-    /// Fills in the frames that are added next.
-    gear: Gear,
-    /// What the user looked at after the change that led here. Redo shows it.
-    arrived: Option<RollItem>,
-    /// What the user looked at before the next change. Undo shows it.
-    left: Option<RollItem>,
 }
 
 impl History {
     /// The history of an empty roll.
     pub(crate) fn new(steps: usize) -> Self {
         Self {
-            settled: Snapshot {
-                roll: Roll::new(),
-                photos: HashMap::new(),
-                stitches: HashMap::new(),
-                manual: HashMap::new(),
-                gear: Gear::default(),
-                arrived: None,
-                left: None,
-            },
+            settled: Step::default(),
             looking: None,
-            steps,
             worked: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            steps,
         }
     }
 
-    fn push(&mut self, now: Snapshot) {
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Makes what differs between `now` and the last settled roll one step to
+    /// undo. While work runs in the background, only what the user edits
+    /// becomes a step; the work is one step at its end, or when an edit comes
+    /// in between. Returns true when there was a step.
+    pub(crate) fn settle(
+        &mut self,
+        now: &Document,
+        shown: Option<RollItem>,
+        working: bool,
+    ) -> bool {
+        let last = self.worked.as_ref().unwrap_or(&self.settled.document);
+        let same = now.same_content(last);
+        let edited = !same && now.is_edited(last);
+        if same && (working || self.worked.is_none()) {
+            self.looking = shown;
+            return false;
+        }
+        if working && !edited {
+            self.worked = Some(now.at_rest());
+            self.looking = shown;
+            return false;
+        }
+        if edited {
+            let work = now.without_edits_since(last);
+            let settled = &self.settled.document;
+            if !work.roll.same_content(&settled.roll) || !work.same_stitches(settled) {
+                self.push(work, shown);
+            }
+        }
+        self.worked = None;
+        if !now.same_content(&self.settled.document) {
+            self.push(now.at_rest(), shown);
+        }
+        self.looking = shown;
+        true
+    }
+
+    fn push(&mut self, document: Document, shown: Option<RollItem>) {
+        let now = Step {
+            document,
+            arrived: shown,
+            left: shown,
+        };
         let mut before = std::mem::replace(&mut self.settled, now);
         // A frame that joined the roll meanwhile cannot show without it.
-        before.left = if self.looking.is_none_or(|photo| before.roll.has(photo)) {
+        let roll = &before.document.roll;
+        before.left = if self.looking.is_none_or(|photo| roll.has(photo)) {
             self.looking
         } else {
             before.arrived
@@ -79,208 +113,34 @@ impl History {
             self.undo.pop_front();
         }
     }
-}
 
-impl Snapshot {
-    fn same_stitches(&self, other: &HashMap<PanoramaId, Stitch>) -> bool {
-        self.stitches
-            .keys()
-            .chain(other.keys())
-            .all(|id| same_result(self.stitches.get(id), other.get(id)))
+    /// Goes one step back and returns the roll then.
+    pub(crate) fn undo(&mut self) -> Option<&Step> {
+        let step = self.undo.pop_back()?;
+        self.redo.push(std::mem::replace(&mut self.settled, step));
+        self.looking = self.settled.left;
+        Some(&self.settled)
     }
 
-    /// True when `photo` is in this state too and shows the same picture as
-    /// with the stitches of `now`. Then only the user changes it.
-    fn has_picture(&self, photo: RollItem, now: &HashMap<PanoramaId, Stitch>) -> bool {
-        self.roll.has(photo)
-            && match photo {
-                RollItem::Panorama(id) => same_result(self.stitches.get(&id), now.get(&id)),
-                RollItem::Single(_) => true,
-            }
-    }
-}
-
-/// Clones of one result share its thumbnail. Without a stitch there is none.
-fn same_result(a: Option<&Stitch>, b: Option<&Stitch>) -> bool {
-    let thumbnail = |stitch: Option<&Stitch>| {
-        let result = stitch?.result.as_ref()?;
-        Some(Arc::as_ptr(&result.thumbnail))
-    };
-    thumbnail(a) == thumbnail(b)
-}
-
-impl Workbench {
-    /// Ends the current change: what differs from the last settled roll
-    /// becomes one step to undo. Call it when the user is not in the middle
-    /// of a drag or of typing. Returns true when there was a change.
-    pub fn settle(&mut self) -> bool {
-        self.settle_changes(self.is_busy())
-    }
-
-    /// As [`Self::settle`], while frames load or panoramas stitch. Only what
-    /// the user edits becomes a step; the work is one step at its end, or
-    /// when an edit comes in between.
-    pub fn settle_during_work(&mut self) -> bool {
-        self.settle_changes(true)
-    }
-
-    fn settle_changes(&mut self, working: bool) -> bool {
-        if self.is_cropping() {
-            return false;
-        }
-        let history = &self.history;
-        let last = history.worked.as_ref().unwrap_or(&history.settled);
-        let same = self.is_same(last);
-        let edited = !same && self.is_edited(last);
-        if same && (working || history.worked.is_none()) {
-            self.history.looking = self.shown;
-            return false;
-        }
-        if working && !edited {
-            self.history.worked = Some(self.snapshot());
-            self.history.looking = self.shown;
-            return false;
-        }
-        if edited {
-            let work = self.without_edits_since(last);
-            let settled = &self.history.settled;
-            if !work.roll.same_content(&settled.roll) || !work.same_stitches(&settled.stitches) {
-                self.history.push(work);
-            }
-        }
-        self.history.worked = None;
-        if !self.is_same(&self.history.settled) {
-            self.history.push(self.snapshot());
-        }
-        self.history.looking = self.shown;
-        true
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.history.undo.is_empty() && self.history_is_free()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.history.redo.is_empty() && self.history_is_free()
-    }
-
-    /// An error waits until the user has read it.
-    fn history_is_free(&self) -> bool {
-        !self.is_busy() && !self.is_cropping() && !matches!(self.status, WorkbenchStatus::Failed(_))
-    }
-
-    pub fn undo(&mut self) {
-        self.settle();
-        if !self.can_undo() {
-            return;
-        }
-        if let Some(step) = self.history.undo.pop_back() {
-            let undone = std::mem::replace(&mut self.history.settled, step);
-            self.history.redo.push(undone);
-            self.show_settled(self.history.settled.left, "Undid the last change.");
-        }
-    }
-
-    pub fn redo(&mut self) {
-        self.settle();
-        if !self.can_redo() {
-            return;
-        }
-        if let Some(step) = self.history.redo.pop() {
-            let before = std::mem::replace(&mut self.history.settled, step);
-            self.history.undo.push_back(before);
-            self.show_settled(self.history.settled.arrived, "Redid the last change.");
-        }
-    }
-
-    fn is_same(&self, other: &Snapshot) -> bool {
-        self.roll.same_content(&other.roll)
-            && self.photos == other.photos
-            && self.manual == other.manual
-            && other.same_stitches(&self.stitches)
-    }
-
-    /// True when the user changed a photo that `before` has. Work in the
-    /// background only adds photos and replaces stitched results.
-    fn is_edited(&self, before: &Snapshot) -> bool {
-        let changed = |(id, now): (&RollItem, &Photo)| {
-            before.has_picture(*id, &self.stitches) && Some(now) != before.photos.get(id)
-        };
-        self.photos.iter().any(changed)
-            || before.roll.panoramas().iter().any(|panorama| {
-                self.roll
-                    .panorama(panorama.id())
-                    .is_some_and(|now| now.name() != panorama.name())
-            })
-    }
-
-    /// The roll now, but with the photos of `before` as they were then: what
-    /// the work in the background did, without what the user did meanwhile.
-    fn without_edits_since(&self, before: &Snapshot) -> Snapshot {
-        let mut state = self.snapshot();
-        state.photos.retain(|id, photo| {
-            if !before.has_picture(*id, &self.stitches) {
-                return true;
-            }
-            let then = before.photos.get(id);
-            then.map(|then| photo.clone_from(then)).is_some()
-        });
-        state.manual.clone_from(&before.manual);
-        state.gear.clone_from(&before.gear);
-        for panorama in before.roll.panoramas() {
-            let name = panorama.name().unwrap_or_default();
-            // Fails only for a panorama that is gone, which needs no name.
-            let _ = state.roll.list_mut().rename_panorama(panorama.id(), name);
-        }
-        state
-    }
-
-    fn snapshot(&self) -> Snapshot {
-        let mut stitches = self.stitches.clone();
-        // No worker comes back for a panorama of an earlier state.
-        stitches.values_mut().for_each(Stitch::stop);
-        Snapshot {
-            roll: self.roll.clone(),
-            photos: self.photos.clone(),
-            stitches,
-            manual: self.manual.clone(),
-            gear: self.gear.clone(),
-            arrived: self.shown,
-            left: self.shown,
-        }
-    }
-
-    fn show_settled(&mut self, shown: Option<RollItem>, message: &str) {
-        let Snapshot {
-            roll,
-            photos,
-            stitches,
-            manual,
-            gear,
-            ..
-        } = self.history.settled.clone();
-        self.roll.restore(roll);
-        self.photos = photos;
-        self.stitches = stitches;
-        self.manual = manual;
-        self.gear = gear;
-        self.history.looking = shown;
-        self.shown = shown;
-        self.bump_revision();
-        self.set_status(if self.roll.is_empty() {
-            WorkbenchStatus::Empty
-        } else {
-            WorkbenchStatus::Ready(message.to_owned())
-        });
+    /// Goes one step forth and returns the roll then.
+    pub(crate) fn redo(&mut self) -> Option<&Step> {
+        let step = self.redo.pop()?;
+        self.undo
+            .push_back(std::mem::replace(&mut self.settled, step));
+        self.looking = self.settled.arrived;
+        Some(&self.settled)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::fixtures::*;
-    use crate::view::StitchState;
-    use stitch_domain::{EditSettings, PhotoMetadata, RgbaImage};
+    use crate::view::{StitchState, WorkbenchStatus};
+    use crate::workbench::Workbench;
+    use stitch_domain::{EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata, RgbaImage};
 
     /// A settled roll with a stitched panorama of three frames, then two
     /// single photos.
@@ -311,7 +171,7 @@ mod tests {
         workbench.settle();
         let before = workbench.roll_view();
         let thumbnail =
-            |it: &Workbench| Arc::as_ptr(&it.panorama_result(panorama).unwrap().thumbnail);
+            |it: &Workbench| Arc::as_ptr(&it.document.result_of(panorama).unwrap().thumbnail);
         let result = thumbnail(&workbench);
 
         workbench.remove_frames(&ids[..3]).unwrap();
@@ -327,6 +187,31 @@ mod tests {
         workbench.redo();
         assert_eq!(workbench.roll_view(), after);
         assert!(!workbench.can_redo());
+    }
+
+    #[test]
+    fn a_rough_placement_is_a_step() {
+        let (mut workbench, ids, _) = roll();
+        workbench.set_manual_placement(ids[1], Homography::translation(12.0, 4.0));
+        assert!(workbench.settle());
+        workbench.undo();
+        assert!(workbench.manual_placements().is_empty());
+    }
+
+    #[test]
+    fn a_new_roll_keeps_the_camera_for_its_frames() {
+        let (mut workbench, ids, _) = roll();
+        let camera = "Pentax 67".to_owned();
+        workbench.update_photo_metadata(
+            RollItem::Single(ids[4]),
+            PhotoMetadata {
+                camera: camera.clone(),
+                ..PhotoMetadata::default()
+            },
+        );
+        workbench.clear();
+        add(&mut workbench, &repo_with(1), 1);
+        assert_eq!(workbench.current_metadata().camera, camera);
     }
 
     #[test]
@@ -574,9 +459,9 @@ mod tests {
         workbench.undo();
         assert_eq!(workbench.photo_edits(ids[0]).exposure, 0.0);
         assert_eq!(workbench.roll().panorama(panorama).unwrap().name(), None);
-        assert!(workbench.panorama_result(panorama).is_some());
+        assert!(workbench.document.result_of(panorama).is_some());
         workbench.undo();
-        assert!(workbench.panorama_result(panorama).is_none());
+        assert!(workbench.document.result_of(panorama).is_none());
     }
 
     #[test]

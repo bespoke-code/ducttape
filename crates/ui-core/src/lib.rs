@@ -17,6 +17,7 @@ mod agent_setup;
 mod background;
 mod commands;
 mod config_saver;
+mod document;
 mod drag_and_drop;
 mod edits;
 mod export;
@@ -42,9 +43,10 @@ pub use config_saver::ConfigSaver;
 pub use drag_and_drop::{Dragged, DropEffect, DropTarget};
 pub use export::ExportJob;
 pub use jobs::{Jobs, Polled};
+pub use photo::StitchedPanorama;
 pub use running::Running;
 pub use stitch_domain::{PanoramaId, RollItem};
-pub use stitching::{StitchJob, StitchedPanorama};
+pub use stitching::StitchJob;
 pub use view::{
     CropPreview, ExportEntry, FrameRow, PanoramaRow, PreviewInfo, RollView, StitchState,
     WorkbenchStatus,

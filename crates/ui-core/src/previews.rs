@@ -1,45 +1,77 @@
 //! The canvas image, its caches, the crop viewport and the histogram.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use stitch_domain::{
-    fit_preview, sample_color, CropRect, EditSettings, Histogram, RgbaImage, RollItem, Scan,
-    TonePoint,
+    fit_preview, sample_color, CropRect, EditSettings, Histogram, PreviewSize, RgbaImage, RollItem,
+    Scan, TonePoint,
 };
 
 use crate::view::{CropPreview, PreviewInfo};
 use crate::workbench::Workbench;
 
+/// How large previews are, and the last ones that were made.
 #[derive(Clone, Debug)]
-pub(crate) struct PreviewCache {
-    pub(crate) revision: u64,
-    pub(crate) image: Arc<RgbaImage>,
+pub(crate) struct Previews {
+    /// Longest side of the image shown on the canvas.
+    pub(crate) size: PreviewSize,
+    /// Longest side of the photo in the crop tool.
+    pub(crate) crop_size: u32,
+    /// Photos and preview sizes a worker could not decode.
+    pub(crate) unreadable: HashSet<(RollItem, u32)>,
+    developed: RefCell<Option<PreviewCache>>,
+    prepared: RefCell<Option<PreparedPreviewCache>>,
+    crop: RefCell<Option<CropPreviewCache>>,
+    /// The revision and its histogram.
+    histogram: RefCell<Option<(u64, Histogram)>>,
+}
+
+impl Previews {
+    pub(crate) fn new(size: PreviewSize, crop_size: u32) -> Self {
+        Self {
+            size,
+            crop_size,
+            unreadable: HashSet::new(),
+            developed: RefCell::default(),
+            prepared: RefCell::default(),
+            crop: RefCell::default(),
+            histogram: RefCell::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PreviewCache {
+    revision: u64,
+    image: Arc<RgbaImage>,
 }
 
 /// The rotated, flipped, cropped and fitted preview, reused while only tone
 /// controls change.
 #[derive(Clone, Debug)]
-pub(crate) struct PreparedPreviewCache {
-    pub(crate) source: Arc<RgbaImage>,
+struct PreparedPreviewCache {
+    source: Arc<RgbaImage>,
     /// The edits that made `image`. Only rotation and flips count.
-    pub(crate) orientation: EditSettings,
-    pub(crate) crop: Option<CropRect>,
-    pub(crate) image: Arc<RgbaImage>,
+    orientation: EditSettings,
+    crop: Option<CropRect>,
+    image: Arc<RgbaImage>,
 }
 
 /// The crop viewport image in its three steps, so a crop drag reuses all of
 /// them and a tone change develops only the last one.
 #[derive(Clone, Debug)]
-pub(crate) struct CropPreviewCache {
-    pub(crate) source: Arc<RgbaImage>,
-    pub(crate) fitted: Arc<RgbaImage>,
+struct CropPreviewCache {
+    source: Arc<RgbaImage>,
+    fitted: Arc<RgbaImage>,
     /// The edits that made `oriented`. Only rotation and flips count.
-    pub(crate) orientation: EditSettings,
-    pub(crate) oriented: Arc<RgbaImage>,
+    orientation: EditSettings,
+    oriented: Arc<RgbaImage>,
     /// The tone edits that made `image`, or `None` when it shows no tones.
-    pub(crate) tones: Option<EditSettings>,
-    pub(crate) image: Arc<RgbaImage>,
+    tones: Option<EditSettings>,
+    image: Arc<RgbaImage>,
 }
 
 /// The unedited image the preview starts from.
@@ -103,12 +135,12 @@ impl Workbench {
         let edits = self.current_edits();
         let tones =
             (self.show_edits && !edits.same_tones(&EditSettings::default())).then(|| edits.clone());
-        let mut cache = self.crop_preview_cache.borrow_mut();
+        let mut cache = self.previews.crop.borrow_mut();
         let reusable = cache
             .take()
             .filter(|cache| Arc::ptr_eq(&cache.source, &unedited));
         let fitted = reusable.as_ref().map_or_else(
-            || fit_preview(&unedited, self.crop_preview_size),
+            || fit_preview(&unedited, self.previews.crop_size),
             |cache| cache.fitted.clone(),
         );
         let oriented = match &reusable {
@@ -157,7 +189,7 @@ impl Workbench {
     /// The unedited image of a photo: its cached preview, which is smaller
     /// than the scan, or its thumbnail until the preview is ready.
     fn unedited_photo(&self, photo: RollItem) -> Option<UneditedImage> {
-        let (scan, thumbnail) = self.picture(photo)?;
+        let (scan, thumbnail) = self.document.picture(photo)?;
         Some(UneditedImage {
             image: self
                 .cached_preview(scan)
@@ -170,31 +202,17 @@ impl Workbench {
     /// The name of a panorama, or the file name of a frame.
     fn photo_name(&self, photo: RollItem) -> Option<String> {
         match photo {
-            RollItem::Panorama(id) => self.roll.panorama_name(id),
-            RollItem::Single(id) => self.roll.get(id).map(|frame| frame.name.clone()),
+            RollItem::Panorama(id) => self.document.roll.panorama_name(id),
+            RollItem::Single(id) => self.document.roll.get(id).map(|frame| frame.name.clone()),
         }
     }
 
     fn cached_preview(&self, scan: &Scan) -> Option<Arc<RgbaImage>> {
-        scan.cached_preview(self.preview_size.of(scan.longest_side()))
-    }
-
-    /// The full-resolution scan of a photo and its thumbnail. `None` for a
-    /// panorama that is not stitched.
-    pub(crate) fn picture(&self, photo: RollItem) -> Option<(&Scan, &Arc<RgbaImage>)> {
-        match photo {
-            RollItem::Panorama(id) => self
-                .panorama_result(id)
-                .map(|result| (&result.scan, &result.thumbnail)),
-            RollItem::Single(id) => self
-                .roll
-                .get(id)
-                .map(|frame| (&frame.scan, &frame.thumbnail)),
-        }
+        scan.cached_preview(self.previews.size.of(scan.longest_side()))
     }
 
     pub(crate) fn scan_of(&self, photo: RollItem) -> Option<&Scan> {
-        self.picture(photo).map(|(scan, _)| scan)
+        self.document.picture(photo).map(|(scan, _)| scan)
     }
 
     /// The unedited image of the shown photo and the current edits in
@@ -211,8 +229,8 @@ impl Workbench {
     pub fn pending_preview(&self) -> Option<(RollItem, Scan, u32)> {
         let item = self.shown_photo()?;
         let scan = self.scan_of(self.shown_photo()?)?;
-        let size = self.preview_size.of(scan.longest_side());
-        (scan.cached_preview(size).is_none() && !self.unreadable_previews.contains(&(item, size)))
+        let size = self.previews.size.of(scan.longest_side());
+        (scan.cached_preview(size).is_none() && !self.previews.unreadable.contains(&(item, size)))
             .then(|| (item, scan.clone(), size))
     }
 
@@ -227,13 +245,13 @@ impl Workbench {
     /// Keeps the thumbnail of `item` on the canvas because its file could
     /// not be decoded at `size`.
     pub fn preview_failed(&mut self, item: RollItem, size: u32) {
-        self.unreadable_previews.insert((item, size));
+        self.previews.unreadable.insert((item, size));
     }
 
     /// Whether the viewport has a photo to show.
     pub fn has_preview(&self) -> bool {
         self.shown
-            .is_some_and(|photo| self.picture(photo).is_some())
+            .is_some_and(|photo| self.document.picture(photo).is_some())
     }
 
     /// Stores the source color under a point of the preview as the film base.
@@ -300,7 +318,7 @@ impl Workbench {
         let size = self.edited_size(unedited.photo_size);
         let label = unedited.label;
         let image = if self.show_edits && !settings.is_identity() {
-            if let Some(cache) = self.preview_cache.borrow().as_ref() {
+            if let Some(cache) = self.previews.developed.borrow().as_ref() {
                 if cache.revision == self.revision {
                     return Some(PreviewInfo {
                         image: cache.image.clone(),
@@ -312,7 +330,7 @@ impl Workbench {
             }
             let prepared = self.prepared_preview(&unedited.image, &settings);
             let developed = Arc::new(settings.develop_tone(&prepared));
-            *self.preview_cache.borrow_mut() = Some(PreviewCache {
+            *self.previews.developed.borrow_mut() = Some(PreviewCache {
                 revision: self.revision,
                 image: developed.clone(),
             });
@@ -349,7 +367,7 @@ impl Workbench {
         unedited: &Arc<RgbaImage>,
         settings: &EditSettings,
     ) -> Arc<RgbaImage> {
-        if let Some(cache) = self.prepared_preview_cache.borrow().as_ref() {
+        if let Some(cache) = self.previews.prepared.borrow().as_ref() {
             if Arc::ptr_eq(&cache.source, unedited)
                 && cache.orientation.same_orientation(settings)
                 && cache.crop == settings.crop
@@ -360,12 +378,12 @@ impl Workbench {
         let prepared = settings.prepared(unedited);
         // A rotation makes the image larger.
         let longest = unedited.width().max(unedited.height());
-        let limit = longest.max(self.preview_size.min);
+        let limit = longest.max(self.previews.size.min);
         let fitted = match prepared {
             Cow::Borrowed(_) => unedited.clone(),
             Cow::Owned(prepared) => fit_preview(&Arc::new(prepared), limit),
         };
-        *self.prepared_preview_cache.borrow_mut() = Some(PreparedPreviewCache {
+        *self.previews.prepared.borrow_mut() = Some(PreparedPreviewCache {
             source: unedited.clone(),
             orientation: settings.clone(),
             crop: settings.crop,
@@ -377,7 +395,7 @@ impl Workbench {
     /// Tone counts for the current preview, computed from the source before
     /// quantisation so exposure and contrast do not leave gaps in the curve.
     pub fn histogram(&self) -> Option<Histogram> {
-        if let Some((revision, histogram)) = self.histogram_cache.borrow().as_ref() {
+        if let Some((revision, histogram)) = self.previews.histogram.borrow().as_ref() {
             if *revision == self.revision {
                 return Some(histogram.clone());
             }
@@ -388,7 +406,7 @@ impl Workbench {
         } else {
             Histogram::from_image(&unedited.image)
         };
-        *self.histogram_cache.borrow_mut() = Some((self.revision, histogram.clone()));
+        *self.previews.histogram.borrow_mut() = Some((self.revision, histogram.clone()));
         Some(histogram)
     }
 }

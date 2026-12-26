@@ -40,13 +40,13 @@ impl Workbench {
     /// import is selected, so it can be viewed while the rest load.
     pub fn add_loaded_frame(&mut self, mut frame: LoadedFrame) -> ImageId {
         let mut metadata = std::mem::take(&mut frame.metadata);
-        let id = self.roll.add_loaded(frame);
-        self.gear.fill(&mut metadata);
+        let id = self.document.roll.add_loaded(frame);
+        self.document.gear.fill(&mut metadata);
         let photo = Photo {
             metadata,
             ..Photo::default()
         };
-        self.photos.insert(id.into(), photo);
+        self.document.photos.insert(id.into(), photo);
         self.mark_imported(id);
         let mut first_of_import = false;
         if let Some(Running::Import(import)) = &mut self.running {
@@ -75,7 +75,7 @@ impl Workbench {
         };
         let message = import.summary(cancelled);
         let status = match (import.added, import.failed == 0) {
-            (0, true) if self.roll.is_empty() => WorkbenchStatus::Empty,
+            (0, true) if self.document.roll.is_empty() => WorkbenchStatus::Empty,
             (0, false) => WorkbenchStatus::Failed(message),
             _ => WorkbenchStatus::Ready(message),
         };
