@@ -9,7 +9,7 @@ use std::time::Duration;
 use stitch_application::RollService;
 use stitch_domain::{
     CoreError, CoreResult, ImageLocator, ImageRepository, LensDistortion, Point, RgbaImage,
-    StitchOptions,
+    SaveOptions, StitchOptions,
 };
 use stitch_imaging::FileImageRepository;
 use stitch_storage::PanoramaFiles;
@@ -323,7 +323,12 @@ fn matched_frames_come_out_straight_from_a_bent_lens() {
         });
         let path = folder.path().join(format!("{left}-{top}.png"));
         FileImageRepository::default()
-            .save(&ImageLocator::from(path.as_path()), &scan)
+            .save(
+                &ImageLocator::from(path.as_path()),
+                &scan,
+                None,
+                &SaveOptions::default(),
+            )
             .unwrap();
         path
     });

@@ -139,30 +139,7 @@ impl ImageRepository for FileImageRepository {
         })
     }
 
-    fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
-        self.save_with_options(locator, image, &SaveOptions::default())
-    }
-
-    fn save_with_options(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        options: &SaveOptions,
-    ) -> CoreResult<()> {
-        let bytes = self.encode(locator, image, options, None)?;
-        self.write(locator, &bytes)
-    }
-
-    fn save_with_metadata(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        metadata: Option<&PhotoMetadata>,
-    ) -> CoreResult<()> {
-        self.save_with_metadata_and_options(locator, image, metadata, &SaveOptions::default())
-    }
-
-    fn save_with_metadata_and_options(
+    fn save(
         &self,
         locator: &ImageLocator,
         image: &RgbaImage,
@@ -371,7 +348,9 @@ mod tests {
         let locator = ImageLocator::new(path.to_string_lossy());
         let image = RgbaImage::from_fn(24, 16, |x, y| [x as u8 * 8, y as u8 * 12, 40, 255]);
         let repository = FileImageRepository::default();
-        repository.save(&locator, &image).unwrap();
+        repository
+            .save(&locator, &image, None, &SaveOptions::default())
+            .unwrap();
         let loaded = repository.load(&locator).unwrap();
         assert_eq!(loaded.image.width(), 24);
         assert_eq!(loaded.image.height(), 16);
@@ -405,7 +384,7 @@ mod tests {
         let locator = ImageLocator::new(path.to_string_lossy());
         let image = RgbaImage::from_fn(32, 24, |_, _| [10, 20, 30, 255]);
         FileImageRepository::default()
-            .save_with_options(&locator, &image, &SaveOptions { jpeg_quality: 96 })
+            .save(&locator, &image, None, &SaveOptions { jpeg_quality: 96 })
             .unwrap();
 
         let bytes = std::fs::read(&path).unwrap();
@@ -475,7 +454,12 @@ mod tests {
         let locator = ImageLocator::new(path.to_string_lossy());
         let repository = FileImageRepository::default();
         repository
-            .save(&locator, &RgbaImage::from_fn(40, 30, |_, _| [1, 2, 3, 255]))
+            .save(
+                &locator,
+                &RgbaImage::from_fn(40, 30, |_, _| [1, 2, 3, 255]),
+                None,
+                &SaveOptions::default(),
+            )
             .unwrap();
         let estimate = repository.estimate_load(&locator).unwrap();
         let file_bytes = std::fs::metadata(&path).unwrap().len();
@@ -494,7 +478,12 @@ mod tests {
             ..FileImageRepository::default()
         };
         repository
-            .save(&locator, &RgbaImage::from_fn(40, 30, |_, _| [1, 2, 3, 255]))
+            .save(
+                &locator,
+                &RgbaImage::from_fn(40, 30, |_, _| [1, 2, 3, 255]),
+                None,
+                &SaveOptions::default(),
+            )
             .unwrap();
         let loaded = repository.load(&locator).unwrap();
         assert_eq!((loaded.image.width(), loaded.image.height()), (20, 15));
@@ -533,7 +522,12 @@ mod tests {
         let path = dir.path().join("roll").join("export").join("frame.png");
         let locator = ImageLocator::new(path.to_string_lossy());
         FileImageRepository::default()
-            .save(&locator, &RgbaImage::from_fn(4, 4, |_, _| [0, 0, 0, 255]))
+            .save(
+                &locator,
+                &RgbaImage::from_fn(4, 4, |_, _| [0, 0, 0, 255]),
+                None,
+                &SaveOptions::default(),
+            )
             .unwrap();
         assert!(path.is_file());
     }
@@ -574,10 +568,11 @@ mod tests {
                     .to_string_lossy(),
             );
             repository
-                .save_with_metadata(
+                .save(
                     &locator,
                     &RgbaImage::from_fn(24, 16, |_, _| [1, 2, 3, 255]),
                     Some(&metadata),
+                    &SaveOptions::default(),
                 )
                 .unwrap();
             let loaded = repository.load(&locator).unwrap();
@@ -602,7 +597,7 @@ mod tests {
         let locator = ImageLocator::new(path.to_string_lossy());
         let image = RgbaImage::from_fn(8, 8, |_, _| [10, 20, 30, 255]);
         FileImageRepository::default()
-            .save(&locator, &image)
+            .save(&locator, &image, None, &SaveOptions::default())
             .unwrap();
         assert_eq!(file_names(dir.path()), ["image.png"]);
     }
@@ -615,7 +610,7 @@ mod tests {
         let locator = ImageLocator::new(path.to_string_lossy());
         let image = RgbaImage::from_fn(8, 8, |_, _| [10, 20, 30, 255]);
         let error = FileImageRepository::default()
-            .save(&locator, &image)
+            .save(&locator, &image, None, &SaveOptions::default())
             .unwrap_err();
         assert!(matches!(error, CoreError::Io { .. }));
         assert_eq!(file_names(dir.path()), ["image.png"]);
@@ -627,7 +622,7 @@ mod tests {
         let locator = ImageLocator::new(dir.path().join("out.xyz").to_string_lossy());
         let image = RgbaImage::from_fn(4, 4, |_, _| [0, 0, 0, 255]);
         assert!(FileImageRepository::default()
-            .save(&locator, &image)
+            .save(&locator, &image, None, &SaveOptions::default())
             .is_err());
     }
 

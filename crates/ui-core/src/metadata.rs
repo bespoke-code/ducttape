@@ -182,8 +182,8 @@ mod tests {
         workbench
             .export(&service, &ImageLocator::new("panorama.png"))
             .unwrap();
-        let saved = repo.saved_metadata.lock().unwrap();
-        assert_eq!(saved.last().unwrap().1, Some(metadata));
+        let saved = repo.saved.lock().unwrap();
+        assert_eq!(saved.last().unwrap().metadata, Some(metadata));
     }
 
     #[test]

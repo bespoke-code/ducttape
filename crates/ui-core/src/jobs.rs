@@ -759,7 +759,7 @@ mod tests {
 
         fn saved(&self) -> Vec<String> {
             let saved = self.repo.saved.lock().unwrap();
-            saved.iter().map(|(name, _)| name.clone()).collect()
+            saved.iter().map(|file| file.path.clone()).collect()
         }
 
         fn names(&self) -> Vec<String> {
@@ -1301,7 +1301,11 @@ mod tests {
             ["/prints/Roll/FSC_001.png", "/prints/Roll/FSC_002.png"]
         );
         let saved = repo.saved.lock().unwrap();
-        assert_eq!(saved[1].1.pixel(0, 0)[0], 1, "the photo is not inverted");
+        assert_eq!(
+            saved[1].image.pixel(0, 0)[0],
+            1,
+            "the photo is not inverted"
+        );
         assert!(rig.workbench.photo_edits(ids[1]).invert);
     }
 

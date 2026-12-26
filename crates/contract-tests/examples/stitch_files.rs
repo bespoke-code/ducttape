@@ -3,7 +3,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use stitch_domain::{ImageLocator, ImageRepository, StitchOptions};
+use stitch_domain::{ImageLocator, ImageRepository, SaveOptions, StitchOptions};
 use stitch_imaging::FileImageRepository;
 
 use common::{load, stitcher};
@@ -29,6 +29,11 @@ fn main() {
             .collect::<Vec<_>>()
     );
     FileImageRepository::default()
-        .save(&ImageLocator::new(out), &result.image)
+        .save(
+            &ImageLocator::new(out),
+            &result.image,
+            None,
+            &SaveOptions::default(),
+        )
         .unwrap();
 }

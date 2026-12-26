@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use stitch_application::{AgentConfig, RollService};
-use stitch_domain::{ImageLocator, ImageRepository, RgbaImage};
+use stitch_domain::{ImageLocator, ImageRepository, RgbaImage, SaveOptions};
 use stitch_imaging::{FileImageRepository, JpegPictures};
 use stitch_storage::AgentSocket;
 use stitch_testkit::fixtures::textured_rgba;
@@ -162,7 +162,9 @@ fn an_agent_takes_negatives_to_finished_photos() {
         ("3.png", negative(&single, 0)),
     ] {
         let path = ImageLocator::from(scans.join(name).as_path());
-        repository.save(&path, &scan).unwrap();
+        repository
+            .save(&path, &scan, None, &SaveOptions::default())
+            .unwrap();
     }
 
     let wake: stitch_ui_core::Wake = Arc::new(|| {});

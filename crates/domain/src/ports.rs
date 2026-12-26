@@ -73,41 +73,16 @@ pub trait ImageRepository: Send + Sync {
         let _ = locator;
         None
     }
-    fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()>;
 
-    /// Saves an image using the given encoder settings.
-    fn save_with_options(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        options: &SaveOptions,
-    ) -> CoreResult<()> {
-        let _ = options;
-        self.save(locator, image)
-    }
-
-    /// Saves an image and embeds descriptive metadata when the format supports it.
-    fn save_with_metadata(
-        &self,
-        locator: &ImageLocator,
-        image: &RgbaImage,
-        metadata: Option<&PhotoMetadata>,
-    ) -> CoreResult<()> {
-        let _ = metadata;
-        self.save(locator, image)
-    }
-
-    /// Saves an image with metadata and explicit encoder settings.
-    fn save_with_metadata_and_options(
+    /// Replaces a file that is there. `metadata` goes into the file when the
+    /// format supports it.
+    fn save(
         &self,
         locator: &ImageLocator,
         image: &RgbaImage,
         metadata: Option<&PhotoMetadata>,
         options: &SaveOptions,
-    ) -> CoreResult<()> {
-        let _ = options;
-        self.save_with_metadata(locator, image, metadata)
-    }
+    ) -> CoreResult<()>;
 
     /// True when `locator` names a folder.
     fn is_folder(&self, locator: &ImageLocator) -> bool {

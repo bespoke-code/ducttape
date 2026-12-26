@@ -9,7 +9,8 @@ use std::sync::Arc;
 use stitch_domain::{
     Clock, ColorCurve, Compositor, CoreError, FeatureExtractor, FeatureMatch, FeatureMatcher,
     GrayImage, Homography, HomographyEstimator, ImageLocator, ImageRepository, LensDistortion,
-    OverlapAligner, Point, Reach, RgbaImage, StitchOptions, WarpLayer, WarpOptions,
+    OverlapAligner, PhotoMetadata, Point, Reach, RgbaImage, SaveOptions, StitchOptions, WarpLayer,
+    WarpOptions,
 };
 
 use crate::fixtures::{features_at_points, film_grain, grid_points, textured_gray};
@@ -22,7 +23,7 @@ pub fn image_repository_contract(
     let round_trip = locator("contract-round-trip.png");
     let image = RgbaImage::from_fn(37, 23, |x, y| [(x * 7) as u8, (y * 11) as u8, 128, 255]);
     repository
-        .save(&round_trip, &image)
+        .save(&round_trip, &image, None, &SaveOptions::default())
         .expect("saving a PNG must succeed");
     let loaded = repository
         .load(&round_trip)
@@ -34,10 +35,20 @@ pub fn image_repository_contract(
     assert!(loaded.thumbnail.width() > 0 && loaded.thumbnail.height() > 0);
     assert!(loaded.thumbnail.width() <= loaded.image.width());
 
-    // Overwriting must replace, not append.
+    // Overwriting must replace, not append, also the metadata.
+    let metadata = PhotoMetadata {
+        camera: "Nikon FM2".to_owned(),
+        ..PhotoMetadata::default()
+    };
     let replacement = RgbaImage::from_fn(9, 5, |_, _| [1, 2, 3, 255]);
-    repository.save(&round_trip, &replacement).unwrap();
-    assert_eq!(repository.load(&round_trip).unwrap().image, replacement);
+    for metadata in [Some(&metadata), None] {
+        repository
+            .save(&round_trip, &replacement, metadata, &SaveOptions::default())
+            .unwrap();
+        let loaded = repository.load(&round_trip).unwrap();
+        assert_eq!(loaded.image, replacement);
+        assert_eq!(loaded.metadata, metadata.cloned().unwrap_or_default());
+    }
 
     let missing = locator("contract-does-not-exist.png");
     assert!(matches!(
