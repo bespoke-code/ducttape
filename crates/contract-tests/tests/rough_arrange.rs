@@ -1,4 +1,4 @@
-//! Two real scans of a wall with a clock. Their contrast is too low for the
+//! Stitches two real scans of a wall with a clock, by a rough placement. Their contrast is too low for the
 //! features alone, but the film grain shows where they line up.
 
 mod common;

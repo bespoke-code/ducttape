@@ -1,4 +1,5 @@
-//! Negative inversion, levels and monochrome conversion.
+//! Photo edits: negative inversion, tones, crop, flip and rotation, with the
+//! pixel math and the histogram.
 //!
 //! The math is pure and has no codec, GPU or UI dependency so the same
 //! settings drive the preview, the histogram and exported files.

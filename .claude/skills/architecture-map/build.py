@@ -26,6 +26,12 @@ config = json.loads((HERE / 'map.json').read_text())
 layer = {c: v['layer'] for c, v in config['crates'].items()}
 problems = []
 
+
+def stop_at_problems():
+    if problems:
+        sys.exit('\n  - '.join(['Correct in map.json:', *problems]) + '\nNo page was written.')
+
+
 # ----- the files -----
 
 COMMENT_OR_LITERAL = re.compile(r'//[^\n]*|/\*.*?\*/|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"'
@@ -40,8 +46,10 @@ raw = {f: (ROOT / f).read_text() for f in files}
 # Comments and literals become spaces, so every offset stays.
 src = {f: COMMENT_OR_LITERAL.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), t) for f, t in raw.items()}
 crates = sorted({crate(f) for f in files})
-if set(crates) != set(layer):
-    sys.exit(f'Correct in map.json:\n  - crates: add or remove {", ".join(set(crates) ^ set(layer))}.')
+problems += [f'crates: add {c}, with its layer.' for c in crates if c not in layer]
+problems += [f'crates: remove {c}.' for c in layer if c not in crates]
+problems += [f'crates: {c} has the unknown layer {l}.' for c, l in layer.items() if l not in {*ALLOWED, 'tests'}]
+stop_at_problems()
 if deep := [f for f in files if '/src/' in f and f.count('/') > 3]:
     sys.exit(f'{deep}: modules in subfolders are not supported. Extend build.py first.')
 
@@ -195,7 +203,11 @@ production = {f'{short(s)}>{short(t)}' for s in drawn for t in graph[s]}
 cycle_names = {tuple(sorted(map(short, c))) for c in cycles}
 findings, told = [], set()
 for x in config['findings']:
-    (kind, items), = ((k, x[k]) for k in ('edges', 'cycle', 'files', 'crates') if k in x)
+    shown = [k for k in ('edges', 'cycle', 'files', 'crates') if k in x]
+    if len(shown) != 1 or x['group'] not in ('breaks', 'hidden', 'cycles', 'look'):
+        problems.append(f'{x["title"]}: needs a known group, and one of edges, cycle, files or crates.')
+        continue
+    kind, items = shown[0], x[shown[0]]
     gone = {'edges': set(items) - production, 'files': set(items) - by_name.keys(),
             'cycle': set() if tuple(sorted(items)) in cycle_names else {'the cycle'},
             'crates': {i for i in items if not set(i.split('>')) <= set(crates)}}[kind]
@@ -242,8 +254,7 @@ data = {
                 for (s, t, test), names in edges.items()],
     'cycles': cycles, 'crates': config['crates'], 'findings': findings,
 }
-if problems:
-    sys.exit('\n  - '.join(['Correct in map.json:', *problems]) + '\nNo page was written.')
+stop_at_problems()
 
 bad = sum(d == 'rule' for d in deviations.values())
 page = (HERE / 'page.html').read_text()

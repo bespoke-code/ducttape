@@ -20,7 +20,7 @@ findings. `page.html` is the page; do not change it unless the user asks.
 
 2. If it lists something under "Correct in map.json", it wrote no page. Look at
    the code first: a new cycle or a new import against the rule is often better
-   fixed than told. Then correct `map.json` and run it again.
+   fixed than told. Then correct what it names and run it again.
 3. If the user asked for the map, compare the findings with the current code.
    Remove what is fixed, and add only what you confirmed. Open the page and look
    at what you changed.

@@ -1,4 +1,5 @@
-//! The packages put `ducttape` in the PATH as a link to the installed program.
+//! Set-up through a link gives agents the path of the program itself. The
+//! packages put `ducttape` in the PATH as such a link.
 
 // Tests may use the disk in temporary folders.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
