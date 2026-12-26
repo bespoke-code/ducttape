@@ -103,14 +103,14 @@ enum QuitStep {
     Close,
 }
 
-/// `closes`: the window is about to close. `held_back`: macOS wanted to quit
-/// the app. It does not try again, so the app closes the window when the last
-/// photo was exported meanwhile.
-fn quit_step(must_ask: bool, closes: bool, held_back: bool) -> QuitStep {
-    match (must_ask, closes || held_back) {
-        (true, true) => QuitStep::Ask,
-        (false, true) if held_back => QuitStep::Close,
-        _ => QuitStep::Nothing,
+/// What to do when the window is about to close, or when macOS wanted to quit
+/// the app and was `held_back`. macOS does not try again, so the app closes
+/// the window when the last photo was exported meanwhile.
+fn quit_step(must_ask: bool, held_back: bool) -> QuitStep {
+    match (must_ask, held_back) {
+        (true, _) => QuitStep::Ask,
+        (false, true) => QuitStep::Close,
+        (false, false) => QuitStep::Nothing,
     }
 }
 
@@ -731,7 +731,10 @@ impl DucttapeApp {
         #[cfg(not(target_os = "macos"))]
         let held_back = false;
         let closes = ctx.input(|input| input.viewport().close_requested());
-        match quit_step(self.must_ask_to_quit(), closes, held_back) {
+        if !closes && !held_back {
+            return;
+        }
+        match quit_step(self.must_ask_to_quit(), held_back) {
             QuitStep::Nothing => {}
             QuitStep::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             QuitStep::Ask => {
@@ -761,6 +764,7 @@ impl DucttapeApp {
         if count == 0 {
             // An export ended meanwhile.
             self.quit_alert = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         let text = format!("You lose the changes to {count} photo{}.", plural(count));
@@ -801,14 +805,11 @@ mod tests {
 
     #[test]
     fn quitting_asks_only_when_there_is_something_to_lose() {
-        let steps = |must_ask| {
-            [(false, false), (true, false), (false, true), (true, true)]
-                .map(|(closes, held_back)| quit_step(must_ask, closes, held_back))
-        };
-        use QuitStep::{Ask, Close, Nothing};
-        assert_eq!(steps(true), [Nothing, Ask, Ask, Ask]);
-        // A quit that macOS held back does not get lost.
-        assert_eq!(steps(false), [Nothing, Nothing, Close, Close]);
+        for held_back in [false, true] {
+            assert_eq!(quit_step(true, held_back), QuitStep::Ask);
+        }
+        assert_eq!(quit_step(false, false), QuitStep::Nothing);
+        assert_eq!(quit_step(false, true), QuitStep::Close);
     }
 
     /// Whether a control can move, in a frame with each list of events.

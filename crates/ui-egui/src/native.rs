@@ -109,11 +109,17 @@ extern "C-unwind" fn should_terminate(
     _selector: Sel,
     app: &NSApplication,
 ) -> NSApplicationTerminateReply {
+    // An open panel runs inside of a frame, and winit aborts the process when
+    // the app ends inside of a frame. After the panel, the app closes itself.
+    let in_a_frame = app.modalWindow().is_some();
     match QUIT_GUARD.get() {
-        Some(guard) if guard.ask.load(Ordering::Relaxed) => {
+        Some(guard) if in_a_frame || guard.ask.load(Ordering::Relaxed) => {
             guard.asked.store(true, Ordering::Relaxed);
-            // The window cannot come to the front while the app is hidden.
+            // The question comes to the front only in an active app that is
+            // not hidden.
             app.unhide(None);
+            #[allow(deprecated)] // The new one needs macOS 14.
+            app.activateIgnoringOtherApps(true);
             (guard.wake)();
             NSApplicationTerminateReply::TerminateCancel
         }
