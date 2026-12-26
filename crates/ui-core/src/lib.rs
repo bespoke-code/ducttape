@@ -17,6 +17,7 @@ mod agent_setup;
 mod background;
 mod commands;
 mod config_saver;
+mod crop;
 mod document;
 mod drag_and_drop;
 mod edits;

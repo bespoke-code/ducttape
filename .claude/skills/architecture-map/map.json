@@ -52,9 +52,9 @@
     },
     {
       "group": "cycles",
-      "title": "UI core: workbench, edits and previews",
-      "cycle": ["ui-core/edits", "ui-core/previews", "ui-core/workbench"],
-      "text": "`workbench` stores crop mode from `edits` and the caches from `previews`, and both add methods to `Workbench`. They are one unit in three files. The roll with all edits (`document`) and undo (`history`) are outside of it.",
+      "title": "UI core: workbench, crop mode and previews",
+      "cycle": ["ui-core/crop", "ui-core/previews", "ui-core/workbench"],
+      "text": "`workbench` stores crop mode from `crop` and the caches from `previews`, and both add methods to `Workbench`. They are one unit in three files. The roll with all edits (`document`) and undo (`history`) are outside of it.",
       "fix": "Let the previews and crop mode work on a `Document` and a photo instead of the whole workbench."
     },
     {
