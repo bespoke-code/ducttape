@@ -1,211 +1,30 @@
 {
-  "checked": "f09f4a0",
   "crates": {
-    "domain": {
-      "layer": "domain",
-      "label": "Domain",
-      "text": "The model and its rules: roll, scan, edit, homography. It also declares the ports that adapters implement."
-    },
-    "application": {
-      "layer": "application",
-      "label": "Application",
-      "text": "The use cases: load a roll, stitch a panorama, browse folders, plan an import. It reaches the outside only through ports."
-    },
-    "ui-core": {
-      "layer": "ui-core",
-      "label": "UI core",
-      "text": "The state of the screen without any UI framework: selection, edits, background jobs and status."
-    },
-    "vision": {
-      "layer": "driven",
-      "label": "Driven adapter",
-      "text": "Computer vision: finds features, matches them and estimates how two frames line up."
-    },
-    "imaging": {
-      "layer": "driven",
-      "label": "Driven adapter",
-      "text": "Reads and writes image files, blends panoramas on the CPU, and holds some memory and cache helpers."
-    },
-    "storage": {
-      "layer": "driven",
-      "label": "Driven adapter",
-      "text": "Everything else on disk: settings, folders, stored panoramas and system fonts."
-    },
-    "renderer-wgpu": {
-      "layer": "driven",
-      "label": "Driven adapter",
-      "text": "Draws the preview photo on the GPU."
-    },
-    "agent": {
-      "layer": "driving",
-      "label": "Driving adapter",
-      "text": "Lets AI agents work on the open roll. It translates the MCP protocol into requests to the roll port and holds no rules about photos."
-    },
-    "ui-egui": {
-      "layer": "driving",
-      "label": "Driving adapter",
-      "text": "The window, drawn with egui. It shows the workbench state and sends what the user does to the UI core."
-    },
-    "app": {
-      "layer": "app",
-      "label": "App",
-      "text": "The program entry point. It reads the settings, creates the real adapters and connects them. It is the only place that should know every crate."
-    },
-    "testkit": {
-      "layer": "tests",
-      "label": "Test support",
-      "text": "Test doubles for ports and the contract suites that every adapter must pass."
-    },
-    "contract-tests": {
-      "layer": "tests",
-      "label": "Tests",
-      "text": "Runs the contracts and the full pipeline against the real adapters."
-    }
-  },
-  "exceptions": [
-    "storage>application",
-    "ui-egui>renderer-wgpu"
-  ],
-  "test_files": [
-    "ui-core/fixtures"
-  ],
-  "files": {
-    "agent/arguments": "Reads the JSON arguments of a tool call one by one and reports names it does not know.",
-    "agent/bridge": "The MCP server that an agent starts. It speaks JSON-RPC and passes tool calls to the open window.",
-    "agent/endpoint": "The window’s side of the socket: takes one tool call per connection and sends back the answer.",
-    "agent/reply": "Turns the answer of the roll port into text and pictures that an agent can read.",
-    "agent/tools": "Describes each tool to the agent and turns a call into a roll request.",
-    "app/command_link": "Test: set-up through a link gives agents the path of the program.",
-    "app/main": "Starts the program: loads the config, builds each adapter, opens the window and lets agents connect to it.",
-    "app/mcp": "The “ducttape mcp” command: runs the server that an agent starts, and adds ducttape to Claude Code and OpenCode.",
-    "application/agent_setup": "Checks and updates the entry for ducttape in the settings of an agent. Declares the port for those settings.",
-    "application/bundle": "Fits all frame positions together, and the bend of the lens that the film shows.",
-    "application/canvas": "Works out the size of the panorama canvas and where each frame lands on it.",
-    "application/color": "Matches exposure and white balance between overlapping frames.",
-    "application/config": "The values that drive the app, which of them users can change, their text format and the port that saves them.",
-    "application/features": "The feature service: finds the features of the frames and says how two frames lie on each other by them.",
-    "application/files": "Browses folders for the Open and Save panels and checks typed names.",
-    "application/film": "The film service: measures how two frames lie on each other by the film they share.",
-    "application/frames": "The full-size frames of one stitch, decoded in parallel and turned.",
-    "application/import": "Decides which files are scans and in which order they join the roll.",
-    "application/library": "The roll service: loads frames in parallel within the memory limit, exports photos and stores panoramas.",
-    "application/orientation": "The rules for quarter turns and straightening, as the viewer sees the photo.",
-    "application/registration": "The registration service: places every frame by its features or the hand of the user, then moves all of them onto their film.",
-    "application/roll_api": "The port through which agents work on the open roll: its requests, answers and refusals.",
-    "application/stitch_service": "The stitch use case: decode, register, match the colors, plan the canvas and blend.",
-    "contract-tests/agent": "Lets an agent take negatives to finished photos through the real socket, stitcher and files.",
-    "contract-tests/architecture": "Checks which crate may depend on which, and that the inner crates use no framework.",
-    "contract-tests/mod": "The stitcher with the adapters of the app, and scans from files, for the other tests.",
-    "contract-tests/end_to_end": "Stitches generated photos with the real vision and blending code.",
-    "contract-tests/memory_probe": "Example program that measures memory use on a long roll.",
-    "contract-tests/ports": "Runs each contract on the real adapter and on its test double.",
-    "contract-tests/real_scans": "Quality checks on real camera scans, when they are present.",
-    "contract-tests/rough_arrange": "Stitches two real scans of a faint clock, with and without a rough placement, and checks that it is sharp.",
-    "contract-tests/shipped_code": "Checks that the app holds no code that only tests use.",
-    "contract-tests/stitch_files": "Example program that stitches files from the command line.",
-    "domain/change": "Partial changes of edits and metadata, checked against the allowed ranges.",
-    "domain/edit": "Photo edits: negative inversion, crop, flip and rotation, with the pixel math and the histogram.",
-    "domain/levels": "Levels and tone curves: their limits, and how points are set, added, moved and removed.",
-    "domain/error": "The one error type that all layers share.",
-    "domain/features": "Keypoints, descriptors and matches used to align frames.",
-    "domain/format": "The file formats an export can use, and their extensions.",
-    "domain/geometry": "Points, the 3×3 homography that maps one frame onto another, and the distortion of the lens.",
-    "domain/image": "Plain RGBA and grayscale pixel buffers with resize and rotate.",
-    "domain/metadata": "Camera, lens, film and exposure notes for a photo.",
-    "domain/naming": "Names of exported files and folders, and natural name order.",
-    "domain/ports": "The traits that adapters implement: image files, folders, panorama store, JPEG encoder, vision steps, clock and progress.",
-    "domain/quality": "Measures how sharp an image is, so blending can prefer sharp pixels.",
-    "domain/ids": "The stable identifiers of frames and panoramas.",
-    "domain/roll": "The film roll: its name, its frames with their numbers, and the names of its files.",
-    "domain/roll_list": "The list of a roll: which frames form a panorama, which stay single, and their order.",
-    "domain/scan": "A scan that stays on disk and is decoded when needed, plus the shared preview cache.",
-    "domain/stitch": "Stitch options, stages, placements and results.",
-    "imaging/cache": "Creates the temporary cache folder and deletes it on exit or panic.",
-    "imaging/compositor": "Warps the frames onto the canvas and blends their overlaps.",
-    "imaging/jpeg": "Reads the quality setting of a JPEG from its header, and encodes pictures as JPEG in memory.",
-    "imaging/memory": "Reads how much memory the computer has and gives freed memory back to the system.",
-    "imaging/metadata": "Reads and writes photo metadata as EXIF.",
-    "imaging/repository": "Loads and saves image files on disk.",
-    "renderer-wgpu/lib": "The GPU pipeline that draws the preview photo. It uses no egui types.",
-    "storage/agent_socket": "The private socket through which agents on this computer reach the open window.",
-    "storage/agent_tools": "Reads the MCP settings of Claude Code and OpenCode, and runs their commands to change them.",
-    "storage/config_file": "Finds, reads and writes the settings file of this user.",
-    "storage/local_files": "Lists the folders, drives and favorites of this computer.",
-    "storage/panorama_files": "Keeps full-size panoramas in the cache folder and deletes them when unused.",
-    "storage/system_fonts": "Loads the interface font installed on this computer.",
-    "testkit/contracts": "Checks that every adapter of a port must pass.",
-    "testkit/doubles": "In-memory stand-ins for the image, vision and clock ports.",
-    "testkit/fixtures": "Generated test images and features.",
-    "ui-core/agent": "Carries out agent requests on the same workbench and jobs as the user, and asks the user when needed.",
-    "ui-core/agent_door": "The side that agents call on their own threads. It waits for the window and draws the pictures for the agent.",
-    "ui-core/agent_setup": "Finds the agents on this computer and sets them up in the background.",
-    "ui-core/commands": "Says which roll commands can run now, so menus and buttons agree.",
-    "ui-core/config_saver": "Saves changed settings on a background thread.",
-    "ui-core/drag_and_drop": "Decides what a drop in the sidebar does: group frames, add them to a panorama or change the order.",
-    "ui-core/edits": "Applies edits to the selected frame or panorama.",
-    "ui-core/export": "Lists the files of a roll export and writes them.",
-    "ui-core/file_panel": "State of an Open or Save panel: folder, entries, highlight and history.",
-    "ui-core/fixtures": "Shared data for the tests of this crate. Not part of the app.",
-    "ui-core/history": "Undo and redo: compares states of the roll, so every change can be undone, whoever made it.",
-    "ui-core/import": "Adds loaded frames to the roll, one by one or all at once.",
-    "ui-core/jobs": "Runs imports, stitches, previews and exports on worker threads and reports back.",
-    "ui-core/metadata": "Reads and changes the metadata of frames and panoramas.",
-    "ui-core/previews": "Prepares and caches the image on the canvas, the crop preview and the histogram.",
-    "ui-core/stitching": "Stitch jobs, their results and rough placements.",
-    "ui-core/view": "Simple read-only rows and status values that a UI draws.",
-    "ui-core/workbench": "The central state: one roll with its selection, edits, results and status.",
-    "ui-egui/agent": "The agent button with recent actions and Pause, and the alerts for what the user decides.",
-    "ui-egui/app": "The main window: owns all UI state and lays out the panels each frame.",
-    "ui-egui/arrange": "The Rough Arrange window, where the user places frames by hand.",
-    "ui-egui/canvas": "Shows the photo with zoom, pan and overlays.",
-    "ui-egui/command": "All menu, toolbar and shortcut commands, and what each one does.",
-    "ui-egui/crop": "Crop mode: toolbar, straighten slider and selection.",
-    "ui-egui/curve_editor": "The tone curve editor.",
-    "ui-egui/dialog": "Draws the built-in Open and Save panels, used on Linux.",
-    "ui-egui/export_sheet": "The export sheet and the sheet that asks before files are replaced.",
-    "ui-egui/histogram": "Draws the histogram.",
-    "ui-egui/icons": "Toolbar icons drawn as vector strokes.",
-    "ui-egui/inspector": "The right panel with the Adjust, Info and Stitch tabs.",
-    "ui-egui/menu": "The macOS menu bar.",
-    "ui-egui/native": "macOS system file panels and the unified title bar.",
-    "ui-egui/settings": "The Settings window: memory and agents, and the handle that saves changes.",
-    "ui-egui/sheet": "The shared card, title and buttons that sheets, alerts and small windows are drawn with.",
-    "ui-egui/sidebar": "The list of panoramas and frames, with drag and drop.",
-    "ui-egui/style": "Colors, fonts and spacing in light and dark.",
-    "ui-egui/toolbar": "The toolbar with the roll title, status and tool buttons.",
-    "ui-egui/widgets": "Small controls that the panels share.",
-    "vision/homography": "Finds the transform between two frames with RANSAC, ignoring wrong matches.",
-    "vision/matcher": "Pairs up similar features of two frames.",
-    "vision/patches": "Lines up two frames by the film grain in their overlap, from a rough placement.",
-    "vision/sift": "Finds distinctive points in a photo with the SIFT method."
+    "domain": {"layer": "domain", "label": "Domain", "text": "The model and its rules: roll, scan, edit, homography. It also declares the ports that adapters implement."},
+    "application": {"layer": "application", "label": "Application", "text": "The use cases: load a roll, stitch a panorama, browse folders, plan an import. It reaches the outside only through ports."},
+    "ui-core": {"layer": "ui-core", "label": "UI core", "text": "The state of the screen without any UI framework: selection, edits, background jobs and status."},
+    "vision": {"layer": "driven", "label": "Driven adapter", "text": "Computer vision: finds features, matches them and estimates how two frames line up."},
+    "imaging": {"layer": "driven", "label": "Driven adapter", "text": "Reads and writes image files, blends panoramas on the CPU, and holds some memory and cache helpers."},
+    "storage": {"layer": "driven", "label": "Driven adapter", "text": "Everything else on disk: settings, folders, stored panoramas and system fonts."},
+    "renderer-wgpu": {"layer": "driven", "label": "Driven adapter", "text": "Draws the preview photo on the GPU."},
+    "agent": {"layer": "driving", "label": "Driving adapter", "text": "Lets AI agents work on the open roll. It translates the MCP protocol into requests to the roll port and holds no rules about photos."},
+    "ui-egui": {"layer": "driving", "label": "Driving adapter", "text": "The window, drawn with egui. It shows the workbench state and sends what the user does to the UI core."},
+    "app": {"layer": "app", "label": "App", "text": "The program entry point. It reads the settings, creates the real adapters and connects them. It is the only place that should know every crate."},
+    "testkit": {"layer": "tests", "label": "Test support", "text": "Test doubles for ports and the contract suites that every adapter must pass."},
+    "contract-tests": {"layer": "tests", "label": "Tests", "text": "Runs the contracts and the full pipeline against the real adapters."}
   },
   "findings": [
     {
       "group": "hidden",
       "title": "Export rules live in the UI core",
-      "files": [
-        "ui-core/export",
-        "ui-core/jobs",
-        "application/library",
-        "domain/ports"
-      ],
-      "text": "[[ui-core/export|service.repository().exists]] and [[ui-core/jobs|.repository()]] call the image port directly through `RollService::repository()`. The export sequence (check for existing files, create the folder, develop, write) is a use case, but it sits in `ui-core`, so any other entry point needs the UI core. The agent feature does: its export goes through the same jobs.",
+      "files": ["ui-core/export", "ui-core/jobs", "application/library", "domain/ports"],
+      "text": "`ui-core/export.rs` and `ui-core/jobs.rs` call the image port directly through `RollService::repository()`. The export sequence (check for existing files, create the folder, develop, write) is a use case, but it sits in `ui-core`, so any other entry point needs the UI core. The agent feature does: its export goes through the same jobs.",
       "fix": "Move the sequence into the application crate and make `repository()` private to it."
     },
     {
       "group": "hidden",
       "title": "Five ports have no contract tests",
-      "files": [
-        "domain/ports",
-        "application/config",
-        "application/agent_setup",
-        "testkit/contracts",
-        "storage/panorama_files",
-        "storage/local_files",
-        "storage/config_file",
-        "storage/agent_tools",
-        "imaging/jpeg"
-      ],
+      "files": ["domain/ports", "application/config", "application/agent_setup", "testkit/contracts", "storage/panorama_files", "storage/local_files", "storage/config_file", "storage/agent_tools", "imaging/jpeg"],
       "tests": true,
       "text": "The contract suites do not cover `FileRepository`, `PanoramaStore`, `ConfigStore`, `PhotoEncoder` or `AgentRegistry`. `PanoramaFile` in storage is a second `ImageRepository`, but it never runs the contract of that port.",
       "fix": "Add the missing suites and run them against storage and imaging."
@@ -213,142 +32,85 @@
     {
       "group": "hidden",
       "title": "The image port does two jobs",
-      "files": [
-        "domain/ports",
-        "imaging/repository",
-        "application/import",
-        "application/files"
-      ],
+      "files": ["domain/ports", "imaging/repository", "application/import", "application/files"],
       "text": "`ImageRepository` decodes images and also lists and creates folders, which `FileRepository` does too. Its defaults hide gaps: an adapter that does not implement `create_folder` reports success and creates nothing.",
       "fix": "Keep folder work in `FileRepository` and make the remaining methods required."
     },
     {
       "group": "hidden",
       "title": "File paths can be damaged",
-      "files": [
-        "domain/roll",
-        "application/import",
-        "ui-core/jobs",
-        "imaging/repository"
-      ],
+      "files": ["domain/roll", "application/import", "ui-core/jobs", "imaging/repository"],
       "text": "`ImageLocator` stores a path as text with a lossy conversion (`domain/roll.rs`). On Linux, a file name that is not valid UTF-8 changes, so the file can no longer be opened. The domain calls the locator opaque, but the domain and `application/import.rs` both parse it as a path.",
       "fix": "Store a `PathBuf`, or let the adapter create locators and answer questions about them."
     },
     {
       "group": "cycles",
       "title": "Domain: three files",
-      "cycle": [
-        "domain/ports",
-        "domain/roll",
-        "domain/scan"
-      ],
+      "cycle": ["domain/ports", "domain/roll", "domain/scan"],
       "text": "`ports`, `roll` and `scan` need each other. The cause is small: `ImageLocator` is defined in `roll.rs`, which itself imports `ports` and `scan`.",
       "fix": "Move `ImageLocator` to a file of its own. That breaks the whole cycle."
     },
     {
       "group": "cycles",
       "title": "UI core: workbench and six parts",
-      "cycle": [
-        "ui-core/edits",
-        "ui-core/history",
-        "ui-core/import",
-        "ui-core/metadata",
-        "ui-core/previews",
-        "ui-core/stitching",
-        "ui-core/workbench"
-      ],
+      "cycle": ["ui-core/edits", "ui-core/history", "ui-core/import", "ui-core/metadata", "ui-core/previews", "ui-core/stitching", "ui-core/workbench"],
       "text": "`workbench` stores types from `edits`, `history`, `import`, `metadata`, `previews` and `stitching`, and each of those adds methods to `Workbench`. They are one unit in seven files, and each can touch all of its state. `history` must know all of it, because it saves and restores the state for undo.",
       "fix": "Give preview caches and panorama work their own types with their own methods."
     },
     {
       "group": "cycles",
       "title": "Window: seven files around one struct",
-      "cycle": [
-        "ui-egui/app",
-        "ui-egui/arrange",
-        "ui-egui/canvas",
-        "ui-egui/command",
-        "ui-egui/crop",
-        "ui-egui/inspector",
-        "ui-egui/menu"
-      ],
-      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `app.rs` imports {imports ui-egui/app} files, more than any other file of the window. `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar`, `dialog` and `export_sheet` avoid this: they return what the user asked for.",
+      "cycle": ["ui-egui/app", "ui-egui/arrange", "ui-egui/canvas", "ui-egui/command", "ui-egui/crop", "ui-egui/inspector", "ui-egui/menu"],
+      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar`, `dialog` and `export_sheet` avoid this: they return what the user asked for.",
       "fix": "Let the inspector, crop, canvas and agent return actions, as the sidebar does."
     },
     {
       "group": "look",
       "title": "Ports live in two crates",
-      "edges": [
-        "storage/config_file>application/config",
-        "storage/agent_tools>application/agent_setup"
-      ],
-      "text": "`ConfigStore` ([[application/config|pub trait ConfigStore]]) and `AgentRegistry` ([[application/agent_setup|pub trait AgentRegistry]]) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate. The architecture test accepts this, but the rule in `domain/lib.rs` does not name it. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
+      "edges": ["storage/config_file>application/config", "storage/agent_tools>application/agent_setup"],
+      "text": "`ConfigStore` (`application/config.rs`) and `AgentRegistry` (`application/agent_setup.rs`) are declared in the application crate, while every other port that an adapter implements is in `domain/ports.rs`. So storage depends on the application crate. The architecture test accepts this, but the rule in `domain/lib.rs` does not name it. `ConfigStore` also only saves: `main.rs` loads through the concrete `ConfigFile`.",
       "fix": "Settings and set-up are not film rules, so their ports fit in the application crate. Change the rule in `domain/lib.rs` to allow application ports, and add the agent crate to its drawing. Let `ConfigStore` load too."
     },
     {
       "group": "look",
       "title": "Agent use cases live in the UI core",
-      "files": [
-        "application/roll_api",
-        "ui-core/agent",
-        "ui-core/agent_door",
-        "ui-core/workbench",
-        "ui-core/jobs",
-        "agent/endpoint",
-        "agent/tools"
-      ],
+      "files": ["application/roll_api", "ui-core/agent", "ui-core/agent_door", "ui-core/workbench", "ui-core/jobs", "agent/endpoint", "agent/tools"],
       "text": "The port `RollApi` is in the application crate, but `ui-core` implements it, in `agent` and `agent_door`. The code comments give the reason: agents and the user share one workbench, so one set of rules applies. The price is that rules such as which export is allowed, and the drawing of contact sheets, sit in the UI core, and agents cannot work without a window. The agent crate itself is clean: it reaches the roll only through the port.",
       "fix": "Fine while agents need the open window. If they should work without it, move the roll state and its rules to the application crate first."
     },
     {
       "group": "look",
       "title": "The domain holds a cache and loads files",
-      "files": [
-        "domain/scan",
-        "domain/ports",
-        "application/library"
-      ],
+      "files": ["domain/scan", "domain/ports", "application/library"],
       "text": "A `Scan` keeps an `ImageRepository` and decodes from disk when asked. The preview cache, with its locks and byte limit, is also in the domain. It works through a port, but a domain value can block on a slow drive.",
       "fix": "Move the cache and the on-demand loading to the application crate if the domain should stay pure."
     },
     {
       "group": "look",
       "title": "The imaging crate has unrelated helpers",
-      "files": [
-        "imaging/memory",
-        "imaging/cache",
-        "app/main"
-      ],
+      "files": ["imaging/memory", "imaging/cache", "app/main"],
       "text": "Physical memory, allocator cleanup and the cache folder are operating system work, not image work.",
       "fix": "Move them to storage or a small platform crate."
     },
     {
       "group": "look",
       "title": "The window calls the renderer directly",
-      "edges": [
-        "ui-egui/app>renderer-wgpu/lib",
-        "ui-egui/canvas>renderer-wgpu/lib"
-      ],
+      "edges": ["ui-egui/app>renderer-wgpu/lib", "ui-egui/canvas>renderer-wgpu/lib"],
       "text": "This is adapter to adapter. The crate documentation describes it as intended, the architecture test accepts it, and the renderer has no egui types.",
       "fix": "No change needed."
     },
     {
       "group": "look",
       "title": "The system clock is in the application crate",
-      "files": [
-        "application/stitch_service"
-      ],
-      "text": "`SystemClock` implements the `Clock` port at [[application/stitch_service|pub struct SystemClock]], so an adapter sits beside its use case.",
+      "files": ["application/stitch_service"],
+      "text": "`SystemClock` implements the `Clock` port at `application/stitch_service.rs`, so an adapter sits beside its use case.",
       "fix": "Move it out with the platform helpers."
     },
     {
       "group": "look",
       "title": "The window skips layers",
-      "crates": [
-        "ui-egui>domain",
-        "ui-egui>application"
-      ],
-      "text": "`ui-egui` imports domain files {ui-egui>domain} times and application files {ui-egui>application} times, and files of the UI core {ui-egui>ui-core} times. These imports point inward, so they do no harm to the domain, but the written rule sends the UI through the UI core.",
+      "crates": ["ui-egui>domain", "ui-egui>application"],
+      "text": "`ui-egui` imports files of the domain and the application crate, not only of the UI core. These imports point inward, so they do no harm to the domain, but the written rule sends the UI through the UI core.",
       "fix": "Allow it in the rule, or re-export what the window needs from `ui-core`, as it already does for `PanoramaId`."
     }
   ]

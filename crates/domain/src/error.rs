@@ -1,3 +1,5 @@
+//! The one error type that all layers share.
+
 use thiserror::Error;
 
 pub type CoreResult<T> = Result<T, CoreError>;

@@ -1,3 +1,5 @@
+//! Example: stitches files from the command line.
+
 #[path = "../tests/common/mod.rs"]
 mod common;
 
