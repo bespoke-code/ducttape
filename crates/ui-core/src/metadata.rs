@@ -1,6 +1,6 @@
 //! Descriptive metadata of frames and panoramas.
 
-use stitch_domain::{ImageId, PhotoMetadata, RollItem};
+use stitch_domain::{PhotoMetadata, RollItem};
 
 use crate::workbench::{plural, Workbench};
 
@@ -31,21 +31,9 @@ impl Gear {
 }
 
 impl Workbench {
-    /// Descriptive metadata for one frame.
-    pub(crate) fn image_metadata(&self, id: ImageId) -> PhotoMetadata {
-        self.metadata.get(&id).cloned().unwrap_or_default()
-    }
-
     /// The metadata of a photo, on the canvas or not.
-    pub fn photo_metadata(&self, photo: RollItem) -> PhotoMetadata {
-        match photo {
-            RollItem::Panorama(id) => self
-                .work
-                .get(&id)
-                .map(|work| work.metadata.clone())
-                .unwrap_or_default(),
-            RollItem::Single(id) => self.image_metadata(id),
-        }
+    pub fn photo_metadata(&self, photo: impl Into<RollItem>) -> PhotoMetadata {
+        self.photo(photo.into()).metadata
     }
 
     /// Metadata for the current preview: the panorama or the selected frame.
@@ -55,29 +43,17 @@ impl Workbench {
             .unwrap_or_default()
     }
 
-    pub(crate) fn update_image_metadata(&mut self, id: ImageId, metadata: PhotoMetadata) {
-        if self.roll.get(id).is_none() {
+    /// Changes the metadata of a photo, on the canvas or not.
+    pub fn update_photo_metadata(&mut self, photo: impl Into<RollItem>, metadata: PhotoMetadata) {
+        let photo = photo.into();
+        if !self.roll.has(photo) {
             return;
         }
         let metadata = metadata.bounded();
-        if let Some(previous) = self.metadata.insert(id, metadata.clone()) {
-            self.remember_gear(&previous, &metadata);
-        }
-    }
-
-    /// Changes the metadata of a photo, on the canvas or not.
-    pub fn update_photo_metadata(&mut self, photo: RollItem, metadata: PhotoMetadata) {
-        match photo {
-            RollItem::Panorama(id) => {
-                let metadata = metadata.bounded();
-                let Some(work) = self.work.get_mut(&id) else {
-                    return;
-                };
-                let previous = std::mem::replace(&mut work.metadata, metadata.clone());
-                self.remember_gear(&previous, &metadata);
-            }
-            RollItem::Single(id) => self.update_image_metadata(id, metadata),
-        }
+        let now = self.photo(photo);
+        let stored = &mut self.photos.entry(photo).or_insert(now).metadata;
+        let previous = std::mem::replace(stored, metadata.clone());
+        self.remember_gear(&previous, &metadata);
     }
 
     pub fn update_current_metadata(&mut self, metadata: PhotoMetadata) {
@@ -94,20 +70,7 @@ impl Workbench {
     pub fn apply_metadata_to_all(&mut self, metadata: PhotoMetadata) {
         let metadata = metadata.bounded();
         self.gear = Gear::of(&metadata);
-        let mut changed = false;
-        for image in self.roll.images() {
-            if self.metadata.get(&image.id) != Some(&metadata) {
-                self.metadata.insert(image.id, metadata.clone());
-                changed = true;
-            }
-        }
-        for work in self.work.values_mut() {
-            if work.result.is_some() && work.metadata != metadata {
-                work.metadata = metadata.clone();
-                changed = true;
-            }
-        }
-        if changed {
+        if self.change_all(|photo| photo.metadata = metadata.clone()) {
             self.notify(format!(
                 "Applied metadata to {} photo{}.",
                 self.roll.len(),
@@ -165,8 +128,8 @@ mod tests {
         for id in old {
             workbench.remove_image(id).unwrap();
         }
-        assert_eq!(workbench.edits(new[0]), EditSettings::default());
-        assert_eq!(workbench.image_metadata(new[0]).camera, "Nikon FM2");
+        assert_eq!(workbench.photo_edits(new[0]), EditSettings::default());
+        assert_eq!(workbench.photo_metadata(new[0]).camera, "Nikon FM2");
 
         stitch(&mut workbench, small_panorama());
         assert_eq!(workbench.current_edits(), EditSettings::default());
@@ -174,6 +137,44 @@ mod tests {
         assert_eq!(metadata.camera, "Nikon FM2");
         assert_eq!(metadata.lens, "Nikkor 50mm f/1.8");
         assert!(metadata.film.is_empty());
+    }
+
+    #[test]
+    fn a_panorama_keeps_what_it_got_before_its_first_stitch() {
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo_with(2), 2);
+        let ids = frame_ids(&workbench);
+        let with_camera = PhotoMetadata {
+            camera: "Nikon FM2".to_owned(),
+            ..PhotoMetadata::default()
+        };
+        workbench.update_photo_metadata(ids[0], with_camera.clone());
+        workbench.update_photo_edits(
+            ids[0],
+            EditSettings {
+                invert: true,
+                rotation: 90.0,
+                ..EditSettings::default()
+            },
+        );
+        let panorama = workbench.group_frames(&ids).unwrap();
+        assert_eq!(workbench.photo_metadata(panorama), with_camera);
+
+        let described = PhotoMetadata {
+            film: "Portra 400".to_owned(),
+            ..with_camera
+        };
+        let edited = EditSettings {
+            invert: true,
+            exposure: 0.5,
+            ..EditSettings::default()
+        };
+        workbench.update_photo_metadata(panorama, described.clone());
+        workbench.update_photo_edits(panorama, edited.clone());
+        stitch(&mut workbench, small_panorama());
+        assert_eq!(workbench.photo_metadata(panorama), described);
+        assert_eq!(workbench.photo_edits(panorama), edited);
+        assert_eq!(workbench.photo_metadata(ids[0]).film, "");
     }
 
     #[test]
@@ -187,7 +188,7 @@ mod tests {
             film: "Kodak Portra 400".to_owned(),
             ..PhotoMetadata::default()
         };
-        workbench.update_image_metadata(id, metadata.clone());
+        workbench.update_photo_metadata(id, metadata.clone());
         stitch(
             &mut workbench,
             StitchResult {
@@ -218,7 +219,7 @@ mod tests {
         };
         workbench.apply_metadata_to_all(metadata.clone());
         for image in workbench.roll().images() {
-            assert_eq!(workbench.image_metadata(image.id), metadata);
+            assert_eq!(workbench.photo_metadata(image.id), metadata);
         }
 
         stitch(&mut workbench, small_panorama());
@@ -242,7 +243,7 @@ mod tests {
             ..PhotoMetadata::default()
         };
         workbench.apply_metadata_to_all(film("Kodak Portra 400"));
-        workbench.update_image_metadata(ids[0], film("Kodak Ektar 100"));
+        workbench.update_photo_metadata(ids[0], film("Kodak Ektar 100"));
         stitch(&mut workbench, small_panorama());
         assert_eq!(workbench.current_metadata(), film("Kodak Ektar 100"));
 

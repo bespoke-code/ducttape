@@ -1,9 +1,11 @@
 //! Edits of frames and panoramas.
 
 use stitch_domain::{
-    CropDrag, CropHandle, CropSelection, EditSettings, Homography, ImageId, RollItem,
+    CropDrag, CropHandle, CropSelection, EditSettings, Homography, ImageId, Panorama, PanoramaId,
+    RollItem,
 };
 
+use crate::photo::Photo;
 use crate::workbench::{plural, Workbench};
 
 /// A frame, its reference frame and its rough placement relative to it.
@@ -49,28 +51,42 @@ impl CropSession {
 }
 
 impl Workbench {
-    pub fn set_monochrome(&mut self, frames: &[ImageId], monochrome: bool) {
-        for id in frames {
-            let mut settings = self.edits(*id);
-            settings.monochrome = monochrome;
-            self.update_edits(*id, settings);
+    /// The edits and metadata of a photo. A panorama that nobody changed or
+    /// stitched yet looks like its first frame.
+    pub(crate) fn photo(&self, photo: RollItem) -> Photo {
+        if let Some(photo) = self.photos.get(&photo) {
+            return photo.clone();
+        }
+        match photo {
+            RollItem::Panorama(id) => self.first_look(id),
+            RollItem::Single(_) => Photo::default(),
         }
     }
 
-    pub fn edits(&self, id: ImageId) -> EditSettings {
-        self.edits.get(&id).cloned().unwrap_or_default()
+    /// The first frame of a panorama without its geometry, which fits only
+    /// the pixels of that frame.
+    pub(crate) fn first_look(&self, id: PanoramaId) -> Photo {
+        let frames = self.roll.panorama(id).map(Panorama::frames);
+        let Some(first) = frames.and_then(|frames| frames.first()) else {
+            return Photo::default();
+        };
+        let mut look = self.photo((*first).into());
+        look.edits.crop = None;
+        look.edits.rotation = 0.0;
+        look
+    }
+
+    pub fn set_monochrome(&mut self, frames: &[ImageId], monochrome: bool) {
+        for id in frames {
+            let mut settings = self.photo_edits(*id);
+            settings.monochrome = monochrome;
+            self.update_photo_edits(*id, settings);
+        }
     }
 
     /// The edits of a photo, on the canvas or not.
-    pub fn photo_edits(&self, photo: RollItem) -> EditSettings {
-        match photo {
-            RollItem::Panorama(id) => self
-                .work
-                .get(&id)
-                .map(|work| work.edits.clone())
-                .unwrap_or_default(),
-            RollItem::Single(id) => self.edits(id),
-        }
+    pub fn photo_edits(&self, photo: impl Into<RollItem>) -> EditSettings {
+        self.photo(photo.into()).edits
     }
 
     pub fn current_edits(&self) -> EditSettings {
@@ -90,16 +106,13 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn update_edits(&mut self, id: ImageId, settings: EditSettings) {
-        self.update_photo_edits(RollItem::Single(id), settings);
-    }
-
     /// Changes the edits of a photo, on the canvas or not.
     ///
     /// The crop is in rotated pixel coordinates and would select an unrelated
     /// region after the rotation changes, so the old crop turns with the
     /// photo. In crop mode the selection turns too.
-    pub fn update_photo_edits(&mut self, photo: RollItem, settings: EditSettings) {
+    pub fn update_photo_edits(&mut self, photo: impl Into<RollItem>, settings: EditSettings) {
+        let photo = photo.into();
         let mut settings = settings.sanitized();
         let before = self.photo_edits(photo);
         let turned = before.rotation != settings.rotation;
@@ -128,16 +141,11 @@ impl Workbench {
     }
 
     fn store_edits(&mut self, photo: RollItem, settings: EditSettings) {
-        let edits = match photo {
-            RollItem::Panorama(id) => self.work.get_mut(&id).map(|work| &mut work.edits),
-            RollItem::Single(id) if self.roll.get(id).is_some() => {
-                Some(self.edits.entry(id).or_default())
-            }
-            RollItem::Single(_) => None,
-        };
-        let Some(edits) = edits.filter(|edits| **edits != settings) else {
+        let now = self.photo(photo);
+        if !self.roll.has(photo) || now.edits == settings {
             return;
-        };
+        }
+        let edits = &mut self.photos.entry(photo).or_insert(now).edits;
         let rotation = settings.rotation;
         let before = std::mem::replace(edits, settings).rotation;
         if let RollItem::Single(id) = photo {
@@ -266,30 +274,10 @@ impl Workbench {
     /// and color settings.
     pub fn apply_edits_to_all(&mut self, settings: EditSettings) {
         let settings = settings.sanitized();
-        let mut changed = false;
-        for image in self.roll.images() {
-            let current = self.edits.entry(image.id).or_default();
-            let target = settings.clone().with_geometry_of(current);
-            if *current != target {
-                *current = target;
-                changed = true;
-            }
-        }
-        let mut panoramas = 0;
-        for work in self.work.values_mut() {
-            if work.result.is_none() {
-                continue;
-            }
-            panoramas += 1;
-            let target = settings.clone().with_geometry_of(&work.edits);
-            if work.edits != target {
-                work.edits = target;
-                changed = true;
-            }
-        }
-        if changed {
+        if self.change_all(|photo| photo.edits = settings.clone().with_geometry_of(&photo.edits)) {
             self.bump_revision();
-            let panoramas = match panoramas {
+            let stitches = self.stitches.values();
+            let panoramas = match stitches.filter(|stitch| stitch.result.is_some()).count() {
                 0 => String::new(),
                 1 => " and 1 panorama".to_owned(),
                 count => format!(" and {count} panoramas"),
@@ -301,6 +289,22 @@ impl Workbench {
                 panoramas
             ));
         }
+    }
+
+    /// Changes every photo that has a picture: frames and stitched
+    /// panoramas. Returns true when one is different then.
+    pub(crate) fn change_all(&mut self, change: impl Fn(&mut Photo)) -> bool {
+        let mut changed = false;
+        for (id, photo) in &mut self.photos {
+            let stitched = |id| self.stitches.get(&id).is_some_and(|it| it.result.is_some());
+            if matches!(*id, RollItem::Panorama(id) if !stitched(id)) {
+                continue;
+            }
+            let before = photo.clone();
+            change(photo);
+            changed |= *photo != before;
+        }
+        changed
     }
 
     pub fn reset_current_edits(&mut self) {
@@ -394,7 +398,7 @@ mod tests {
     #[test]
     fn copy_to_all_keeps_the_flips_of_each_photo() {
         let (mut workbench, id) = workbench_with_frame("flipped.png", patterned_image(30, 20));
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 flip_horizontal: true,
@@ -406,7 +410,7 @@ mod tests {
             flip_vertical: true,
             ..EditSettings::default()
         });
-        let edits = workbench.edits(id);
+        let edits = workbench.photo_edits(id);
         assert!(edits.invert && edits.flip_horizontal && !edits.flip_vertical);
         assert_eq!(workbench.oriented_size(), Some((30, 20)));
     }
@@ -423,7 +427,7 @@ mod tests {
         };
         workbench.apply_edits_to_all(edits.clone());
         for image in workbench.roll().images() {
-            assert_eq!(workbench.edits(image.id), edits);
+            assert_eq!(workbench.photo_edits(image.id), edits);
         }
     }
 
@@ -456,8 +460,8 @@ mod tests {
         assert!(panorama.invert);
         assert!(panorama.crop.is_none());
         for image in workbench.roll().images() {
-            assert!(workbench.edits(image.id).invert);
-            assert!(workbench.edits(image.id).crop.is_none());
+            assert!(workbench.photo_edits(image.id).invert);
+            assert!(workbench.photo_edits(image.id).crop.is_none());
         }
     }
 
@@ -474,7 +478,7 @@ mod tests {
             width: 10,
             height: 8,
         };
-        workbench.update_edits(
+        workbench.update_photo_edits(
             second,
             EditSettings {
                 crop: Some(own_crop),
@@ -491,10 +495,10 @@ mod tests {
             }),
             ..EditSettings::default()
         });
-        assert!(workbench.edits(first).invert);
-        assert_eq!(workbench.edits(first).crop, None);
-        assert!(workbench.edits(second).invert);
-        assert_eq!(workbench.edits(second).crop, Some(own_crop));
+        assert!(workbench.photo_edits(first).invert);
+        assert_eq!(workbench.photo_edits(first).crop, None);
+        assert!(workbench.photo_edits(second).invert);
+        assert_eq!(workbench.photo_edits(second).crop, Some(own_crop));
     }
 
     #[test]
@@ -504,14 +508,14 @@ mod tests {
         add(&mut workbench, &repo, 2);
         let first = workbench.roll().images()[0].id;
         let second = workbench.roll().images()[1].id;
-        workbench.update_edits(
+        workbench.update_photo_edits(
             first,
             EditSettings {
                 rotation: 90.0,
                 ..EditSettings::default()
             },
         );
-        workbench.update_edits(
+        workbench.update_photo_edits(
             second,
             EditSettings {
                 rotation: 180.0,
@@ -523,10 +527,10 @@ mod tests {
             rotation: 45.0,
             ..EditSettings::default()
         });
-        assert!(workbench.edits(first).invert);
-        assert!(workbench.edits(second).invert);
-        assert_eq!(workbench.edits(first).rotation, 90.0);
-        assert_eq!(workbench.edits(second).rotation, 180.0);
+        assert!(workbench.photo_edits(first).invert);
+        assert!(workbench.photo_edits(second).invert);
+        assert_eq!(workbench.photo_edits(first).rotation, 90.0);
+        assert_eq!(workbench.photo_edits(second).rotation, 180.0);
     }
 
     #[test]
@@ -1107,9 +1111,9 @@ mod tests {
         workbench.remove_image(id).unwrap();
         assert!(workbench.follow_crop());
         assert!(!workbench.is_cropping());
-        assert!(!workbench.edits.contains_key(&id));
+        assert!(!workbench.photos.contains_key(&id.into()));
         workbench.update_photo_edits(RollItem::Single(id), cropped());
-        assert!(!workbench.edits.contains_key(&id));
+        assert!(!workbench.photos.contains_key(&id.into()));
 
         // An ungrouped panorama leaves the canvas to a frame.
         let (mut workbench, photos) = roll_with_panorama();
@@ -1119,7 +1123,7 @@ mod tests {
         let shown = workbench.current_edits();
         assert!(workbench.follow_crop());
         assert!(workbench.is_cropping());
-        assert!(workbench.work.is_empty());
+        assert!(workbench.stitches.is_empty());
         assert_eq!(workbench.current_edits(), shown);
     }
 
@@ -1194,7 +1198,7 @@ mod tests {
         workbench.select_image(ids[0]).unwrap();
         workbench.begin_crop();
         turn_to(&mut workbench, 5.0);
-        workbench.update_edits(ids[1], turned.clone());
+        workbench.update_photo_edits(ids[1], turned.clone());
         workbench.remove_image(ids[2]).unwrap();
         workbench.cancel_crop();
         assert_eq!(placed(&workbench), [ids[3]]);
@@ -1203,7 +1207,7 @@ mod tests {
         workbench.select_image(ids[3]).unwrap();
         workbench.begin_crop();
         turn_to(&mut workbench, 5.0);
-        workbench.update_edits(ids[0], turned);
+        workbench.update_photo_edits(ids[0], turned);
         workbench.cancel_crop();
         assert!(placed(&workbench).is_empty());
     }
@@ -1256,7 +1260,7 @@ mod tests {
         assert_eq!(workbench.shown_photo(), Some(RollItem::Single(ids[3])));
         assert_eq!(workbench.current_edits(), shown);
         assert!(workbench.current_metadata().film.is_empty());
-        assert!(!workbench.edits(ids[0]).invert);
+        assert!(!workbench.photo_edits(ids[0]).invert);
     }
 
     #[test]

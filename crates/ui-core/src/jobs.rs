@@ -1113,7 +1113,7 @@ mod tests {
         rig.frames(&["image-0.png"]);
         let id = frame_ids(&rig.workbench)[0];
         let photo = RollItem::Single(id);
-        rig.workbench.update_edits(
+        rig.workbench.update_photo_edits(
             id,
             EditSettings {
                 invert: true,
@@ -1301,7 +1301,7 @@ mod tests {
         );
         let saved = repo.saved.lock().unwrap();
         assert_eq!(saved[1].1.pixel(0, 0)[0], 1, "the photo is not inverted");
-        assert!(rig.workbench.edits(ids[1]).invert);
+        assert!(rig.workbench.photo_edits(ids[1]).invert);
     }
 
     #[test]
@@ -1357,7 +1357,7 @@ mod tests {
         let ids = frame_ids(&rig.workbench);
         let photo = RollItem::Single(ids[0]);
         rig.workbench.select_image(ids[1]).unwrap();
-        rig.workbench.update_edits(
+        rig.workbench.update_photo_edits(
             ids[0],
             EditSettings {
                 invert: true,
@@ -1377,7 +1377,8 @@ mod tests {
         assert_eq!(rig.workbench.unexported_photos(), 0);
 
         // The panel asked only about the name that the user typed.
-        rig.workbench.update_edits(ids[0], EditSettings::default());
+        rig.workbench
+            .update_photo_edits(ids[0], EditSettings::default());
         export(&mut rig, "/prints/frame");
         assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
         assert_eq!(rig.saved().len(), 1, "the file stays as it is");

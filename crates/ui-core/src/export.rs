@@ -58,11 +58,15 @@ impl ExportJob {
     /// full size. Tells `written` how many are done and returns the total.
     pub fn run(&self, service: &RollService, written: &dyn Fn(usize)) -> CoreResult<usize> {
         for (index, file) in self.files.iter().enumerate() {
-            let developed = file.version.edits.develop(file.scan.decode()?.as_ref());
+            let developed = file
+                .version
+                .photo
+                .edits
+                .develop(file.scan.decode()?.as_ref());
             service.export_with_metadata_and_options(
                 &file.locator,
                 &developed,
-                Some(&file.version.metadata),
+                Some(&file.version.photo.metadata),
                 &self.options,
             )?;
             written(index + 1);
@@ -141,14 +145,10 @@ impl Workbench {
     /// The photo as an export would write it now. `None` for a panorama that
     /// is not stitched.
     fn version(&self, photo: RollItem) -> Option<PhotoVersion> {
-        let stitch = match photo {
-            RollItem::Panorama(id) => Some(self.panorama_result(id)?.thumbnail.clone()),
-            RollItem::Single(_) => None,
-        };
+        let (_, thumbnail) = self.picture(photo)?;
         Some(PhotoVersion {
-            edits: self.photo_edits(photo),
-            metadata: self.photo_metadata(photo),
-            stitch,
+            photo: self.photo(photo),
+            thumbnail: thumbnail.clone(),
         })
     }
 
@@ -371,12 +371,12 @@ mod tests {
             invert: true,
             ..EditSettings::default()
         };
-        workbench.update_edits(ids[2], invert.clone());
+        workbench.update_photo_edits(ids[2], invert.clone());
         assert_eq!(workbench.unexported_photos(), 1);
-        workbench.update_edits(ids[2], EditSettings::default());
+        workbench.update_photo_edits(ids[2], EditSettings::default());
         assert_eq!(workbench.unexported_photos(), 0, "nothing is left to lose");
 
-        workbench.update_edits(ids[2], invert);
+        workbench.update_photo_edits(ids[2], invert);
         let panorama = workbench.group_frames(&ids[..2]).unwrap();
         assert_eq!(workbench.unexported_photos(), 2);
         workbench.select_panorama(panorama).unwrap();
@@ -469,7 +469,7 @@ mod tests {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
-        workbench.update_edits(
+        workbench.update_photo_edits(
             workbench.selected().unwrap(),
             EditSettings {
                 invert: true,

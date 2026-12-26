@@ -24,6 +24,7 @@ mod history;
 mod import;
 mod jobs;
 mod metadata;
+mod photo;
 mod previews;
 mod running;
 mod stitching;

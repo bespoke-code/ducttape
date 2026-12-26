@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use stitch_application::{AppConfig, RollService, StitchService};
 use stitch_domain::{
-    CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata,
-    ProgressSink, RgbaImage, RollItem, RoughPlacement, SourceImage, StitchOptions, StitchProgress,
-    StitchResult,
+    CoreError, CoreResult, Homography, ImageId, PanoramaId, ProgressSink, RgbaImage, RollItem,
+    RoughPlacement, SourceImage, StitchOptions, StitchProgress, StitchResult,
 };
 
 use crate::running::Running;
@@ -47,17 +46,15 @@ impl StitchJob {
     }
 }
 
-/// Work on one panorama of the roll: its stitched result and the edits and
-/// metadata of that result.
+/// What a panorama has besides its [`crate::photo::Photo`]: the result of the
+/// stitch and how far it is.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct PanoramaWork {
-    pub(crate) edits: EditSettings,
-    pub(crate) metadata: PhotoMetadata,
+pub(crate) struct Stitch {
     pub(crate) result: Option<StitchedPanorama>,
     pub(crate) state: StitchState,
 }
 
-impl PanoramaWork {
+impl Stitch {
     pub(crate) fn invalidate(&mut self) {
         self.result = None;
         self.state = StitchState::NotStitched;
@@ -114,15 +111,17 @@ impl Workbench {
     pub fn panorama_state(&self, id: PanoramaId) -> Option<StitchState> {
         self.roll.panorama(id)?;
         Some(
-            self.work
+            self.stitches
                 .get(&id)
-                .map(|work| work.state.clone())
+                .map(|stitch| stitch.state.clone())
                 .unwrap_or_default(),
         )
     }
 
     pub(crate) fn panorama_result(&self, id: PanoramaId) -> Option<&StitchedPanorama> {
-        self.work.get(&id).and_then(|work| work.result.as_ref())
+        self.stitches
+            .get(&id)
+            .and_then(|stitch| stitch.result.as_ref())
     }
 
     /// Panoramas a batch stitch works on, in list order.
@@ -139,16 +138,16 @@ impl Workbench {
     pub fn queue_panoramas(&mut self, ids: &[PanoramaId]) {
         for id in ids {
             if self.roll.panorama(*id).is_some() {
-                self.work.entry(*id).or_default().state = StitchState::Queued;
+                self.stitches.entry(*id).or_default().state = StitchState::Queued;
             }
         }
     }
 
     /// Clears the waiting state of panoramas a batch did not reach.
     pub fn cancel_queue(&mut self) {
-        for work in self.work.values_mut() {
-            if work.state == StitchState::Queued {
-                work.stop();
+        for stitch in self.stitches.values_mut() {
+            if stitch.state == StitchState::Queued {
+                stitch.stop();
             }
         }
     }
@@ -216,9 +215,9 @@ impl Workbench {
         }
         self.options = options;
         let mut dropped = false;
-        for work in self.work.values_mut() {
-            dropped |= work.result.is_some();
-            work.invalidate();
+        for stitch in self.stitches.values_mut() {
+            dropped |= stitch.result.is_some();
+            stitch.invalidate();
         }
         if dropped && self.preview_target == PreviewTarget::Stitched {
             self.preview_selection();
@@ -263,13 +262,13 @@ impl Workbench {
         let manual = self.placements_of(&frames);
         let rotations = frames
             .iter()
-            .map(|frame| self.edits(*frame).rotation)
+            .map(|frame| self.photo_edits(*frame).rotation)
             .collect();
         self.begin(Running::Stitch {
             panorama: id,
             fraction: 0.0,
         })?;
-        self.work.entry(id).or_default().state = StitchState::Stitching;
+        self.stitches.entry(id).or_default().state = StitchState::Stitching;
         Ok(StitchJob {
             panorama: id,
             images,
@@ -301,35 +300,27 @@ impl Workbench {
         let Some(id) = self.end_stitch() else {
             return;
         };
-        let Some(first) = self
-            .roll
-            .panorama(id)
-            .and_then(|panorama| panorama.frames().first().copied())
-        else {
+        if self.roll.panorama(id).is_none() {
             return;
-        };
+        }
         let name = self.roll.panorama_name(id).unwrap_or_default();
         log_stitch(&name, &result);
         let by_hand = !result.diagnostics.placed_by_hand.is_empty();
-        let mut inherited_edits = self.edits(first);
-        inherited_edits.crop = None;
-        inherited_edits.rotation = 0.0;
-        let inherited_metadata = self.image_metadata(first);
-        let work = self.work.entry(id).or_default();
-        let size_changed = work.result.as_ref().is_some_and(|previous| {
-            previous.scan.width() != result.scan.width()
-                || previous.scan.height() != result.scan.height()
-        });
-        if work.edits.is_identity() {
-            work.edits = inherited_edits;
-        } else if size_changed {
-            work.edits.crop = None;
+        let look = self.first_look(id);
+        let stitch = self.stitches.entry(id).or_default();
+        let photo = self.photos.entry(id.into()).or_default();
+        let size = |result: &StitchedPanorama| (result.scan.width(), result.scan.height());
+        let previous = stitch.result.as_ref().map(size);
+        if photo.edits.is_identity() {
+            photo.edits = look.edits;
+        } else if previous.is_some_and(|previous| previous != size(&result)) {
+            photo.edits.crop = None;
         }
-        if work.result.is_none() && work.metadata.is_empty() {
-            work.metadata = inherited_metadata;
+        if previous.is_none() && photo.metadata.is_empty() {
+            photo.metadata = look.metadata;
         }
-        work.result = Some(result);
-        work.state = StitchState::Stitched;
+        stitch.result = Some(result);
+        stitch.state = StitchState::Stitched;
         self.unreadable_previews
             .retain(|(item, _)| *item != RollItem::Panorama(id));
         if !self.canvas_held && (self.active.is_none() || self.active == Some(id)) {
@@ -365,7 +356,7 @@ impl Workbench {
         let name = self.roll.panorama_name(id).unwrap_or_default();
         log::warn!("could not stitch '{name}': {message}");
         if self.roll.panorama(id).is_some() {
-            self.work.entry(id).or_default().state = StitchState::Failed(message);
+            self.stitches.entry(id).or_default().state = StitchState::Failed(message);
         }
         self.set_status(WorkbenchStatus::Ready(match reason {
             Some(reason) => format!("{name} could not be stitched: {reason}."),
@@ -393,8 +384,11 @@ impl Workbench {
     /// places it.
     pub fn arranged_size(&self, id: ImageId) -> Option<(f32, f32)> {
         let image = self.roll.get(id)?;
-        let (width, height) =
-            RgbaImage::rotated_dimensions(image.width(), image.height(), self.edits(id).rotation);
+        let (width, height) = RgbaImage::rotated_dimensions(
+            image.width(),
+            image.height(),
+            self.photo_edits(id).rotation,
+        );
         Some((width as f32, height as f32))
     }
 
@@ -620,7 +614,7 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 invert: true,
@@ -760,7 +754,7 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
         let first = workbench.roll().images()[0].id;
-        workbench.update_edits(
+        workbench.update_photo_edits(
             first,
             EditSettings {
                 rotation: 90.0,
@@ -787,13 +781,13 @@ mod tests {
             ..EditSettings::default()
         };
 
-        workbench.update_edits(ids[1], rotated.clone());
+        workbench.update_photo_edits(ids[1], rotated.clone());
         assert_eq!(
             workbench.manual_placements(),
             HashMap::from([(ids[2], placement)])
         );
 
-        workbench.update_edits(ids[0], rotated);
+        workbench.update_photo_edits(ids[0], rotated);
         assert!(workbench.manual_placements().is_empty());
     }
 
@@ -842,7 +836,7 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
         let id = workbench.selected().unwrap();
-        workbench.update_edits(
+        workbench.update_photo_edits(
             id,
             EditSettings {
                 invert: true,
@@ -885,9 +879,9 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 3);
         let ids = frame_ids(&workbench);
-        let mut edits = workbench.edits(ids[1]);
+        let mut edits = workbench.photo_edits(ids[1]);
         edits.rotation = 90.0;
-        workbench.update_edits(ids[1], edits);
+        workbench.update_photo_edits(ids[1], edits);
         assert_eq!(workbench.arranged_size(ids[0]), Some((40.0, 30.0)));
         assert_eq!(workbench.arranged_size(ids[1]), Some((30.0, 40.0)));
         assert_eq!(workbench.arranged_size(ImageId(99)), None);

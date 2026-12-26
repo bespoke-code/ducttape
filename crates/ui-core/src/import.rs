@@ -1,7 +1,8 @@
 //! Frames that join the roll, one by one from a worker or all at once.
 
-use stitch_domain::{CoreError, CoreResult, EditSettings, ImageId, LoadedFrame};
+use stitch_domain::{CoreError, CoreResult, ImageId, LoadedFrame};
 
+use crate::photo::Photo;
 use crate::running::{Import, Running};
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
@@ -42,8 +43,11 @@ impl Workbench {
         let references = self.references();
         let id = self.roll.add_loaded(frame);
         self.gear.fill(&mut metadata);
-        self.edits.insert(id, EditSettings::default());
-        self.metadata.insert(id, metadata);
+        let photo = Photo {
+            metadata,
+            ..Photo::default()
+        };
+        self.photos.insert(id.into(), photo);
         self.mark_imported(id);
         self.after_roll_change(&references, &[]);
         let mut first_of_import = false;
@@ -165,7 +169,7 @@ mod tests {
         workbench.import(&service, &["image-0.png"]);
 
         let id = workbench.selected().unwrap();
-        assert_eq!(workbench.image_metadata(id), metadata);
+        assert_eq!(workbench.photo_metadata(id), metadata);
         assert_eq!(workbench.current_metadata(), metadata);
     }
 }

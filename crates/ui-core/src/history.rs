@@ -8,10 +8,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use stitch_domain::{EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata, Roll};
+use stitch_domain::{Homography, ImageId, PanoramaId, Roll, RollItem};
 
 use crate::metadata::Gear;
-use crate::stitching::{PanoramaWork, StitchedPanorama};
+use crate::photo::Photo;
+use crate::stitching::Stitch;
 use crate::view::{PreviewTarget, WorkbenchStatus};
 use crate::workbench::Workbench;
 
@@ -32,9 +33,8 @@ pub(crate) struct History {
 #[derive(Clone, Debug)]
 struct Snapshot {
     roll: Roll,
-    edits: HashMap<ImageId, EditSettings>,
-    metadata: HashMap<ImageId, PhotoMetadata>,
-    work: HashMap<PanoramaId, PanoramaWork>,
+    photos: HashMap<RollItem, Photo>,
+    stitches: HashMap<PanoramaId, Stitch>,
     manual: HashMap<ImageId, Homography>,
     /// Fills in the frames that are added next.
     gear: Gear,
@@ -62,9 +62,8 @@ impl History {
         Self {
             settled: Snapshot {
                 roll: Roll::new(),
-                edits: HashMap::new(),
-                metadata: HashMap::new(),
-                work: HashMap::new(),
+                photos: HashMap::new(),
+                stitches: HashMap::new(),
                 manual: HashMap::new(),
                 gear: Gear::default(),
                 arrived: looking,
@@ -106,30 +105,36 @@ impl Snapshot {
                 PreviewTarget::Stitched => true,
             }
     }
+
+    fn same_stitches(&self, other: &HashMap<PanoramaId, Stitch>) -> bool {
+        self.stitches
+            .keys()
+            .chain(other.keys())
+            .all(|id| same_result(self.stitches.get(id), other.get(id)))
+    }
+
+    /// True when `photo` is in this state too and shows the same picture as
+    /// with the stitches of `now`. Then only the user changes it.
+    fn has_picture(&self, photo: RollItem, now: &HashMap<PanoramaId, Stitch>) -> bool {
+        self.roll.has(photo)
+            && match photo {
+                RollItem::Panorama(id) => same_result(self.stitches.get(&id), now.get(&id)),
+                RollItem::Single(_) => true,
+            }
+    }
+
+    fn photo(&self, photo: RollItem) -> Photo {
+        self.photos.get(&photo).cloned().unwrap_or_default()
+    }
 }
 
-/// Clones of one stitched panorama share its thumbnail.
-fn identity(result: &StitchedPanorama) -> *const stitch_domain::RgbaImage {
-    Arc::as_ptr(&result.thumbnail)
-}
-
-fn same_result(a: &PanoramaWork, b: &PanoramaWork) -> bool {
-    a.result.as_ref().map(identity) == b.result.as_ref().map(identity)
-}
-
-fn same_work(a: &PanoramaWork, b: &PanoramaWork) -> bool {
-    a.edits == b.edits && a.metadata == b.metadata && same_result(a, b)
-}
-
-/// Work without edits, metadata and a result is the same as no work.
-fn same_works(
-    a: &HashMap<PanoramaId, PanoramaWork>,
-    b: &HashMap<PanoramaId, PanoramaWork>,
-) -> bool {
-    let none = PanoramaWork::default();
-    a.keys()
-        .chain(b.keys())
-        .all(|id| same_work(a.get(id).unwrap_or(&none), b.get(id).unwrap_or(&none)))
+/// Clones of one result share its thumbnail. Without a stitch there is none.
+fn same_result(a: Option<&Stitch>, b: Option<&Stitch>) -> bool {
+    let thumbnail = |stitch: Option<&Stitch>| {
+        let result = stitch?.result.as_ref()?;
+        Some(Arc::as_ptr(&result.thumbnail))
+    };
+    thumbnail(a) == thumbnail(b)
 }
 
 impl Workbench {
@@ -167,7 +172,7 @@ impl Workbench {
         if edited {
             let work = self.without_edits_since(last);
             let settled = &self.history.settled;
-            if !work.roll.same_content(&settled.roll) || !same_works(&work.work, &settled.work) {
+            if !work.roll.same_content(&settled.roll) || !work.same_stitches(&settled.stitches) {
                 self.history.push(work);
             }
         }
@@ -218,24 +223,18 @@ impl Workbench {
 
     fn is_same(&self, other: &Snapshot) -> bool {
         self.roll.same_content(&other.roll)
-            && self.edits == other.edits
-            && self.metadata == other.metadata
+            && self.photos == other.photos
             && self.manual == other.manual
-            && same_works(&self.work, &other.work)
+            && other.same_stitches(&self.stitches)
     }
 
     /// True when the user changed a photo that `before` has. Work in the
     /// background only adds photos and replaces stitched results.
     fn is_edited(&self, before: &Snapshot) -> bool {
-        let changed = |(id, edits)| self.edits.get(id).is_some_and(|now| now != edits);
-        let described = |(id, metadata)| self.metadata.get(id).is_some_and(|now| now != metadata);
-        before.edits.iter().any(changed)
-            || before.metadata.iter().any(described)
-            || before.work.iter().any(|(id, work)| {
-                self.work
-                    .get(id)
-                    .is_some_and(|now| same_result(now, work) && !same_work(now, work))
-            })
+        let changed = |(id, now): (&RollItem, &Photo)| {
+            before.has_picture(*id, &self.stitches) && *now != before.photo(*id)
+        };
+        self.photos.iter().any(changed)
             || before.roll.panoramas().iter().any(|panorama| {
                 self.roll
                     .panorama(panorama.id())
@@ -247,16 +246,13 @@ impl Workbench {
     /// the work in the background did, without what the user did meanwhile.
     fn without_edits_since(&self, before: &Snapshot) -> Snapshot {
         let mut state = self.snapshot();
-        state.edits.extend(before.edits.clone());
-        state.metadata.extend(before.metadata.clone());
-        state.manual.clone_from(&before.manual);
-        state.gear.clone_from(&before.gear);
-        for (id, work) in &before.work {
-            if let Some(now) = state.work.get_mut(id).filter(|now| same_result(now, work)) {
-                now.edits.clone_from(&work.edits);
-                now.metadata.clone_from(&work.metadata);
+        for (id, photo) in &mut state.photos {
+            if before.has_picture(*id, &self.stitches) {
+                *photo = before.photo(*id);
             }
         }
+        state.manual.clone_from(&before.manual);
+        state.gear.clone_from(&before.gear);
         for panorama in before.roll.panoramas() {
             let name = panorama.name().unwrap_or_default();
             // Fails only for a panorama that is gone, which needs no name.
@@ -274,14 +270,13 @@ impl Workbench {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let mut work = self.work.clone();
+        let mut stitches = self.stitches.clone();
         // No worker comes back for a panorama of an earlier state.
-        work.values_mut().for_each(PanoramaWork::stop);
+        stitches.values_mut().for_each(Stitch::stop);
         Snapshot {
             roll: self.roll.clone(),
-            edits: self.edits.clone(),
-            metadata: self.metadata.clone(),
-            work,
+            photos: self.photos.clone(),
+            stitches,
             manual: self.manual.clone(),
             gear: self.gear.clone(),
             arrived: self.view(),
@@ -292,17 +287,15 @@ impl Workbench {
     fn show_settled(&mut self, view: View, message: &str) {
         let Snapshot {
             roll,
-            edits,
-            metadata,
-            work,
+            photos,
+            stitches,
             manual,
             gear,
             ..
         } = self.history.settled.clone();
         self.roll.restore(roll);
-        self.edits = edits;
-        self.metadata = metadata;
-        self.work = work;
+        self.photos = photos;
+        self.stitches = stitches;
         self.manual = manual;
         self.gear = gear;
         self.history.looking = view;
@@ -323,8 +316,7 @@ mod tests {
     use super::*;
     use crate::fixtures::*;
     use crate::view::StitchState;
-    use stitch_domain::RgbaImage;
-    use stitch_domain::RollItem;
+    use stitch_domain::{EditSettings, PhotoMetadata, RgbaImage};
 
     /// A settled roll with a stitched panorama of three frames, then two
     /// single photos.
@@ -349,26 +341,25 @@ mod tests {
     #[test]
     fn a_removed_panorama_comes_back_with_its_work() {
         let (mut workbench, ids, panorama) = roll();
-        workbench.update_edits(ids[1], exposed(0.5));
+        workbench.update_photo_edits(ids[1], exposed(0.5));
         workbench.select_panorama(panorama).unwrap();
         workbench.update_current_edits(exposed(1.0));
         workbench.settle();
         let before = workbench.roll_view();
-        let result = identity(workbench.panorama_result(panorama).unwrap());
+        let thumbnail =
+            |it: &Workbench| Arc::as_ptr(&it.panorama_result(panorama).unwrap().thumbnail);
+        let result = thumbnail(&workbench);
 
         workbench.remove_frames(&ids[..3]).unwrap();
         let after = workbench.roll_view();
         workbench.undo();
         assert_eq!(workbench.roll_view(), before);
         assert_eq!(frame_ids(&workbench), ids);
-        assert_eq!(workbench.edits(ids[1]).exposure, 0.5);
+        assert_eq!(workbench.photo_edits(ids[1]).exposure, 0.5);
         assert_eq!(workbench.current_edits().exposure, 1.0);
         assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
         assert_eq!(workbench.active_panorama(), Some(panorama));
-        assert_eq!(
-            identity(workbench.panorama_result(panorama).unwrap()),
-            result
-        );
+        assert_eq!(thumbnail(&workbench), result);
 
         workbench.redo();
         assert_eq!(workbench.roll_view(), after);
@@ -423,7 +414,7 @@ mod tests {
         workbench.select_image(ids[3]).unwrap();
         workbench.settle();
         workbench.undo();
-        assert_eq!(workbench.edits(ids[4]).exposure, 0.0);
+        assert_eq!(workbench.photo_edits(ids[4]).exposure, 0.0);
         assert_eq!(workbench.preview_target(), PreviewTarget::Image(ids[4]));
         assert_eq!(frame_ids(&workbench), ids);
     }
@@ -476,7 +467,7 @@ mod tests {
     fn the_history_goes_thirty_steps_back_and_forth() {
         let (mut workbench, ids, _) = roll();
         for step in 1..=35 {
-            workbench.update_edits(ids[4], exposed(step as f32 / 100.0));
+            workbench.update_photo_edits(ids[4], exposed(step as f32 / 100.0));
             workbench.settle();
         }
         let steps = |it: &mut Workbench, can: fn(&Workbench) -> bool, go: fn(&mut Workbench)| {
@@ -491,12 +482,12 @@ mod tests {
             steps(&mut workbench, Workbench::can_undo, Workbench::undo),
             30
         );
-        assert_eq!(workbench.edits(ids[4]).exposure, 0.05);
+        assert_eq!(workbench.photo_edits(ids[4]).exposure, 0.05);
         assert_eq!(
             steps(&mut workbench, Workbench::can_redo, Workbench::redo),
             30
         );
-        assert_eq!(workbench.edits(ids[4]).exposure, 0.35);
+        assert_eq!(workbench.photo_edits(ids[4]).exposure, 0.35);
     }
 
     #[test]
@@ -613,12 +604,12 @@ mod tests {
         let panorama = workbench.group_frames(&ids[3..]).unwrap();
         workbench.settle();
         workbench.begin_stitch_panorama(panorama).unwrap();
-        workbench.update_edits(ids[0], exposed(1.0));
+        workbench.update_photo_edits(ids[0], exposed(1.0));
         workbench.rename_panorama(panorama, "Sea");
         workbench.finish_stitch(small_panorama());
         workbench.settle();
         workbench.undo();
-        assert_eq!(workbench.edits(ids[0]).exposure, 0.0);
+        assert_eq!(workbench.photo_edits(ids[0]).exposure, 0.0);
         assert_eq!(workbench.roll().panorama(panorama).unwrap().name(), None);
         assert!(workbench.panorama_result(panorama).is_some());
         workbench.undo();
