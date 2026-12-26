@@ -13,7 +13,7 @@ use stitch_application::{
     RegistrationService, RollService, StitchService, SystemClock,
 };
 use stitch_imaging::{
-    automatic_memory_limit, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
+    physical_memory, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
     JpegPictures,
 };
 use stitch_storage::{
@@ -88,7 +88,7 @@ fn main() -> ExitCode {
     }
     let settings = Settings::new(
         config,
-        automatic_memory_limit(),
+        physical_memory(),
         config_file.map(|file| Arc::new(file) as Arc<dyn ConfigStore>),
     );
 

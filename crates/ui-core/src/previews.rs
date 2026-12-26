@@ -28,12 +28,11 @@ pub(crate) struct PreparedPreviewCache {
     pub(crate) image: Arc<RgbaImage>,
 }
 
-/// The crop viewport image in its three steps, so a crop drag reuses all of
+/// The crop viewport image in its two steps, so a crop drag reuses all of
 /// them and a tone change develops only the last one.
 #[derive(Clone, Debug)]
 pub(crate) struct CropPreviewCache {
     pub(crate) source: Arc<RgbaImage>,
-    pub(crate) fitted: Arc<RgbaImage>,
     /// The edits that made `oriented`. Only rotation and flips count.
     pub(crate) orientation: EditSettings,
     pub(crate) oriented: Arc<RgbaImage>,
@@ -107,13 +106,9 @@ impl Workbench {
         let reusable = cache
             .take()
             .filter(|cache| Arc::ptr_eq(&cache.source, &unedited));
-        let fitted = reusable.as_ref().map_or_else(
-            || fit_preview(&unedited, self.preview_size),
-            |cache| cache.fitted.clone(),
-        );
         let oriented = match &reusable {
             Some(cache) if cache.orientation.same_orientation(&edits) => cache.oriented.clone(),
-            _ => shared_oriented(&edits, &fitted),
+            _ => shared_oriented(&edits, &unedited),
         };
         let developed = reusable
             .as_ref()
@@ -132,7 +127,6 @@ impl Workbench {
         });
         *cache = Some(CropPreviewCache {
             source: unedited,
-            fitted,
             orientation: edits.clone(),
             oriented,
             tones,
@@ -150,19 +144,6 @@ impl Workbench {
         })
     }
 
-    /// Changes the longest side of the canvas image. Frames make their new
-    /// preview the next time they are shown.
-    pub fn set_preview_size(&mut self, size: u32) {
-        if size == self.preview_size {
-            return;
-        }
-        self.preview_size = size;
-        self.preview_cache.replace(None);
-        self.prepared_preview_cache.replace(None);
-        self.crop_preview_cache.replace(None);
-        self.revision += 1;
-    }
-
     pub(crate) fn unedited_image(&self) -> Option<UneditedImage> {
         self.unedited_photo(self.shown_photo()?)
     }
@@ -174,9 +155,8 @@ impl Workbench {
             RollItem::Panorama(id) => {
                 let label = self.roll.panorama_name(id)?;
                 let panorama = self.panorama_result(id)?;
-                let image = panorama
-                    .scan
-                    .cached_preview(self.preview_size)
+                let image = self
+                    .cached_preview(&panorama.scan)
                     .unwrap_or_else(|| panorama.thumbnail.clone());
                 Some(UneditedImage {
                     photo_size: (panorama.scan.width(), panorama.scan.height()),
@@ -186,9 +166,8 @@ impl Workbench {
             }
             RollItem::Single(id) => {
                 let frame = self.roll.get(id)?;
-                let image = frame
-                    .scan
-                    .cached_preview(self.preview_size)
+                let image = self
+                    .cached_preview(&frame.scan)
                     .unwrap_or_else(|| frame.thumbnail.clone());
                 Some(UneditedImage {
                     image,
@@ -197,6 +176,10 @@ impl Workbench {
                 })
             }
         }
+    }
+
+    fn cached_preview(&self, scan: &Scan) -> Option<Arc<RgbaImage>> {
+        scan.cached_preview(self.preview_size.of(scan.longest_side()))
     }
 
     /// The full-resolution scan of a photo.
@@ -244,7 +227,7 @@ impl Workbench {
     pub fn pending_preview(&self) -> Option<(RollItem, Scan, u32)> {
         let item = self.shown_photo()?;
         let scan = self.shown_scan().ok()?;
-        let size = self.preview_size;
+        let size = self.preview_size.of(scan.longest_side());
         (scan.cached_preview(size).is_none() && !self.unreadable_previews.contains(&(item, size)))
             .then(|| (item, scan.clone(), size))
     }
@@ -393,9 +376,12 @@ impl Workbench {
             }
         }
         let prepared = settings.prepared(unedited);
+        // A rotation makes the image larger.
+        let longest = unedited.width().max(unedited.height());
+        let limit = longest.max(self.preview_size.min);
         let fitted = match prepared {
-            Cow::Borrowed(_) => fit_preview(unedited, self.preview_size),
-            Cow::Owned(prepared) => fit_preview(&Arc::new(prepared), self.preview_size),
+            Cow::Borrowed(_) => unedited.clone(),
+            Cow::Owned(prepared) => fit_preview(&Arc::new(prepared), limit),
         };
         *self.prepared_preview_cache.borrow_mut() = Some(PreparedPreviewCache {
             source: unedited.clone(),
@@ -438,7 +424,7 @@ pub(crate) fn shared_oriented(edits: &EditSettings, image: &Arc<RgbaImage>) -> A
 mod tests {
     use std::sync::Arc;
 
-    use stitch_application::{MemoryConfig, RollService};
+    use stitch_application::RollService;
     use stitch_domain::{
         CropRect, EditSettings, ImageId, ImageLocator, PhotoMetadata, RgbaImage, StitchResult,
         TonePoint,
@@ -622,7 +608,7 @@ mod tests {
     #[test]
     fn a_new_preview_size_shows_a_new_preview() {
         let mut workbench = workbench_with(RgbaImage::from_fn(5000, 50, |_, _| [9, 9, 9, 255]));
-        assert_eq!(workbench.preview().unwrap().image.width(), 3072);
+        assert_eq!(workbench.preview().unwrap().image.width(), 4000);
 
         workbench.set_preview_size(1024);
         let (id, scan, size) = workbench.pending_preview().unwrap();
@@ -635,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_large_scan_previews_its_crop_and_exports_at_full_size() {
-        let width = MemoryConfig::default().preview_size * 2;
+        let width = 5120;
         let mut workbench = workbench_with(RgbaImage::from_fn(width, 40, |x, _| {
             if x < width / 2 {
                 [60, 60, 60, 255]
@@ -659,7 +645,7 @@ mod tests {
         );
 
         let preview = workbench.preview().unwrap();
-        assert_eq!((preview.image.width(), preview.image.height()), (500, 20));
+        assert_eq!((preview.image.width(), preview.image.height()), (800, 32));
         assert_eq!(preview.size, (1000, 40));
         assert_eq!(preview.image.pixel(0, 0), [190, 190, 190, 255]);
         let crop_preview = workbench.crop_preview().unwrap();
@@ -686,7 +672,7 @@ mod tests {
             LoadedImage {
                 locator: ImageLocator::new(name.clone()),
                 name,
-                image: patterned_image(3840, 2560),
+                image: patterned_image(6000, 4000),
                 thumbnail: RgbaImage::from_fn(20, 15, |_, _| [0, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,

@@ -357,8 +357,7 @@ impl DucttapeApp {
         #[cfg(target_os = "macos")]
         native::unify_title_bar();
         let options = StitchOptions::default();
-        let mut workbench = Workbench::new();
-        workbench.set_preview_size(roll.limits().preview_size);
+        let workbench = Workbench::new();
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
         let mut jobs = Jobs::new(roll, stitch, wake.clone(), release_memory);
@@ -686,7 +685,6 @@ impl DucttapeApp {
         self.jobs.reconfigure(limits);
         self.jobs
             .configure_stitching(self.settings.config.stitching);
-        self.workbench.set_preview_size(limits.preview_size);
         self.settings.save();
     }
 

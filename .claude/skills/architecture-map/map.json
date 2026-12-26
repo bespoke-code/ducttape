@@ -82,7 +82,7 @@
     "application/bundle": "Fits all frame positions together, and the bend of the lens that the film shows.",
     "application/canvas": "Works out the size of the panorama canvas and where each frame lands on it.",
     "application/color": "Matches exposure and white balance between overlapping frames.",
-    "application/config": "All user settings, their text format and the port that saves them.",
+    "application/config": "The values that drive the app, which of them users can change, their text format and the port that saves them.",
     "application/features": "The feature service: finds the features of the frames and says how two frames lie on each other by them.",
     "application/files": "Browses folders for the Open and Save panels and checks typed names.",
     "application/film": "The film service: measures how two frames lie on each other by the film they share.",

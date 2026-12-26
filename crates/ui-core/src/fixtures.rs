@@ -10,7 +10,7 @@ use stitch_application::{
 use stitch_domain::edit::Flip;
 use stitch_domain::{
     CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
-    PhotoMetadata, RgbaImage, RollList, SaveOptions, Scan, StitchResult,
+    PhotoMetadata, PreviewSize, RgbaImage, RollList, SaveOptions, Scan, StitchResult,
 };
 use stitch_testkit::{
     InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
@@ -46,6 +46,19 @@ pub(crate) fn stitch_now(workbench: &mut Workbench, service: &RollService) -> Co
 }
 
 impl Workbench {
+    /// Makes previews with the longest side `size`, whatever the photo.
+    pub(crate) fn set_preview_size(&mut self, size: u32) {
+        self.preview_size = PreviewSize {
+            percent: 100,
+            min: size,
+            max: size,
+        };
+        self.preview_cache.replace(None);
+        self.prepared_preview_cache.replace(None);
+        self.crop_preview_cache.replace(None);
+        self.revision += 1;
+    }
+
     /// Imports scans with [`Jobs`], as the app does, and waits for them. The
     /// first new frame is selected.
     pub(crate) fn import<S: AsRef<str>>(

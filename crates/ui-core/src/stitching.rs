@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use stitch_application::{RollService, StitchService};
+use stitch_application::{AppConfig, RollService, StitchService};
 use stitch_domain::{
     CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata,
     ProgressSink, RgbaImage, RollItem, RoughPlacement, SourceImage, StitchOptions, StitchProgress,
@@ -74,9 +74,6 @@ impl PanoramaWork {
     }
 }
 
-/// Longest side of a panorama thumbnail.
-const THUMBNAIL_SIZE: u32 = 320;
-
 /// A stitched panorama. Its scan keeps the full image on disk and only a
 /// preview in memory, as for frames.
 #[derive(Clone, Debug)]
@@ -92,7 +89,11 @@ impl StitchedPanorama {
     /// Writes the full image to the cache directory of `service` and drops
     /// it from memory. When the write fails, the image stays in memory.
     fn store(result: StitchResult, service: &RollService) -> Self {
-        let thumbnail = Arc::new(result.image.resized_to_fit(THUMBNAIL_SIZE));
+        let thumbnail = Arc::new(
+            result
+                .image
+                .resized_to_fit(AppConfig::default().scan.thumbnail_size),
+        );
         let scan = service
             .store_panorama(&result.image)
             .unwrap_or_else(|error| {

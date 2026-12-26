@@ -1,28 +1,34 @@
-//! Settings that the user can change.
+//! The configuration of the app, and the part of it that users can change.
 //!
-//! The values come in layers: the defaults, then the config file, then the
-//! `DUCTTAPE_*` environment variables. Each later layer replaces the values
-//! it names. The file has one `key = value` pair on each line; `#` starts a
-//! comment. A section such as `[agents]` holds keys of one topic; their variables
-//! have its name in front, as in `DUCTTAPE_AGENTS_`.
+//! The values come in layers: `defaults.conf`, which is built into the app,
+//! then the config file of the user, then the `DUCTTAPE_*` environment
+//! variables. Each later layer replaces the values it names, but only those
+//! in [`USER_KEYS`]. A file has one `key = value` pair on each line; `#` starts
+//! a comment. A section such as `[agents]` holds keys of one topic; their
+//! variables have its name in front, as in `DUCTTAPE_AGENTS_`.
 
 use std::fmt::Write as _;
-use std::ops::RangeInclusive;
+use std::sync::LazyLock;
 use std::thread;
 use std::time::Duration;
 
-use stitch_domain::{CoreResult, JPEG_QUALITIES};
+use stitch_domain::{CoreResult, PreviewSize, JPEG_QUALITIES};
 
 /// Prefix of the environment variables that replace file values.
 pub const ENVIRONMENT_PREFIX: &str = "DUCTTAPE_";
 
+const DEFAULTS: &str = include_str!("defaults.conf");
+
 const MEBIBYTE: u64 = 1 << 20;
 
-/// All settings of the application.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// All values that drive the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppConfig {
     pub memory: MemoryConfig,
+    pub preview: PreviewSize,
     pub scan: ScanConfig,
+    /// Changes that Undo can take back.
+    pub history_steps: usize,
     pub stitching: StitchingConfig,
     pub agents: AgentConfig,
 }
@@ -34,14 +40,6 @@ pub struct StitchingConfig {
     /// shows how the lens bends them. Without it, only the matches or the hand
     /// of the user place the frames, which is enough for digital photos.
     pub film_alignment: bool,
-}
-
-impl Default for StitchingConfig {
-    fn default() -> Self {
-        Self {
-            film_alignment: true,
-        }
-    }
 }
 
 /// What agents on this computer may do, and what they get.
@@ -57,61 +55,50 @@ pub struct AgentConfig {
     pub picture_quality: u8,
     /// Most frames in one contact sheet.
     pub sheet_frames: usize,
+    pub sheet_columns: usize,
+    /// Side of one frame in a contact sheet, in pixels.
+    pub sheet_cell_size: u32,
+    /// Space between two frames in a contact sheet, in pixels.
+    pub sheet_cell_gap: u32,
     /// Steps of the histogram that an agent reads.
     pub histogram_steps: usize,
-    /// How long a call waits for the work that it started. Agents give up on
-    /// a call after about a minute.
+    /// How long a call waits for the work that it started.
     pub work_time: Duration,
     /// How long the window has to answer a call.
     pub answer_time: Duration,
-}
-
-impl Default for AgentConfig {
-    fn default() -> Self {
-        Self {
-            allowed: true,
-            follow: false,
-            picture_size: 1280,
-            picture_quality: 85,
-            sheet_frames: 48,
-            histogram_steps: 32,
-            work_time: Duration::from_secs(45),
-            answer_time: Duration::from_secs(10),
-        }
-    }
-}
-
-impl AgentConfig {
-    pub const PICTURE_SIZES: RangeInclusive<u32> = 256..=4096;
-    pub const SHEET_FRAMES: RangeInclusive<usize> = 1..=200;
-    pub const HISTOGRAM_STEPS: RangeInclusive<usize> = 4..=256;
-    pub const WORK_SECONDS: RangeInclusive<u64> = 1..=3600;
-    pub const ANSWER_SECONDS: RangeInclusive<u64> = 1..=60;
+    /// An agent counts as active for this long after its last call.
+    pub active_time: Duration,
+    /// Actions of agents that the window lists.
+    pub recent_actions: usize,
 }
 
 /// How much memory the roll may use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryConfig {
     pub limit: MemoryLimit,
-    /// Longest side of the preview kept in memory for each frame, in pixels.
-    pub preview_size: u32,
+    /// The fixed limits that the user can choose from, in mebibytes.
+    pub limit_choices: Vec<u64>,
+    /// Part of the physical memory that [`MemoryLimit::Automatic`] takes.
+    automatic_percent: u8,
+    /// The most that [`MemoryLimit::Automatic`] takes, in mebibytes.
+    automatic_max: u64,
+    /// What it takes when the physical memory is not known, in mebibytes.
+    automatic_unknown: u64,
     /// Part of the memory limit that the frame previews may fill, in percent.
-    pub preview_share: u8,
-    /// Most frames decoded at the same time. `None` uses one per CPU core.
-    pub parallel_imports: Option<usize>,
+    preview_share: u8,
 }
 
 /// The memory limit as the user sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryLimit {
-    /// Half of the physical memory, with an upper limit.
+    /// Part of the physical memory, with an upper limit.
     Automatic,
     /// A fixed number of mebibytes.
     Fixed(u64),
 }
 
 /// How scans are read from their files.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanConfig {
     /// Scans with a longer side are made smaller when they load. `None` keeps
     /// the full resolution.
@@ -127,56 +114,42 @@ pub struct MemoryLimits {
     pub total: u64,
     /// Bytes of that total that previews may fill.
     pub previews: u64,
-    pub preview_size: u32,
+    /// Most scans decoded at the same time.
     pub parallel_imports: usize,
 }
 
-impl Default for MemoryConfig {
-    fn default() -> Self {
-        Self {
-            limit: MemoryLimit::Automatic,
-            preview_size: 3072,
-            preview_share: 25,
-            parallel_imports: None,
-        }
-    }
-}
-
-impl Default for ScanConfig {
-    fn default() -> Self {
-        Self {
-            max_size: Some(12_000),
-            thumbnail_size: 320,
-        }
-    }
+impl ScanConfig {
+    /// The smallest size to which a user can reduce scans.
+    const MIN_MAX_SIZE: u32 = 1024;
 }
 
 impl MemoryConfig {
-    pub const PREVIEW_SIZES: RangeInclusive<u32> = 1024..=8192;
-    pub const PREVIEW_SHARES: RangeInclusive<u8> = 10..=75;
-    pub const MIN_LIMIT_MIB: u64 = 512;
+    /// The smallest limit that a user can set.
+    const MIN_LIMIT_MIB: u64 = 512;
 
-    /// The limits for this machine. `automatic` is the memory limit that
-    /// [`MemoryLimit::Automatic`] stands for.
+    /// The bytes that [`MemoryLimit::Automatic`] stands for on a machine with
+    /// `physical` bytes of memory. The rest is for the operating system, the
+    /// GPU and other programs.
+    pub fn automatic(&self, physical: Option<u64>) -> u64 {
+        physical
+            .filter(|bytes| *bytes > 0)
+            .map_or(self.automatic_unknown * MEBIBYTE, |bytes| {
+                (bytes / 100 * u64::from(self.automatic_percent)).min(self.automatic_max * MEBIBYTE)
+            })
+    }
+
+    /// The limits on a machine where [`MemoryLimit::Automatic`] stands for
+    /// `automatic` bytes.
     pub fn limits(&self, automatic: u64) -> MemoryLimits {
         let total = match self.limit {
             MemoryLimit::Automatic => automatic,
             MemoryLimit::Fixed(mebibytes) => mebibytes * MEBIBYTE,
         };
-        let cores = thread::available_parallelism().map_or(1, |count| count.get());
         MemoryLimits {
             total,
             previews: total / 100 * u64::from(self.preview_share),
-            preview_size: self.preview_size,
-            parallel_imports: self.parallel_imports.unwrap_or(cores).max(1),
+            parallel_imports: thread::available_parallelism().map_or(1, |count| count.get()),
         }
-    }
-}
-
-impl MemoryLimits {
-    /// The limits of the default settings with `total` bytes of memory.
-    pub(crate) fn with_total(total: u64) -> Self {
-        MemoryConfig::default().limits(total)
     }
 }
 
@@ -185,12 +158,81 @@ pub trait ConfigStore: Send + Sync {
     fn save(&self, config: &AppConfig) -> CoreResult<()>;
 }
 
+impl Default for AppConfig {
+    fn default() -> Self {
+        static BUILT_IN: LazyLock<AppConfig> = LazyLock::new(|| {
+            let mut config = AppConfig::EMPTY;
+            let problems = config.read(DEFAULTS, |_| true);
+            assert!(problems.is_empty(), "defaults.conf: {problems:?}");
+            config
+        });
+        BUILT_IN.clone()
+    }
+}
+
+impl Default for StitchingConfig {
+    fn default() -> Self {
+        AppConfig::default().stitching
+    }
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        AppConfig::default().agents
+    }
+}
+
 impl AppConfig {
-    /// Applies the `key = value` lines of `text` over `self`. Returns one
-    /// message for each line that cannot be used; those lines change nothing.
+    /// No value is set. `defaults.conf` sets them all.
+    const EMPTY: Self = Self {
+        memory: MemoryConfig {
+            limit: MemoryLimit::Automatic,
+            limit_choices: Vec::new(),
+            automatic_percent: 0,
+            automatic_max: 0,
+            automatic_unknown: 0,
+            preview_share: 0,
+        },
+        preview: PreviewSize {
+            percent: 0,
+            min: 0,
+            max: 0,
+        },
+        scan: ScanConfig {
+            max_size: None,
+            thumbnail_size: 0,
+        },
+        history_steps: 0,
+        stitching: StitchingConfig {
+            film_alignment: false,
+        },
+        agents: AgentConfig {
+            allowed: false,
+            follow: false,
+            picture_size: 0,
+            picture_quality: 0,
+            sheet_frames: 0,
+            sheet_columns: 0,
+            sheet_cell_size: 0,
+            sheet_cell_gap: 0,
+            histogram_steps: 0,
+            work_time: Duration::ZERO,
+            answer_time: Duration::ZERO,
+            active_time: Duration::ZERO,
+            recent_actions: 0,
+        },
+    };
+
+    /// Applies the user settings in the `key = value` lines of `text` over
+    /// `self`. Returns one message for each line that cannot be used; those
+    /// lines change nothing.
     pub fn read_file(&mut self, text: &str) -> Vec<String> {
+        self.read(text, is_user_key)
+    }
+
+    fn read(&mut self, text: &str, allowed: impl Fn(&str) -> bool) -> Vec<String> {
         let mut problems = Vec::new();
-        let mut section = String::new();
+        let mut section = "";
         for (number, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap_or_default().trim();
             if line.is_empty() {
@@ -199,20 +241,21 @@ impl AppConfig {
             let header = line
                 .strip_prefix('[')
                 .and_then(|line| line.strip_suffix(']'));
-            let result = if let Some(name) = header {
-                section = name.trim().to_owned();
-                if KEYS.iter().any(|(known, _)| *known == section) {
-                    Ok(())
-                } else {
-                    Err(format!("unknown section {section}"))
-                }
-            } else {
-                line.split_once('=')
-                    .ok_or_else(|| "expected key = value".to_owned())
-                    .and_then(|(key, value)| {
-                        self.set(&full_key(&section, key.trim()), value.trim())
-                    })
-            };
+            if let Some(name) = header {
+                section = name.trim();
+                continue;
+            }
+            let result = line
+                .split_once('=')
+                .ok_or_else(|| "expected key = value".to_owned())
+                .and_then(|(key, value)| {
+                    let key = full_key(section, key.trim());
+                    if allowed(&key) {
+                        self.set(&key, value.trim())
+                    } else {
+                        Err(format!("{key} is not a setting"))
+                    }
+                });
             if let Err(problem) = result {
                 problems.push(format!("line {}: {problem}", number + 1));
             }
@@ -231,10 +274,7 @@ impl AppConfig {
                 continue;
             };
             let key = key.to_ascii_lowercase();
-            let known = |(section, keys): &(&str, &[&str])| {
-                keys.iter().any(|name| full_key(section, name) == key)
-            };
-            if !KEYS.iter().any(known) {
+            if !is_user_key(&key) {
                 continue;
             }
             if let Err(problem) = self.set(&key, value.trim()) {
@@ -244,139 +284,108 @@ impl AppConfig {
         problems
     }
 
-    /// The settings as the text of a config file.
+    /// The user settings as the text of a config file.
     pub fn to_file(&self) -> String {
         let mut text = String::new();
-        for (section, keys) in KEYS {
-            if !section.is_empty() {
-                let _ = writeln!(text, "\n[{section}]");
-            }
+        for (section, keys) in USER_KEYS {
+            let _ = writeln!(text, "[{section}]");
             for key in keys {
                 let _ = writeln!(text, "{key} = {}", self.get(&full_key(section, key)));
             }
+            text.push('\n');
         }
         text
     }
 
     fn get(&self, key: &str) -> String {
-        let memory = &self.memory;
-        let stitching = &self.stitching;
-        let agents = &self.agents;
         match key {
-            "memory_limit_mb" => match memory.limit {
+            "memory_limit_mb" => match self.memory.limit {
                 MemoryLimit::Automatic => AUTOMATIC.to_owned(),
                 MemoryLimit::Fixed(mebibytes) => mebibytes.to_string(),
             },
-            "preview_size" => memory.preview_size.to_string(),
-            "preview_share_percent" => memory.preview_share.to_string(),
-            "parallel_imports" => memory
-                .parallel_imports
-                .map_or_else(|| AUTOMATIC.to_owned(), |count| count.to_string()),
             "scan_max_size" => self
                 .scan
                 .max_size
                 .map_or_else(|| NONE.to_owned(), |size| size.to_string()),
-            "thumbnail_size" => self.scan.thumbnail_size.to_string(),
-            "stitching_film_alignment" => stitching.film_alignment.to_string(),
-            "agents_allowed" => agents.allowed.to_string(),
-            "agents_follow" => agents.follow.to_string(),
-            "agents_picture_size" => agents.picture_size.to_string(),
-            "agents_picture_quality" => agents.picture_quality.to_string(),
-            "agents_sheet_frames" => agents.sheet_frames.to_string(),
-            "agents_histogram_steps" => agents.histogram_steps.to_string(),
-            "agents_work_seconds" => agents.work_time.as_secs().to_string(),
-            "agents_answer_seconds" => agents.answer_time.as_secs().to_string(),
-            _ => unreachable!("unknown key {key}"),
+            "stitching_film_alignment" => self.stitching.film_alignment.to_string(),
+            "agents_allowed" => self.agents.allowed.to_string(),
+            "agents_follow" => self.agents.follow.to_string(),
+            _ => unreachable!("{key} is not a setting"),
         }
     }
 
     fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let Self {
+            memory,
+            preview,
+            scan,
+            history_steps,
+            stitching,
+            agents,
+        } = self;
         match key {
             "memory_limit_mb" => {
-                self.memory.limit = if automatic(value) {
+                memory.limit = if value.eq_ignore_ascii_case(AUTOMATIC) {
                     MemoryLimit::Automatic
                 } else {
                     MemoryLimit::Fixed(number(value, MemoryConfig::MIN_LIMIT_MIB..)?)
                 };
             }
-            "preview_size" => {
-                self.memory.preview_size = number(value, MemoryConfig::PREVIEW_SIZES)?
+            "memory_limit_choices_mb" => {
+                memory.limit_choices = value
+                    .split(',')
+                    .map(|choice| number(choice.trim(), MemoryConfig::MIN_LIMIT_MIB..))
+                    .collect::<Result<_, _>>()?;
             }
-            "preview_share_percent" => {
-                self.memory.preview_share = number(value, MemoryConfig::PREVIEW_SHARES)?;
-            }
-            "parallel_imports" => {
-                self.memory.parallel_imports = if automatic(value) {
-                    None
-                } else {
-                    Some(number(value, 1..=64)?)
-                };
-            }
+            "memory_automatic_percent" => memory.automatic_percent = number(value, 1..=100)?,
+            "memory_automatic_max_mb" => memory.automatic_max = number(value, 1..)?,
+            "memory_automatic_unknown_mb" => memory.automatic_unknown = number(value, 1..)?,
+            "memory_preview_share_percent" => memory.preview_share = number(value, 1..=100)?,
+            "preview_size_percent" => preview.percent = number(value, 1..=100)?,
+            "preview_min_size" => preview.min = number(value, 1..)?,
+            "preview_max_size" => preview.max = number(value, 1..)?,
             "scan_max_size" => {
-                self.scan.max_size = if value.eq_ignore_ascii_case(NONE) {
+                scan.max_size = if value.eq_ignore_ascii_case(NONE) {
                     None
                 } else {
-                    Some(number(value, 1024..)?)
+                    Some(number(value, ScanConfig::MIN_MAX_SIZE..)?)
                 };
             }
-            "thumbnail_size" => self.scan.thumbnail_size = number(value, 64..=1024)?,
-            "stitching_film_alignment" => self.stitching.film_alignment = truth(value)?,
-            "agents_allowed" => self.agents.allowed = truth(value)?,
-            "agents_follow" => self.agents.follow = truth(value)?,
-            "agents_picture_size" => {
-                self.agents.picture_size = number(value, AgentConfig::PICTURE_SIZES)?;
-            }
-            "agents_picture_quality" => {
-                self.agents.picture_quality = number(value, JPEG_QUALITIES)?
-            }
-            "agents_sheet_frames" => {
-                self.agents.sheet_frames = number(value, AgentConfig::SHEET_FRAMES)?;
-            }
-            "agents_histogram_steps" => {
-                self.agents.histogram_steps = number(value, AgentConfig::HISTOGRAM_STEPS)?;
-            }
-            "agents_work_seconds" => {
-                let seconds = number(value, AgentConfig::WORK_SECONDS)?;
-                self.agents.work_time = Duration::from_secs(seconds);
-            }
-            "agents_answer_seconds" => {
-                let seconds = number(value, AgentConfig::ANSWER_SECONDS)?;
-                self.agents.answer_time = Duration::from_secs(seconds);
-            }
-            _ => return Err(format!("unknown key {key}")),
+            "scan_thumbnail_size" => scan.thumbnail_size = number(value, 1..)?,
+            "history_steps" => *history_steps = number(value, 1..)?,
+            "stitching_film_alignment" => stitching.film_alignment = truth(value)?,
+            "agents_allowed" => agents.allowed = truth(value)?,
+            "agents_follow" => agents.follow = truth(value)?,
+            "agents_picture_size" => agents.picture_size = number(value, 1..)?,
+            "agents_picture_quality" => agents.picture_quality = number(value, JPEG_QUALITIES)?,
+            "agents_sheet_frames" => agents.sheet_frames = number(value, 1..)?,
+            "agents_sheet_columns" => agents.sheet_columns = number(value, 1..)?,
+            "agents_sheet_cell_size" => agents.sheet_cell_size = number(value, 1..)?,
+            "agents_sheet_cell_gap" => agents.sheet_cell_gap = number(value, 0..)?,
+            "agents_histogram_steps" => agents.histogram_steps = number(value, 1..)?,
+            "agents_work_seconds" => agents.work_time = seconds(value)?,
+            "agents_answer_seconds" => agents.answer_time = seconds(value)?,
+            "agents_active_seconds" => agents.active_time = seconds(value)?,
+            "agents_recent_actions" => agents.recent_actions = number(value, 1..)?,
+            _ => return Err(format!("{key} is not a setting")),
         }
         Ok(())
     }
 }
 
-/// The keys of each section. Those without a section come first in the file.
-const KEYS: [(&str, &[&str]); 3] = [
-    (
-        "",
-        &[
-            "memory_limit_mb",
-            "preview_size",
-            "preview_share_percent",
-            "parallel_imports",
-            "scan_max_size",
-            "thumbnail_size",
-        ],
-    ),
+/// The keys that users can change, by section.
+const USER_KEYS: [(&str, &[&str]); 4] = [
+    ("memory", &["limit_mb"]),
+    ("scan", &["max_size"]),
     ("stitching", &["film_alignment"]),
-    (
-        "agents",
-        &[
-            "allowed",
-            "follow",
-            "picture_size",
-            "picture_quality",
-            "sheet_frames",
-            "histogram_steps",
-            "work_seconds",
-            "answer_seconds",
-        ],
-    ),
+    ("agents", &["allowed", "follow"]),
 ];
+
+fn is_user_key(key: &str) -> bool {
+    USER_KEYS
+        .iter()
+        .any(|(section, keys)| keys.iter().any(|name| full_key(section, name) == key))
+}
 
 /// The key with its section, as in the environment variables.
 fn full_key(section: &str, key: &str) -> String {
@@ -390,8 +399,8 @@ fn full_key(section: &str, key: &str) -> String {
 const AUTOMATIC: &str = "auto";
 const NONE: &str = "none";
 
-fn automatic(value: &str) -> bool {
-    value.eq_ignore_ascii_case(AUTOMATIC)
+fn seconds(value: &str) -> Result<Duration, String> {
+    number(value, 1..).map(Duration::from_secs)
 }
 
 fn truth(value: &str) -> Result<bool, String> {
@@ -426,63 +435,67 @@ mod tests {
     fn a_saved_file_reads_back_the_same_settings() {
         let mut config = AppConfig::default();
         config.memory.limit = MemoryLimit::Fixed(2048);
-        config.memory.parallel_imports = Some(3);
         config.scan.max_size = None;
-        config.stitching = StitchingConfig {
-            film_alignment: false,
-        };
-        config.agents = AgentConfig {
-            allowed: false,
-            follow: true,
-            picture_size: 2048,
-            picture_quality: 70,
-            sheet_frames: 12,
-            histogram_steps: 64,
-            work_time: Duration::from_secs(20),
-            answer_time: Duration::from_secs(3),
-        };
+        config.stitching.film_alignment = false;
+        config.agents.allowed = false;
+        config.agents.follow = true;
 
         let mut read = AppConfig::default();
-        assert!(read.read_file(&config.to_file()).is_empty());
+        assert_eq!(read.read_file(&config.to_file()), [""; 0]);
         assert_eq!(read, config);
+    }
+
+    #[test]
+    fn the_built_in_values_fit_together() {
+        let config = AppConfig::default();
+        assert!(config.preview.min <= config.preview.max);
+        assert!(config.agents.sheet_cell_gap < config.agents.sheet_cell_size);
+        assert!(config.memory.limit_choices.is_sorted());
+    }
+
+    #[test]
+    fn users_change_only_the_user_settings() {
+        let mut config = AppConfig::default();
+        let problems = config.read_file("[preview]\nmin_size = 64\n[agents]\npicture_size = 64\n");
+        assert_eq!(problems.len(), 2);
+        let variable = ("DUCTTAPE_PREVIEW_MIN_SIZE".to_owned(), "64".to_owned());
+        assert!(config.read_environment([variable]).is_empty());
+        assert_eq!(config, AppConfig::default());
     }
 
     #[test]
     fn bad_lines_are_reported_and_change_nothing() {
         let mut config = AppConfig::default();
         let problems = config.read_file(
-            "# memory\npreview_size = 2048  # smaller\npreview_size = 50\ncolour = red\nnonsense\n",
+            "# scans\nscan_max_size = 2048  # smaller\nscan_max_size = 50\ncolour = red\nnonsense\n",
         );
-        assert_eq!(config.memory.preview_size, 2048);
+        assert_eq!(config.scan.max_size, Some(2048));
         assert_eq!(problems.len(), 3);
         assert!(problems[0].starts_with("line 3:"));
     }
 
     #[test]
-    fn agents_have_their_own_section() {
+    fn a_key_counts_only_in_its_section() {
         let mut config = AppConfig::default();
-        let problems = config.read_file(
-            "preview_size = 2048\n[agents]\nallowed = false\npicture_size = 512\n\
-             preview_size = 4096\n[agent]\nallowed = true\n",
-        );
-        assert_eq!(config.memory.preview_size, 2048);
+        let problems = config
+            .read_file("[agents]\nallowed = false\nmax_size = 4096\n[agent]\nallowed = true\n");
         assert!(!config.agents.allowed);
-        assert_eq!(config.agents.picture_size, 512);
-        // A key of another section, an unknown section and its key.
-        assert_eq!(problems.len(), 3);
+        assert_eq!(config.scan, AppConfig::default().scan);
+        assert_eq!(problems.len(), 2);
 
-        let variable = ("DUCTTAPE_AGENTS_PICTURE_SIZE".to_owned(), "640".to_owned());
+        let variable = ("DUCTTAPE_AGENTS_ALLOWED".to_owned(), "true".to_owned());
         assert!(config.read_environment([variable]).is_empty());
-        assert_eq!(config.agents.picture_size, 640);
+        assert!(config.agents.allowed);
     }
 
     #[test]
     fn the_environment_replaces_file_values() {
         let mut config = AppConfig::default();
         config.read_file("memory_limit_mb = 2048\n");
+        assert_eq!(config.memory.limit, MemoryLimit::Fixed(2048));
         let problems = config.read_environment([
             ("DUCTTAPE_MEMORY_LIMIT_MB".to_owned(), "auto".to_owned()),
-            ("DUCTTAPE_PREVIEW_SIZE".to_owned(), "x".to_owned()),
+            ("DUCTTAPE_SCAN_MAX_SIZE".to_owned(), "x".to_owned()),
             ("DUCTTAPE_BUILTIN_PANELS".to_owned(), "1".to_owned()),
             ("HOME".to_owned(), "/home/me".to_owned()),
         ]);
@@ -492,15 +505,27 @@ mod tests {
 
     #[test]
     fn limits_split_the_memory_between_previews_and_decodes() {
-        let config = MemoryConfig {
-            limit: MemoryLimit::Fixed(4096),
-            parallel_imports: Some(2),
-            ..MemoryConfig::default()
-        };
-        let limits = config.limits(1 << 30);
+        let mut memory = AppConfig::default().memory;
+        memory.limit = MemoryLimit::Fixed(4096);
+        memory.preview_share = 25;
+        let limits = memory.limits(1 << 30);
         assert_eq!(limits.total, 4 << 30);
         assert_eq!(limits.previews, (4 << 30) / 100 * 25);
-        assert_eq!(limits.parallel_imports, 2);
-        assert_eq!(MemoryConfig::default().limits(1 << 30).total, 1 << 30);
+        memory.limit = MemoryLimit::Automatic;
+        assert_eq!(memory.limits(1 << 30).total, 1 << 30);
+    }
+
+    #[test]
+    fn the_automatic_limit_is_a_part_of_the_memory_up_to_a_maximum() {
+        let memory = MemoryConfig {
+            automatic_percent: 50,
+            automatic_max: 4096,
+            automatic_unknown: 2048,
+            ..AppConfig::default().memory
+        };
+        assert_eq!(memory.automatic(Some(32 << 30)), 4 << 30);
+        assert_eq!(memory.automatic(Some(100 << 20)), 50 << 20);
+        assert_eq!(memory.automatic(None), 2 << 30);
+        assert_eq!(memory.automatic(Some(0)), 2 << 30);
     }
 }

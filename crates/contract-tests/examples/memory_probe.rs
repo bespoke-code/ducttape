@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use stitch_application::{AppConfig, RollService};
 use stitch_domain::SaveOptions;
-use stitch_imaging::{automatic_memory_limit, CacheDir, FileImageRepository};
+use stitch_imaging::{physical_memory, CacheDir, FileImageRepository};
 use stitch_storage::PanoramaFiles;
 use stitch_ui_core::{Jobs, Workbench};
 
@@ -58,12 +58,15 @@ fn main() {
     // Held until the probe ends; dropping it removes the cache directory.
     let cache = CacheDir::create().expect("cache directory");
     let roll_service = RollService::new(Arc::new(FileImageRepository::default()))
-        .with_limits(config.memory.limits(automatic_memory_limit()))
+        .with_limits(
+            config
+                .memory
+                .limits(config.memory.automatic(physical_memory())),
+        )
         .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
     let stitch_service = stitcher();
     let mut workbench = Workbench::new();
     let limits = roll_service.limits();
-    workbench.set_preview_size(limits.preview_size);
 
     let started = std::time::Instant::now();
     let mut jobs = Jobs::new(
@@ -88,7 +91,11 @@ fn main() {
         .roll()
         .images()
         .iter()
-        .filter_map(|image| image.scan.cached_preview(limits.preview_size))
+        .filter_map(|image| {
+            image
+                .scan
+                .cached_preview(config.preview.of(image.scan.longest_side()))
+        })
         .map(|preview| preview.pixels().len())
         .sum();
     println!(

@@ -1,28 +1,9 @@
-//! Memory limit derived from the physical memory of the machine, and the
-//! release of freed memory to the operating system.
+//! The physical memory of the machine, and the release of freed memory to the
+//! operating system.
 
-/// Upper limit for the memory the application plans to use.
-pub const MAX_AUTOMATIC_LIMIT: u64 = 4 << 30;
-/// Limit used when the physical memory cannot be read.
-const FALLBACK_LIMIT: u64 = 2 << 30;
-
-/// Half of the physical memory, at most [`MAX_AUTOMATIC_LIMIT`].
-///
-/// Half leaves room for the operating system, the GPU preview and other
-/// applications; on an 8 GB machine this gives the full 4 GB.
-pub fn automatic_memory_limit() -> u64 {
-    limit_for(physical_memory())
-}
-
-fn limit_for(physical: Option<u64>) -> u64 {
-    physical
-        .filter(|bytes| *bytes > 0)
-        .map(|bytes| (bytes / 2).min(MAX_AUTOMATIC_LIMIT))
-        .unwrap_or(FALLBACK_LIMIT)
-}
-
+/// Bytes of memory that this machine has, if the system tells.
 #[cfg(target_os = "macos")]
-fn physical_memory() -> Option<u64> {
+pub fn physical_memory() -> Option<u64> {
     let output = std::process::Command::new("/usr/sbin/sysctl")
         .args(["-n", "hw.memsize"])
         .output()
@@ -30,8 +11,9 @@ fn physical_memory() -> Option<u64> {
     String::from_utf8(output.stdout).ok()?.trim().parse().ok()
 }
 
+/// Bytes of memory that this machine or container has, if the system tells.
 #[cfg(target_os = "linux")]
-fn physical_memory() -> Option<u64> {
+pub fn physical_memory() -> Option<u64> {
     let total = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| parse_meminfo(&text));
@@ -46,7 +28,7 @@ fn physical_memory() -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn physical_memory() -> Option<u64> {
+pub fn physical_memory() -> Option<u64> {
     None
 }
 
@@ -75,15 +57,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_limit_is_half_the_memory_up_to_four_gigabytes() {
-        assert_eq!(limit_for(Some(8 << 30)), 4 << 30);
-        assert_eq!(limit_for(Some(32 << 30)), 4 << 30);
-        assert_eq!(limit_for(Some(4 << 30)), 2 << 30);
-        assert_eq!(limit_for(None), 2 << 30);
-        assert_eq!(limit_for(Some(0)), 2 << 30);
-    }
-
-    #[test]
     fn meminfo_total_is_read_in_bytes() {
         let text = "MemTotal:        8048576 kB\nMemFree:          123456 kB\n";
         assert_eq!(parse_meminfo(text), Some(8_048_576 * 1024));
@@ -98,10 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn this_machine_reports_its_memory_and_a_limit_from_it() {
+    fn this_machine_reports_its_memory() {
         let physical = physical_memory().expect("the memory of a macOS or Linux machine");
         assert!(physical >= 1 << 30, "{physical} bytes");
-        assert_eq!(automatic_memory_limit(), limit_for(Some(physical)));
-        assert!(automatic_memory_limit() >= 512 << 20);
     }
 }

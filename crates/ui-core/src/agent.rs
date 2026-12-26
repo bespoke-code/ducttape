@@ -26,11 +26,6 @@ use crate::jobs::{Jobs, Polled, Wake};
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
 
-/// Actions the window lists.
-const MAX_ACTIONS: usize = 6;
-/// An agent counts as active for this long after its last call.
-const ACTIVE: Duration = Duration::from_secs(30);
-
 /// What agents do now, as the user sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
@@ -117,7 +112,7 @@ impl Agent {
             return Activity::Paused;
         }
         self.last_call
-            .and_then(|call| ACTIVE.checked_sub(call.elapsed()))
+            .and_then(|call| self.config.get().active_time.checked_sub(call.elapsed()))
             .map_or(Activity::Idle, Activity::Working)
     }
 
@@ -207,7 +202,7 @@ impl Agent {
     fn log(&mut self, action: String) {
         log::info!("agent: {action}");
         self.actions.push_front(action);
-        self.actions.truncate(MAX_ACTIONS);
+        self.actions.truncate(self.config.get().recent_actions);
     }
 
     fn start_export(
