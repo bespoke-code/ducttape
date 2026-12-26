@@ -6,18 +6,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui;
-use stitch_application::{FileService, RollService, StitchService};
+use stitch_application::{RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions, ToneChannel};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    Agent, AgentSetup, DropEffect, FileChoice, FilePanel, FilePanelMode, Jobs, PreviewTarget, Wake,
-    Workbench, WorkbenchStatus,
+    Agent, AgentSetup, DropEffect, Jobs, PreviewTarget, RollItem, Wake, Workbench, WorkbenchStatus,
 };
 
 use crate::arrange::ArrangeState;
 use crate::canvas::PreviewState;
-use crate::dialog::FileDialog;
 use crate::export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
+use crate::file_panel::{FileChoice, FilePanel, FilePanelMode};
 use crate::inspector::{InspectorTab, Picker};
 #[cfg(target_os = "macos")]
 use crate::menu;
@@ -40,7 +39,8 @@ pub(crate) struct PendingExport {
 pub struct Services {
     pub roll: RollService,
     pub stitch: StitchService,
-    pub files: FileService,
+    /// The home folder of the user.
+    pub home: Option<PathBuf>,
     /// Gives freed image memory back to the system. Runs on the UI thread.
     pub release_memory: Wake,
     pub agent: Agent,
@@ -53,9 +53,10 @@ pub struct DucttapeApp {
     pub(crate) jobs: Jobs,
     pub(crate) agent: Agent,
     pub(crate) agent_setup: AgentSetup,
-    pub(crate) dialog: FileDialog,
-    /// What the in-app or system folder panel was opened for.
-    pub(crate) folder_for_export: bool,
+    pub(crate) file_panel: FilePanel,
+    requested_panel: Option<FilePanelMode>,
+    /// The photo that the save panel is open for.
+    photo_to_export: Option<RollItem>,
     pub(crate) thumbnails: HashMap<ImageId, egui::TextureHandle>,
     pub(crate) options: StitchOptions,
     pub(crate) preview: PreviewState,
@@ -104,6 +105,10 @@ impl eframe::App for DucttapeApp {
     /// Runs before each `ui`, and also while the window is hidden, so that a
     /// batch goes on in a minimized window.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // First, so that no work of an agent comes between the panel and this.
+        if let Some(choice) = self.file_panel.poll(!self.workbench.is_busy()) {
+            self.take_choice(choice);
+        }
         let mut polled = self.jobs.poll(&mut self.workbench);
         self.serve_agents(ctx, &mut polled);
         self.settle(ctx);
@@ -121,7 +126,7 @@ impl eframe::App for DucttapeApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
         self.follow_roll_name(&ctx);
@@ -157,8 +162,11 @@ impl eframe::App for DucttapeApp {
             self.menu = Some(menu);
         }
 
-        if let Some(choice) = self.dialog.show(&ctx) {
-            self.take_choice(choice);
+        if self.file_panel.is_open() {
+            // Covers the window, with its sheets, until the user is done.
+            egui::Modal::new(egui::Id::unique("file panel"))
+                .frame(egui::Frame::NONE)
+                .show(&ctx, |_| {});
         }
         self.arrange_window(&ctx);
         self.settings_window(&ctx);
@@ -288,6 +296,7 @@ impl eframe::App for DucttapeApp {
             // that just ended becomes a step in the next frame.
             ctx.request_repaint();
         }
+        self.open_requested_panel(frame);
     }
 }
 
@@ -341,7 +350,7 @@ impl DucttapeApp {
         let Services {
             roll,
             stitch,
-            files,
+            home,
             release_memory,
             agent,
             agent_setup,
@@ -364,14 +373,15 @@ impl DucttapeApp {
         let wake: Wake = Arc::new(move || ctx.request_repaint());
         let mut jobs = Jobs::new(roll, stitch, wake.clone(), release_memory);
         jobs.add(pending_paths);
-        let export_sheet = ExportSheet::new(files.home());
+        let export_sheet = ExportSheet::new(home);
         Self {
             workbench,
             jobs,
             agent,
             agent_setup,
-            dialog: FileDialog::new(FilePanel::new(files, wake)),
-            folder_for_export: false,
+            file_panel: FilePanel::new(wake),
+            requested_panel: None,
+            photo_to_export: None,
             thumbnails: HashMap::new(),
             options,
             preview: PreviewState::default(),
@@ -423,10 +433,18 @@ impl DucttapeApp {
         }
     }
 
-    /// Opens the Open or Save panel for `mode`: the system panel on macOS,
-    /// the matching in-app panel elsewhere.
+    /// Opens the Open or Save panel of the system at the end of this frame.
     pub(crate) fn request_file(&mut self, mode: FilePanelMode) {
-        let (start, filename) = match mode {
+        if !self.file_panel.is_open() {
+            self.requested_panel = Some(mode);
+        }
+    }
+
+    fn open_requested_panel(&mut self, window: &eframe::Frame) {
+        let Some(mode) = self.requested_panel.take() else {
+            return;
+        };
+        let (folder, file_name) = match mode {
             FilePanelMode::AddImages | FilePanelMode::OpenFolder => (None, String::new()),
             FilePanelMode::SaveImage => (
                 self.workbench.default_export_folder(),
@@ -435,22 +453,14 @@ impl DucttapeApp {
             ),
             FilePanelMode::SaveFolder => (self.workbench.default_export_folder(), String::new()),
         };
-        self.folder_for_export = mode == FilePanelMode::SaveFolder;
-        // DUCTTAPE_BUILTIN_PANELS=1 shows the Linux panels on macOS, so
-        // both can be checked on one machine.
+        self.photo_to_export = self.workbench.shown_photo();
+        let panel = &mut self.file_panel;
+        let open = || panel.open(mode, folder, &file_name, window);
         #[cfg(target_os = "macos")]
-        if std::env::var_os("DUCTTAPE_BUILTIN_PANELS").is_none() {
-            let run = || native::run(mode, start, filename);
-            let choice = match &self.menu {
-                Some(menu) => menu.with_system_editing(run),
-                None => run(),
-            };
-            if let Some(choice) = choice {
-                self.take_choice(choice);
-            }
-            return;
+        if let Some(menu) = &self.menu {
+            return menu.with_system_editing(open);
         }
-        self.dialog.open(mode, start, filename);
+        open();
     }
 
     pub(crate) fn remove(&mut self, frames: Vec<ImageId>) {
@@ -562,14 +572,14 @@ impl DucttapeApp {
                 if let Some(format) = SaveFormat::from_path(&path) {
                     self.photo_format = format;
                 }
-                let path = self.photo_format.path(path);
-                self.jobs.export_photo(&mut self.workbench, &path);
+                if let Some(photo) = self.photo_to_export {
+                    self.jobs
+                        .export_photo(&mut self.workbench, photo, &path, self.photo_format);
+                }
             }
             FileChoice::SaveFolder(folder) => {
-                if self.folder_for_export {
-                    self.export_sheet.set_folder(folder);
-                    self.export_sheet.open();
-                }
+                self.export_sheet.set_folder(folder);
+                self.export_sheet.open();
             }
         }
     }

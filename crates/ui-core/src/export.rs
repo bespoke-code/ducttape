@@ -183,20 +183,23 @@ impl Workbench {
         !self.is_busy() && (self.result().is_some() || self.selected.is_some())
     }
 
-    /// The export of the shown photo with its edits to one file.
+    /// The export of one photo with its edits to one file.
     pub fn photo_export(
         &self,
+        photo: RollItem,
         locator: &ImageLocator,
         options: SaveOptions,
     ) -> CoreResult<ExportJob> {
         self.ensure_not_source(locator)?;
-        let scan = self.shown_scan()?.clone();
-        let photo = self.shown_photo().ok_or(CoreError::NoStitchResult)?;
-        let version = self.version(photo).ok_or(CoreError::NoStitchResult)?;
+        let (Some(scan), Some(version)) = (self.scan_of(photo), self.version(photo)) else {
+            return Err(CoreError::InvalidValue(
+                "The photo is not in the roll any more.".to_owned(),
+            ));
+        };
         Ok(ExportJob {
             files: vec![ExportFile {
                 locator: locator.clone(),
-                scan,
+                scan: scan.clone(),
                 photo,
                 version,
             }],
@@ -206,9 +209,13 @@ impl Workbench {
 
     /// Writes the shown photo to `locator` and waits for it.
     pub fn export(&self, service: &RollService, locator: &ImageLocator) -> CoreResult<()> {
-        self.photo_export(locator, SaveOptions::default())?
-            .run(service, &|_| {})
-            .map(drop)
+        self.photo_export(
+            self.shown_photo().ok_or(CoreError::NoStitchResult)?,
+            locator,
+            SaveOptions::default(),
+        )?
+        .run(service, &|_| {})
+        .map(drop)
     }
 
     /// Refuses a destination that is one of the loaded source files.

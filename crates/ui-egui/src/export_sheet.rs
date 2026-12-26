@@ -7,7 +7,7 @@ use egui::{
     vec2, Align, Color32, Context, Frame, Key, Layout, Margin, Modifiers, RichText, ScrollArea,
     Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
 };
-use stitch_application::path_name;
+use stitch_domain::ImageLocator;
 use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES};
 use stitch_ui_core::ExportEntry;
 
@@ -36,7 +36,7 @@ impl Location {
             Self::Desktop => "Desktop".to_owned(),
             Self::Documents => "Documents".to_owned(),
             Self::Pictures => "Pictures".to_owned(),
-            Self::Folder(path) => path_name(path),
+            Self::Folder(path) => ImageLocator::from(path.as_path()).display_name(),
         }
     }
 

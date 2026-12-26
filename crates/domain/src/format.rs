@@ -46,15 +46,6 @@ impl SaveFormat {
         }
     }
 
-    /// `name` with the preferred extension of this format.
-    pub fn name_file(self, name: &str) -> String {
-        let stem = Path::new(name.trim())
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        format!("{stem}.{}", self.extension())
-    }
-
     /// `path` with an extension of this format. One that it accepts stays.
     pub fn path(self, mut path: PathBuf) -> PathBuf {
         if Self::from_path(&path) != Some(self) {
@@ -81,12 +72,7 @@ mod tests {
     }
 
     #[test]
-    fn names_and_paths_take_the_extension_of_the_format() {
-        assert_eq!(
-            SaveFormat::Jpeg.name_file(" scan-stitched.png "),
-            "scan-stitched.jpg"
-        );
-        assert_eq!(SaveFormat::WebP.name_file("scan"), "scan.webp");
+    fn a_path_takes_the_extension_of_the_format() {
         let path = |format: SaveFormat| format.path(PathBuf::from("/tmp/scan.jpeg"));
         assert_eq!(path(SaveFormat::Jpeg), Path::new("/tmp/scan.jpeg"));
         assert_eq!(path(SaveFormat::Png), Path::new("/tmp/scan.png"));

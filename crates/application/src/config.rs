@@ -574,7 +574,7 @@ mod tests {
         let problems = config.read_environment([
             ("DUCTTAPE_MEMORY_LIMIT_MB".to_owned(), "auto".to_owned()),
             ("DUCTTAPE_SCAN_MAX_SIZE".to_owned(), "x".to_owned()),
-            ("DUCTTAPE_BUILTIN_PANELS".to_owned(), "1".to_owned()),
+            ("DUCTTAPE_UNKNOWN".to_owned(), "1".to_owned()),
             ("HOME".to_owned(), "/home/me".to_owned()),
         ]);
         assert_eq!(config.memory.limit, MemoryLimit::Automatic);

@@ -11,7 +11,6 @@ pub mod canvas;
 pub mod color;
 pub mod config;
 pub mod features;
-pub mod files;
 pub mod film;
 pub mod frames;
 pub mod import;
@@ -31,7 +30,6 @@ pub use config::{
     StitchingConfig,
 };
 pub use features::FeatureService;
-pub use files::{path_name, sort_entries, Choosable, FileService, FolderEntry, SortColumn};
 pub use film::FilmService;
 pub use frames::StitchFrame;
 pub use import::{is_raw_scan, is_supported_scan, ImportPlan, RAW_EXTENSIONS, SCAN_EXTENSIONS};
