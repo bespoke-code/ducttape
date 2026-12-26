@@ -1,4 +1,5 @@
-//! Lines up two frames by the film itself.
+//! Lines up two frames by the film grain in their overlap, from a rough
+//! placement.
 //!
 //! Both frames show the same grain in their overlap, so small patches of it
 //! correlate even where the photo is an empty wall. Patches are searched near

@@ -26,7 +26,7 @@ pub struct OpenCode {
     folder: PathBuf,
 }
 
-/// The path of this program, without links. An agent starts it from there.
+/// The path of this program, without links.
 pub fn this_program() -> Result<PathBuf, String> {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
