@@ -52,9 +52,9 @@
     },
     {
       "group": "cycles",
-      "title": "UI core: workbench and six parts",
-      "cycle": ["ui-core/edits", "ui-core/history", "ui-core/import", "ui-core/metadata", "ui-core/previews", "ui-core/stitching", "ui-core/workbench"],
-      "text": "`workbench` stores types from `edits`, `history`, `import`, `metadata`, `previews` and `stitching`, and each of those adds methods to `Workbench`. They are one unit in seven files, and each can touch all of its state. `history` must know all of it, because it saves and restores the state for undo.",
+      "title": "UI core: workbench and five parts",
+      "cycle": ["ui-core/edits", "ui-core/history", "ui-core/metadata", "ui-core/previews", "ui-core/stitching", "ui-core/workbench"],
+      "text": "`workbench` stores types from `edits`, `history`, `metadata`, `previews` and `stitching`, and each of those adds methods to `Workbench`. They are one unit in six files, and each can touch all of its state. `history` must know all of it, because it saves and restores the state for undo.",
       "fix": "Give preview caches and panorama work their own types with their own methods."
     },
     {

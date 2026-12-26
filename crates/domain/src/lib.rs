@@ -59,6 +59,6 @@ pub use roll_list::{Panorama, RollItem, RollList, MAX_PANORAMA_FRAMES};
 pub use scan::{fit_preview, PreviewCache, PreviewSize, Scan};
 pub use stitch::{
     ColorCurve, HomographyEstimate, ImagePlacement, OverlapFit, PairDiagnostics, Reach,
-    RoughPlacement, StitchDiagnostics, StitchOptions, StitchProgress, StitchResult, StitchStage,
-    WarpLayer, WarpOptions,
+    RoughPlacement, StitchDiagnostics, StitchOptions, StitchProgress, StitchResult, WarpLayer,
+    WarpOptions,
 };

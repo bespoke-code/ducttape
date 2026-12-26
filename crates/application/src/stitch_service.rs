@@ -6,7 +6,7 @@ use std::time::Instant;
 use stitch_domain::{
     Clock, ColorCurve, Compositor, CoreError, CoreResult, Homography, ImagePlacement,
     LensDistortion, ProgressSink, RgbaImage, SourceImage, StitchDiagnostics, StitchOptions,
-    StitchProgress, StitchResult, StitchStage, WarpOptions, MAX_PANORAMA_FRAMES,
+    StitchProgress, StitchResult, WarpOptions, MAX_PANORAMA_FRAMES,
 };
 
 use crate::canvas::plan_canvas;
@@ -146,12 +146,10 @@ impl StitchService {
         for (layer, color) in plan.layers.iter_mut().zip(colors.iter()) {
             layer.color = color.clone();
         }
-        progress.report(StitchProgress::new(
-            StitchStage::Compositing,
-            0,
-            1,
-            format!("Blending {} x {} canvas", plan.width, plan.height),
-        ));
+        progress.report(StitchProgress {
+            current: 0,
+            total: 1,
+        });
 
         let warp_options = WarpOptions {
             canvas_width: plan.width,
@@ -172,12 +170,10 @@ impl StitchService {
             })
             .collect();
 
-        progress.report(StitchProgress::new(
-            StitchStage::Finished,
-            1,
-            1,
-            "Stitch complete",
-        ));
+        progress.report(StitchProgress {
+            current: 1,
+            total: 1,
+        });
 
         Ok(StitchResult {
             image: Arc::new(composited),
@@ -468,7 +464,7 @@ mod tests {
         let scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (300.0, 10.0)])
             .overlap(2, 1, 40, 40)
             .overlap(3, 2, 32, 32);
-        let stages = Mutex::new(Vec::new());
+        let steps = Mutex::new(Vec::new());
         let result = service(scene)
             .stitch(
                 &frames(3, 200, 100),
@@ -476,10 +472,10 @@ mod tests {
                 &[],
                 &StitchOptions::default(),
                 &|progress: StitchProgress| {
-                    stages
+                    steps
                         .lock()
                         .unwrap()
-                        .push((progress.stage, progress.current, progress.total));
+                        .push((progress.current, progress.total));
                 },
             )
             .unwrap();
@@ -502,18 +498,17 @@ mod tests {
                 (3, 1, 0, 0, false, false)
             ]
         );
-        use StitchStage::*;
         assert_eq!(
-            *stages.lock().unwrap(),
+            *steps.lock().unwrap(),
             [
-                (ExtractingFeatures, 0, Some(3)),
-                (ExtractingFeatures, 1, Some(3)),
-                (ExtractingFeatures, 2, Some(3)),
-                (EstimatingTransforms, 0, Some(2)),
-                (Matching, 1, Some(2)),
-                (Matching, 2, Some(2)),
-                (Compositing, 0, Some(1)),
-                (Finished, 1, Some(1)),
+                (0, 3),
+                (1, 3),
+                (2, 3),
+                (0, 2),
+                (1, 2),
+                (2, 2),
+                (0, 1),
+                (1, 1),
             ]
         );
         assert!(result.placements[0].color.is_identity());

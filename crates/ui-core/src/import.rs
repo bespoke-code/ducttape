@@ -2,27 +2,15 @@
 
 use stitch_domain::{CoreError, CoreResult, EditSettings, ImageId, LoadedFrame};
 
+use crate::running::{Import, Running};
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
 
-/// Frames that load in the background and join the roll one by one.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Import {
-    pub(crate) total: usize,
-    pub(crate) added: usize,
-    pub(crate) failed: Vec<String>,
-}
-
 impl Import {
-    /// Frames that were added or could not be opened.
-    pub(crate) fn done(&self) -> usize {
-        self.added + self.failed.len()
-    }
-
     /// What the import added and what it did not, one sentence each.
-    pub(crate) fn summary(&self, cancelled: bool) -> String {
+    fn summary(&self, cancelled: bool) -> String {
         let mut sentences = vec![format!("Added {} photo{}.", self.added, plural(self.added))];
-        let failed = self.failed.len();
+        let failed = self.failed;
         if failed > 0 {
             sentences.push(format!(
                 "{failed} file{} could not be opened.",
@@ -41,13 +29,10 @@ impl Workbench {
     /// Starts adding `total` frames that a worker loads one by one. The roll
     /// takes no other change until [`Self::finish_import`].
     pub fn begin_import(&mut self, total: usize) -> CoreResult<()> {
-        self.ensure_idle()?;
-        self.import = Some(Import {
+        self.begin(Running::Import(Import {
             total,
             ..Import::default()
-        });
-        self.set_status(WorkbenchStatus::Loading { done: 0, total });
-        Ok(())
+        }))
     }
 
     /// Appends a loaded frame as a single photo. The first frame of an
@@ -61,48 +46,39 @@ impl Workbench {
         self.metadata.insert(id, metadata);
         self.mark_imported(id);
         self.after_roll_change(&references, &[]);
-        if let Some(import) = self.import.as_mut() {
+        let mut first_of_import = false;
+        if let Some(Running::Import(import)) = &mut self.running {
             import.added += 1;
+            first_of_import = import.added == 1;
         }
-        let first_of_import = self.import.as_ref().is_some_and(|import| import.added == 1);
         if (first_of_import && !self.canvas_held) || self.selected.is_none() {
             self.selected = Some(id);
             self.preview_selection();
         }
-        self.report_import();
         id
     }
 
     /// Counts a file of the import that could not be loaded.
     pub fn skip_frame(&mut self, name: &str, error: &CoreError) {
         log::warn!("could not open {name}: {error}");
-        if let Some(import) = self.import.as_mut() {
-            import.failed.push(name.to_owned());
+        if let Some(Running::Import(import)) = &mut self.running {
+            import.failed += 1;
         }
-        self.report_import();
     }
 
     /// Ends the import and reports what was added and what was not.
     pub fn finish_import(&mut self, cancelled: bool) {
-        let Some(import) = self.import.take() else {
+        let Some(Running::Import(import)) = &self.running else {
             return;
         };
         let message = import.summary(cancelled);
-        let status = match (import.added, import.failed.is_empty()) {
+        let status = match (import.added, import.failed == 0) {
             (0, true) if self.roll.is_empty() => WorkbenchStatus::Empty,
             (0, false) => WorkbenchStatus::Failed(message),
             _ => WorkbenchStatus::Ready(message),
         };
+        self.running = None;
         self.set_status(status);
-    }
-
-    pub(crate) fn report_import(&mut self) {
-        if let Some(import) = &self.import {
-            self.set_status(WorkbenchStatus::Loading {
-                done: import.done(),
-                total: import.total,
-            });
-        }
     }
 }
 
@@ -145,10 +121,10 @@ mod tests {
             if index == 0 {
                 assert_eq!(workbench.selected(), Some(added[0]));
                 assert!(workbench.preview().is_some());
-                assert_eq!(
-                    workbench.status(),
-                    &WorkbenchStatus::Loading { done: 1, total: 3 }
-                );
+                let Some(Running::Import(import)) = workbench.running() else {
+                    panic!("the import ended early");
+                };
+                assert_eq!((import.done(), import.total), (1, 3));
             }
         }
         assert_eq!(workbench.group_frames(&added), Err(CoreError::Busy));

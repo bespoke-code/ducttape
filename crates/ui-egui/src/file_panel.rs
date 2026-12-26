@@ -73,8 +73,8 @@ impl FilePanel {
     }
 
     /// The choice, once the user made one. A photo to save and a crash, whose
-    /// message would end the work that runs, come only when no work runs:
-    /// then it `can_export`. Until then the panel counts as open.
+    /// message the end of other work would replace, come only when no work
+    /// runs: then it `can_export`. Until then the panel counts as open.
     pub(crate) fn poll(&mut self, can_export: bool) -> Option<FileChoice> {
         match Background::poll(&mut self.answer) {
             Some(News::Done(choice)) => self.waiting = choice,

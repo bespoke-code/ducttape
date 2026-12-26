@@ -3,7 +3,7 @@
 
 use eframe::egui;
 use stitch_domain::TonePoint;
-use stitch_ui_core::WorkbenchStatus;
+use stitch_ui_core::{Running, WorkbenchStatus};
 
 use crate::app::{DucttapeApp, MACOS_WINDOW_CONTROLS_WIDTH};
 use crate::command::{shortcut_text, Command};
@@ -52,14 +52,19 @@ impl DucttapeApp {
         if let Some((done, total)) = self.jobs.batch_progress() {
             return format!("Stitching {} of {total}", (done + 1).min(total));
         }
+        if let Some(work) = self.workbench.running() {
+            return match work {
+                Running::Stitch { .. } => "Stitching…".to_owned(),
+                Running::Import(import) => {
+                    let total = import.total;
+                    format!("{}/{total}", (import.done() + 1).min(total))
+                }
+                Running::Export { done, total } => {
+                    format!("Exporting {} of {total}", (done + 1).min(*total))
+                }
+            };
+        }
         match self.workbench.status() {
-            WorkbenchStatus::Busy { .. } => "Stitching…".to_owned(),
-            WorkbenchStatus::Loading { done, total } => {
-                format!("{}/{total}", (done + 1).min(*total))
-            }
-            WorkbenchStatus::Exporting { done, total } => {
-                format!("Exporting {} of {total}", (done + 1).min(*total))
-            }
             WorkbenchStatus::Ready(message) => message.clone(),
             WorkbenchStatus::Empty | WorkbenchStatus::Failed(_) => {
                 let view = self.workbench.roll_view();
@@ -80,15 +85,12 @@ impl DucttapeApp {
 
     /// Overall progress for the title bar while work runs.
     pub(crate) fn progress(&self) -> Option<f32> {
-        if let WorkbenchStatus::Loading { done, total }
-        | WorkbenchStatus::Exporting { done, total } = self.workbench.status()
-        {
-            return Some(*done as f32 / (*total).max(1) as f32);
-        }
-        let WorkbenchStatus::Busy { fraction, .. } = self.workbench.status() else {
-            return None;
+        let part = |done: usize, total: usize| done as f32 / total.max(1) as f32;
+        let current = match self.workbench.running()? {
+            Running::Import(import) => return Some(part(import.done(), import.total)),
+            Running::Export { done, total } => return Some(part(*done, *total)),
+            Running::Stitch { fraction, .. } => *fraction,
         };
-        let current = fraction.unwrap_or(0.0);
         Some(match self.jobs.batch_progress() {
             Some((done, total)) if total > 0 => (done as f32 + current) / total as f32,
             _ => current,

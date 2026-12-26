@@ -7,7 +7,7 @@
 
 use stitch_domain::{
     CoreError, CoreResult, Homography, ImageId, LensDistortion, PairDiagnostics, Point,
-    ProgressSink, Reach, StitchOptions, StitchProgress, StitchStage,
+    ProgressSink, Reach, StitchOptions, StitchProgress,
 };
 
 use crate::bundle::{fit_error, fit_frames, PairLink};
@@ -70,12 +70,10 @@ impl RegistrationService {
         progress: &dyn ProgressSink,
     ) -> CoreResult<Registration> {
         let features = self.features.extract(images, options, progress)?;
-        progress.report(StitchProgress::new(
-            StitchStage::EstimatingTransforms,
-            0,
-            images.len() - 1,
-            "Registering images",
-        ));
+        progress.report(StitchProgress {
+            current: 0,
+            total: images.len() - 1,
+        });
         let frames = Frames {
             images,
             features,
@@ -104,12 +102,10 @@ impl RegistrationService {
             pairs: Vec::new(),
         };
         for index in 1..images.len() {
-            progress.report(StitchProgress::new(
-                StitchStage::Matching,
-                index,
-                images.len() - 1,
-                format!("Matching {}", images[index].name),
-            ));
+            progress.report(StitchProgress {
+                current: index,
+                total: images.len() - 1,
+            });
             // The previous frame and the first one are the likely neighbours.
             let mut candidates: Vec<usize> = (0..index).rev().collect();
             candidates[1..].rotate_right(usize::from(index > 1));

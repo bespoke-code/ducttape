@@ -232,59 +232,18 @@ pub struct WarpOptions {
     pub feather_fraction: f32,
 }
 
-/// Stage of a long-running stitch operation.
+/// How far one stage of a stitch is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StitchStage {
-    ExtractingFeatures,
-    Matching,
-    EstimatingTransforms,
-    Compositing,
-    Finished,
-}
-
-impl StitchStage {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::ExtractingFeatures => "Detecting features",
-            Self::Matching => "Matching features",
-            Self::EstimatingTransforms => "Estimating transforms",
-            Self::Compositing => "Blending panorama",
-            Self::Finished => "Finished",
-        }
-    }
-}
-
-/// A progress notification emitted by the application layer.
-#[derive(Clone, Debug)]
 pub struct StitchProgress {
-    pub stage: StitchStage,
     /// Zero-based unit within the stage.
     pub current: usize,
-    /// Total units in the stage. `None` for indeterminate progress.
-    pub total: Option<usize>,
-    pub message: String,
+    /// All units of the stage, at least one.
+    pub total: usize,
 }
 
 impl StitchProgress {
-    pub fn new(
-        stage: StitchStage,
-        current: usize,
-        total: usize,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            stage,
-            current,
-            total: Some(total),
-            message: message.into(),
-        }
-    }
-
-    pub fn fraction(&self) -> Option<f32> {
-        match self.total {
-            Some(total) if total > 0 => Some((self.current as f32 / total as f32).clamp(0.0, 1.0)),
-            _ => None,
-        }
+    pub fn fraction(self) -> f32 {
+        self.current as f32 / self.total as f32
     }
 }
 
@@ -546,17 +505,12 @@ mod progress_tests {
     use super::*;
 
     #[test]
-    fn progress_is_a_clamped_fraction_of_a_known_total() {
-        let progress =
-            |current, total| StitchProgress::new(StitchStage::Matching, current, total, "");
-        assert_eq!(progress(1, 4).fraction(), Some(0.25));
-        assert_eq!(progress(6, 4).fraction(), Some(1.0));
-        assert_eq!(progress(0, 0).fraction(), None);
-        let unknown = StitchProgress {
-            total: None,
-            ..progress(1, 4)
-        };
-        assert_eq!(unknown.fraction(), None);
+    fn progress_is_the_finished_part_of_a_stage() {
+        let progress = |current, total| StitchProgress { current, total }.fraction();
+        assert_eq!(
+            [progress(0, 4), progress(1, 4), progress(4, 4)],
+            [0.0, 0.25, 1.0]
+        );
     }
 
     #[test]

@@ -146,12 +146,10 @@ mod tests {
         let ids = frame_ids(&workbench);
         workbench.group_frames(&ids[..2]).unwrap();
         workbench.begin_stitch().unwrap();
-        workbench.report_progress(StitchProgress::new(
-            stitch_domain::StitchStage::Matching,
-            1,
-            2,
-            "Matching",
-        ));
+        workbench.report_progress(StitchProgress {
+            current: 1,
+            total: 2,
+        });
         assert!(!workbench.can_add_scans());
         assert!(!workbench.can_start_new_roll());
         assert!(!workbench.can_export_roll());

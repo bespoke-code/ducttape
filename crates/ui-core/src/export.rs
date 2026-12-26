@@ -7,6 +7,7 @@ use stitch_domain::{
     file_stem, CoreError, CoreResult, ImageId, ImageLocator, RollItem, SaveOptions, Scan,
 };
 
+use crate::running::Running;
 use crate::view::{ExportEntry, PreviewTarget};
 use crate::workbench::{PhotoVersion, Workbench};
 
@@ -177,6 +178,13 @@ impl Workbench {
                     || self.has_open_crop(*photo)
             })
             .count()
+    }
+
+    /// Counts the files of the export that are written.
+    pub(crate) fn report_export(&mut self, written: usize) {
+        if let Some(Running::Export { done, .. }) = &mut self.running {
+            *done = written;
+        }
     }
 
     pub fn can_export(&self) -> bool {
