@@ -39,16 +39,18 @@ const ANSWER_TIME_CHOICES: [Duration; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPane {
     Memory,
+    Stitching,
     Agents,
     Advanced,
 }
 
 impl SettingsPane {
-    const ALL: [Self; 3] = [Self::Memory, Self::Agents, Self::Advanced];
+    const ALL: [Self; 4] = [Self::Memory, Self::Stitching, Self::Agents, Self::Advanced];
 
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Memory => "Memory",
+            Self::Stitching => "Stitching",
             Self::Agents => "Agents",
             Self::Advanced => "Advanced",
         }
@@ -57,6 +59,7 @@ impl SettingsPane {
     fn icon(self) -> (Icon, Color32) {
         match self {
             Self::Memory => (Icon::Memory, Color32::from_rgb(52, 168, 83)),
+            Self::Stitching => (Icon::Stitch, Color32::from_rgb(10, 132, 255)),
             Self::Agents => (Icon::Agent, Color32::from_rgb(175, 82, 222)),
             Self::Advanced => (Icon::Gear, Color32::from_rgb(142, 142, 147)),
         }
@@ -103,6 +106,9 @@ pub(crate) fn pane_list(ui: &mut egui::Ui, shown: &mut SettingsPane) -> bool {
     *shown != before
 }
 
+const FILM: &str = "Align on the film";
+const ABOUT_FILM: &str =
+    "Line up scans by their film grain and correct the lens. Turn it off for digital photos.";
 const ALLOW: &str = "Allow agents";
 const ABOUT_ALLOW: &str = "Agents on this computer can work on the open roll";
 const FOLLOW: &str = "Follow agent";
@@ -194,6 +200,19 @@ impl Settings {
             });
         });
         *memory != before
+    }
+
+    /// Shows the Stitching section. Returns true when a value changed.
+    pub(crate) fn stitching_section(&mut self, ui: &mut egui::Ui) -> bool {
+        let stitching = &mut self.config.stitching;
+        let before = *stitching;
+        setting_group(ui, None, |ui| {
+            setting_row(ui, FILM, |ui| {
+                switch(ui, &mut stitching.film_alignment, FILM).on_hover_text(ABOUT_FILM);
+            });
+        });
+        ui.weak("Changes apply to the next stitch.");
+        *stitching != before
     }
 
     /// Shows the Agents section. Returns true when a value changed.

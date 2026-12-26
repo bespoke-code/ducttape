@@ -3,16 +3,20 @@
 //!
 //! `cargo run --release -p stitch-contract-tests --example memory_probe -- 36 a.jpg b.jpg`
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use stitch_application::{AppConfig, RollService, StitchService, SystemClock};
+use stitch_application::{AppConfig, RollService};
 use stitch_domain::SaveOptions;
-use stitch_imaging::{automatic_memory_limit, BilinearCompositor, CacheDir, FileImageRepository};
+use stitch_imaging::{automatic_memory_limit, CacheDir, FileImageRepository};
 use stitch_storage::PanoramaFiles;
 use stitch_ui_core::{Jobs, Workbench};
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+
+use common::stitcher;
 
 /// Physical memory the process uses, compressed pages included. Falls back
 /// to the resident set size where `footprint` is not available.
@@ -56,13 +60,7 @@ fn main() {
     let roll_service = RollService::new(Arc::new(FileImageRepository::default()))
         .with_limits(config.memory.limits(automatic_memory_limit()))
         .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
-    let stitch_service = StitchService::new(
-        Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher),
-        Arc::new(RansacHomographyEstimator::default()),
-        Arc::new(BilinearCompositor),
-        Arc::new(SystemClock),
-    );
+    let stitch_service = stitcher();
     let mut workbench = Workbench::new();
     let limits = roll_service.limits();
     workbench.set_preview_size(limits.preview_size);

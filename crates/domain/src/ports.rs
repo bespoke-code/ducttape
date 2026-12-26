@@ -5,10 +5,13 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::features::{FeatureMatch, FeatureSet};
+use crate::geometry::Homography;
 use crate::image::{GrayImage, RgbaImage};
 use crate::metadata::PhotoMetadata;
 use crate::roll::ImageLocator;
-use crate::stitch::{HomographyEstimate, StitchOptions, StitchProgress, WarpLayer, WarpOptions};
+use crate::stitch::{
+    HomographyEstimate, OverlapFit, Reach, StitchOptions, StitchProgress, WarpLayer, WarpOptions,
+};
 use crate::CoreResult;
 
 /// An image and its preview, independent of where it came from.
@@ -246,6 +249,20 @@ pub trait HomographyEstimator: Send + Sync {
         matches: &[FeatureMatch],
         options: &StitchOptions,
     ) -> CoreResult<HomographyEstimate>;
+}
+
+/// Lines up two overlapping frames on their pixels, from a rough placement.
+/// It needs no distinct features: the film grain is enough.
+pub trait OverlapAligner: Send + Sync {
+    /// `rough` maps query coordinates near their place in the target.
+    /// `None` means that the overlap does not agree on one placement.
+    fn align(
+        &self,
+        query: &GrayImage,
+        target: &GrayImage,
+        rough: &Homography,
+        reach: Reach,
+    ) -> Option<OverlapFit>;
 }
 
 /// Warps layers into a common canvas and blends overlapping pixels.

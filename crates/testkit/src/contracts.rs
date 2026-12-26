@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use stitch_domain::{
     Clock, ColorCurve, CommandStatus, Compositor, CoreError, FeatureExtractor, FeatureMatch,
-    FeatureMatcher, Homography, HomographyEstimator, ImageLocator, ImageRepository, Point,
-    RgbaImage, StitchOptions, TerminalCommand, WarpLayer, WarpOptions,
+    FeatureMatcher, GrayImage, Homography, HomographyEstimator, ImageLocator, ImageRepository,
+    LensDistortion, OverlapAligner, Point, Reach, RgbaImage, StitchOptions, TerminalCommand,
+    WarpLayer, WarpOptions,
 };
 
-use crate::fixtures::{features_at_points, grid_points, textured_gray};
+use crate::fixtures::{features_at_points, film_grain, grid_points, textured_gray};
 
 /// Contract for [`ImageRepository`].
 pub fn image_repository_contract(
@@ -158,6 +159,43 @@ pub fn homography_estimator_contract(estimator: &dyn HomographyEstimator) {
     );
 }
 
+/// Contract for [`OverlapAligner`]: it corrects a rough placement, and it
+/// says so when the overlap does not show the right one.
+pub fn overlap_aligner_contract(aligner: &dyn OverlapAligner) {
+    let film = film_grain(700, 300, 5);
+    let frame = |left: u32| GrayImage::from_fn(420, 300, |x, y| film.at(x + left, y));
+    let (target, query) = (frame(0), frame(280));
+    let rough = Homography::translation(287.0, -5.0);
+    let fit = aligner
+        .align(&query, &target, &rough, Reach::Far)
+        .expect("the film shows where the frames line up");
+    assert!(fit.points.len() >= 8, "{} points", fit.points.len());
+    let place = |point| {
+        Homography::translation(280.0, 0.0)
+            .transform(point)
+            .unwrap()
+    };
+    for (from, to) in &fit.points {
+        assert!(place(*from).distance(*to) < 1.0, "{from:?} -> {to:?}");
+    }
+    for corner in [Point::new(0.0, 0.0), Point::new(139.0, 299.0)] {
+        let found = fit.homography.transform(corner).unwrap();
+        assert!(found.distance(place(corner)) < 1.0, "{found:?}");
+    }
+
+    let close = Homography::translation(281.0, 1.0);
+    let near = aligner.align(&query, &target, &close, Reach::Near).unwrap();
+    let corner = near.homography.transform(Point::new(0.0, 0.0)).unwrap();
+    assert!(corner.distance(Point::new(280.0, 0.0)) < 1.0, "{corner:?}");
+
+    let blank = GrayImage::from_fn(420, 300, |_, _| 0.5);
+    assert_eq!(aligner.align(&blank, &blank, &rough, Reach::Far), None);
+    let other = film_grain(420, 300, 77);
+    assert_eq!(aligner.align(&other, &target, &rough, Reach::Far), None);
+    let apart = Homography::translation(5000.0, 0.0);
+    assert_eq!(aligner.align(&query, &target, &apart, Reach::Far), None);
+}
+
 /// Contract for [`Compositor`].
 pub fn compositor_contract(compositor: &dyn Compositor) {
     let image = RgbaImage::from_fn(48, 32, |x, y| [(x * 4) as u8, (y * 6) as u8, 77, 255]);
@@ -172,6 +210,7 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
                 name: "single".to_owned(),
                 image: Arc::new(image.clone()),
                 homography: Homography::identity(),
+                lens: LensDistortion::NONE,
                 color: ColorCurve::identity(),
             }],
             &options,
@@ -190,12 +229,14 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
                     name: "red".to_owned(),
                     image: Arc::new(red),
                     homography: Homography::identity(),
+                    lens: LensDistortion::NONE,
                     color: ColorCurve::identity(),
                 },
                 WarpLayer {
                     name: "blue".to_owned(),
                     image: Arc::new(blue),
                     homography: Homography::translation(50.0, 0.0),
+                    lens: LensDistortion::NONE,
                     color: ColorCurve::identity(),
                 },
             ],
@@ -220,6 +261,7 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
                 name: "toned".to_owned(),
                 image: Arc::new(RgbaImage::from_fn(8, 8, |_, _| [100, 50, 25, 255])),
                 homography: Homography::identity(),
+                lens: LensDistortion::NONE,
                 color: gain_curve([2.0, 0.5, 1.0]),
             }],
             &WarpOptions {
@@ -234,6 +276,37 @@ pub fn compositor_contract(compositor: &dyn Compositor) {
         [200, 25, 25, 255],
         "the layer color curve must be applied"
     );
+
+    // The lens put this mark 8 pixels further out than it is on the film.
+    let mut scan = RgbaImage::from_fn(201, 101, |_, _| [20, 20, 20, 255]);
+    let mark = Point::new(180.0, 50.0);
+    scan = RgbaImage::from_fn(201, 101, |x, y| {
+        if (x as f64 - mark.x).abs() <= 1.0 && (y as f64 - mark.y).abs() <= 1.0 {
+            [250, 250, 250, 255]
+        } else {
+            scan.pixel(x, y)
+        }
+    });
+    let straightened = compositor
+        .composite(
+            &[WarpLayer {
+                name: "bent".to_owned(),
+                image: Arc::new(scan),
+                homography: Homography::identity(),
+                lens: LensDistortion {
+                    curvature: 8.0 / 72.0f64.powi(3),
+                },
+                color: ColorCurve::identity(),
+            }],
+            &WarpOptions {
+                canvas_width: 201,
+                canvas_height: 101,
+                feather_fraction: 0.0,
+            },
+        )
+        .unwrap();
+    assert_eq!(straightened.pixel(172, 50), [250, 250, 250, 255]);
+    assert_eq!(straightened.pixel(180, 50), [20, 20, 20, 255]);
 
     assert!(compositor.composite(&[], &options).is_err());
 }

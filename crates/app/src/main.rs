@@ -9,7 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use stitch_application::{
-    AppConfig, CommandService, ConfigStore, FileService, RollService, StitchService, SystemClock,
+    AppConfig, CommandService, ConfigStore, FeatureService, FileService, FilmService,
+    RegistrationService, RollService, StitchService, SystemClock,
 };
 use stitch_imaging::{
     automatic_memory_limit, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
@@ -21,7 +22,7 @@ use stitch_storage::{
 };
 use stitch_ui_core::{agent_channel, AgentSetup, CommandSetup, Wake};
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
-use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
+use stitch_vision::{PatchAligner, RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
 /// mimalloc returns freed decode buffers to the system on request and keeps
 /// the peak of parallel decoding at about half of the system allocator.
@@ -103,13 +104,20 @@ fn main() -> ExitCode {
             roll_service.with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
     }
 
-    let stitch_service = StitchService::new(
-        Arc::new(SiftExtractor::default()),
-        Arc::new(RatioMatcher),
-        Arc::new(RansacHomographyEstimator::default()),
+    let mut stitch_service = StitchService::new(
+        RegistrationService::new(
+            FeatureService::new(
+                Arc::new(SiftExtractor::default()),
+                Arc::new(RatioMatcher),
+                Arc::new(RansacHomographyEstimator::default()),
+            ),
+            FilmService::new(Arc::new(PatchAligner)),
+        ),
         Arc::new(BilinearCompositor),
         Arc::new(SystemClock),
     );
+
+    stitch_service.configure(settings.config.stitching);
 
     let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
     let SystemFonts {

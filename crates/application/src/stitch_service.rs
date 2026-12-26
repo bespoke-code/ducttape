@@ -3,18 +3,17 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use rayon::prelude::*;
-
 use stitch_domain::{
-    Clock, ColorCurve, Compositor, CoreError, CoreResult, FeatureExtractor, FeatureMatcher,
-    FeatureSet, Homography, HomographyEstimate, HomographyEstimator, ImageId, ImagePlacement,
-    PairDiagnostics, Point, ProgressSink, RgbaImage, SourceImage, StitchDiagnostics, StitchOptions,
+    Clock, ColorCurve, Compositor, CoreError, CoreResult, Homography, ImagePlacement,
+    LensDistortion, ProgressSink, RgbaImage, SourceImage, StitchDiagnostics, StitchOptions,
     StitchProgress, StitchResult, StitchStage, WarpOptions, MAX_PANORAMA_FRAMES,
 };
 
-use crate::bundle::{refine_transforms, PairLink};
 use crate::canvas::plan_canvas;
 use crate::color::calibrate_color_curves;
+use crate::config::StitchingConfig;
+use crate::frames::{decode_frames, StitchFrame};
+use crate::registration::{Registration, RegistrationService};
 
 /// Monotonic implementation of [`Clock`]. Wall-clock time can jump backwards
 /// and would corrupt durations, so milliseconds count from the first call.
@@ -28,34 +27,33 @@ impl Clock for SystemClock {
     }
 }
 
-/// The registration pipeline.
+/// The stitching pipeline: decode, register, match the colors and blend.
 ///
 /// The service is cheap to clone (all collaborators are `Arc`s) so it can be
 /// moved into a background worker by a UI adapter.
 #[derive(Clone)]
 pub struct StitchService {
-    extractor: Arc<dyn FeatureExtractor>,
-    matcher: Arc<dyn FeatureMatcher>,
-    estimator: Arc<dyn HomographyEstimator>,
+    registration: RegistrationService,
     compositor: Arc<dyn Compositor>,
     clock: Arc<dyn Clock>,
 }
 
 impl StitchService {
     pub fn new(
-        extractor: Arc<dyn FeatureExtractor>,
-        matcher: Arc<dyn FeatureMatcher>,
-        estimator: Arc<dyn HomographyEstimator>,
+        registration: RegistrationService,
         compositor: Arc<dyn Compositor>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
-            extractor,
-            matcher,
-            estimator,
+            registration,
             compositor,
             clock,
         }
+    }
+
+    /// Applies from the next stitch.
+    pub fn configure(&mut self, config: StitchingConfig) {
+        self.registration.configure(config);
     }
 
     /// Runs the pipeline after applying a clockwise rotation to each source.
@@ -65,8 +63,9 @@ impl StitchService {
     /// `manual[i]` maps the rotated image `i` into the reference frame of
     /// image 0, and may be empty too. Automatic registration comes first. A
     /// manual placement is used only when no pair gives an acceptable
-    /// homography, so a user can align featureless scans and keep the
-    /// automatic corrections for the rest.
+    /// homography, and only as a start: the film in the overlap then moves
+    /// the frame to its exact place. A frame without detail in its overlap
+    /// stays where the user placed it.
     pub fn stitch(
         &self,
         images: &[SourceImage],
@@ -114,6 +113,7 @@ impl StitchService {
                     image_id: images[0].id,
                     name: images[0].name.clone(),
                     homography: Homography::identity(),
+                    lens: LensDistortion::NONE,
                     color: ColorCurve::identity(),
                 }],
                 diagnostics: StitchDiagnostics {
@@ -123,33 +123,26 @@ impl StitchService {
                     output_width: images[0].width(),
                     output_height: images[0].height(),
                     output_scale: 1.0,
+                    placed_by_hand: Vec::new(),
                 },
             });
         }
 
-        let analyses = self.extract_all(images, &options, progress)?;
-        let features: Vec<&FeatureSet> =
-            analyses.iter().map(|analysis| &analysis.features).collect();
+        let registration = self
+            .registration
+            .register(images, manual, &options, progress)?;
+        let colors = if options.normalize_colors {
+            calibrate_registered_colors(images, &registration)
+        } else {
+            vec![ColorCurve::identity(); images.len()]
+        };
 
-        progress.report(StitchProgress::new(
-            StitchStage::EstimatingTransforms,
-            0,
-            images.len() - 1,
-            "Registering images",
-        ));
-
-        let (transforms, colors, pairs) =
-            self.register(images, &analyses, &features, manual, &options, progress)?;
-
-        let transforms: Vec<Homography> = transforms
-            .into_iter()
-            .map(|transform| {
-                transform
-                    .ok_or_else(|| CoreError::Homography("image was not registered".to_owned()))
-            })
-            .collect::<CoreResult<Vec<_>>>()?;
-
-        let mut plan = plan_canvas(images, &transforms, &options)?;
+        let mut plan = plan_canvas(
+            images,
+            &registration.transforms,
+            registration.lens,
+            &options,
+        )?;
         for (layer, color) in plan.layers.iter_mut().zip(colors.iter()) {
             layer.color = color.clone();
         }
@@ -174,6 +167,7 @@ impl StitchService {
                 image_id: image.id,
                 name: image.name.clone(),
                 homography: layer.homography,
+                lens: layer.lens,
                 color: layer.color.clone(),
             })
             .collect();
@@ -189,372 +183,16 @@ impl StitchService {
             image: Arc::new(composited),
             placements,
             diagnostics: StitchDiagnostics {
-                features_per_image: features.iter().map(|set| set.len()).collect(),
-                pairs,
+                features_per_image: registration.features_per_image,
+                pairs: registration.pairs,
                 duration_ms: self.clock.now_ms().saturating_sub(started) as u128,
                 output_width: plan.width,
                 output_height: plan.height,
                 output_scale: plan.scale,
+                placed_by_hand: registration.placed_by_hand,
             },
         })
     }
-
-    fn extract_all(
-        &self,
-        images: &[StitchFrame],
-        options: &StitchOptions,
-        progress: &dyn ProgressSink,
-    ) -> CoreResult<Vec<AnalysisImage>> {
-        let mut analyses = Vec::with_capacity(images.len());
-        for (index, image) in images.iter().enumerate() {
-            progress.report(StitchProgress::new(
-                StitchStage::ExtractingFeatures,
-                index,
-                images.len(),
-                format!("Detecting features in {}", image.name),
-            ));
-
-            let source = &image.image;
-            let resized = source.resized_to_fit(options.max_analysis_dimension);
-            let scale_x = resized.width() as f64 / source.width() as f64;
-            let scale_y = resized.height() as f64 / source.height() as f64;
-            let gray = resized.to_gray();
-            drop(resized);
-            let mut features = self.extractor.extract(&gray).map_err(|error| {
-                CoreError::FeatureExtraction(format!("{}: {error}", image.name))
-            })?;
-
-            features
-                .features
-                .sort_by(|a, b| b.keypoint.response.total_cmp(&a.keypoint.response));
-            features.features.truncate(options.max_features);
-            features.features.shrink_to_fit();
-
-            analyses.push(AnalysisImage {
-                scale_x,
-                scale_y,
-                features,
-            });
-        }
-        Ok(analyses)
-    }
-
-    fn register(
-        &self,
-        images: &[StitchFrame],
-        analyses: &[AnalysisImage],
-        features: &[&FeatureSet],
-        manual: &[Option<Homography>],
-        options: &StitchOptions,
-        progress: &dyn ProgressSink,
-    ) -> CoreResult<Registration> {
-        let mut transforms: Vec<Option<Homography>> = vec![None; images.len()];
-        transforms[0] = Some(Homography::identity());
-        let mut diagnostics = Vec::new();
-        let mut links: Vec<PairLink> = Vec::new();
-        let mut evaluated: Vec<(usize, usize)> = Vec::new();
-
-        for index in 1..images.len() {
-            progress.report(StitchProgress::new(
-                StitchStage::Matching,
-                index,
-                images.len() - 1,
-                format!("Matching {}", images[index].name),
-            ));
-
-            let mut candidates = Vec::new();
-            candidates.push(index - 1);
-            if index > 1 {
-                candidates.push(0);
-            }
-            for candidate in (0..index).rev() {
-                if !candidates.contains(&candidate) {
-                    candidates.push(candidate);
-                }
-            }
-
-            // Evaluate the two most likely neighbours first. Only fall back to
-            // the remaining previous images if neither produced a transform.
-            let primary_count = candidates.len().min(2);
-            let mut best: Option<Candidate> = None;
-            for (attempt, &target) in candidates.iter().enumerate() {
-                evaluated.push(ordered_pair(index, target));
-                let evaluation = self.evaluate_pair(
-                    index,
-                    target,
-                    images,
-                    analyses,
-                    features,
-                    options,
-                    &mut diagnostics,
-                );
-                if let Some(candidate) = evaluation {
-                    push_link(&mut links, &diagnostics, index, &candidate);
-                    if best
-                        .as_ref()
-                        .map(|current| candidate.inliers > current.inliers)
-                        .unwrap_or(true)
-                    {
-                        best = Some(candidate);
-                    }
-                }
-                if attempt + 1 >= primary_count && best.is_some() {
-                    break;
-                }
-            }
-
-            if let Some(chosen) = best {
-                if let Some(diagnostic) = diagnostics.get_mut(chosen.diagnostic_index) {
-                    diagnostic.used_for_alignment = true;
-                }
-
-                let parent = transforms[chosen.target].as_ref().ok_or_else(|| {
-                    CoreError::Homography(format!(
-                        "{} was registered before its reference",
-                        images[chosen.target].name
-                    ))
-                })?;
-                transforms[index] = Some(parent.then(&chosen.homography));
-                continue;
-            }
-
-            let placement = manual
-                .get(index)
-                .copied()
-                .flatten()
-                .filter(Homography::is_finite)
-                .ok_or_else(|| CoreError::NotEnoughOverlap(images[index].name.clone()))?;
-            transforms[index] = Some(placement);
-        }
-
-        // The tree only evaluates a few neighbours. Every remaining overlap
-        // still reaches the compositor, so evaluate the pairs whose canvas
-        // bounds intersect and give all of them to the global fit.
-        let registered: Vec<Homography> = transforms
-            .iter()
-            .map(|transform| transform.expect("every image is registered"))
-            .collect();
-        for first in 0..images.len() {
-            for second in (first + 1)..images.len() {
-                if evaluated.contains(&ordered_pair(first, second)) {
-                    continue;
-                }
-                if overlap_fraction(
-                    &registered[first],
-                    &registered[second],
-                    &images[first],
-                    &images[second],
-                ) < 0.02
-                {
-                    continue;
-                }
-                evaluated.push(ordered_pair(first, second));
-                if let Some(candidate) = self.evaluate_pair(
-                    second,
-                    first,
-                    images,
-                    analyses,
-                    features,
-                    options,
-                    &mut diagnostics,
-                ) {
-                    push_link(&mut links, &diagnostics, second, &candidate);
-                }
-            }
-        }
-
-        let sizes: Vec<(f64, f64)> = images
-            .iter()
-            .map(|image| (image.width() as f64, image.height() as f64))
-            .collect();
-        let refined = refine_transforms(&registered, &sizes, &links);
-        let transforms: Vec<Option<Homography>> = refined.into_iter().map(Some).collect();
-
-        let colors = if options.normalize_colors {
-            calibrate_registered_colors(images, &transforms, &diagnostics)?
-        } else {
-            vec![ColorCurve::identity(); images.len()]
-        };
-
-        Ok((transforms, colors, diagnostics))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_pair(
-        &self,
-        query_index: usize,
-        target_index: usize,
-        images: &[StitchFrame],
-        analyses: &[AnalysisImage],
-        features: &[&FeatureSet],
-        options: &StitchOptions,
-        diagnostics: &mut Vec<PairDiagnostics>,
-    ) -> Option<Candidate> {
-        let query_features = features[query_index];
-        let target_features = features[target_index];
-        // A blurred or low-contrast frame can lose its matches under the strict
-        // ratio. Retry once with a relaxed ratio before declaring no overlap.
-        // Both ratios come from one neighbour search.
-        let relaxed_ratio = (options.match_ratio + 0.1).min(0.95);
-        let ratios: &[f32] = if relaxed_ratio > options.match_ratio {
-            &[options.match_ratio, relaxed_ratio]
-        } else {
-            &[options.match_ratio]
-        };
-        let mut lists = self
-            .matcher
-            .match_features_with_ratios(query_features, target_features, ratios)
-            .into_iter();
-        let mut matches = lists.next().unwrap_or_default();
-        let relaxed = lists.next();
-        let mut estimate = self.estimate_pair(query_features, target_features, &matches, options);
-
-        let weak = estimate
-            .as_ref()
-            .map(|estimate| estimate.inliers.len() < options.min_inliers * 2)
-            .unwrap_or(true);
-        if let Some(relaxed) = relaxed.filter(|_| weak) {
-            if relaxed.len() > matches.len() {
-                if let Some(relaxed_estimate) =
-                    self.estimate_pair(query_features, target_features, &relaxed, options)
-                {
-                    let better = estimate
-                        .as_ref()
-                        .map(|current| {
-                            relaxed_estimate.inliers.len() > current.inliers.len()
-                                || (relaxed_estimate.inliers.len() == current.inliers.len()
-                                    && relaxed_estimate.rms_error < current.rms_error)
-                        })
-                        .unwrap_or(true);
-                    if better {
-                        matches = relaxed;
-                        estimate = Some(relaxed_estimate);
-                    }
-                }
-            }
-        }
-
-        let from = images[query_index].id;
-        let to = images[target_index].id;
-        let mut diagnostic = PairDiagnostics {
-            from,
-            to,
-            num_matches: matches.len(),
-            num_inliers: 0,
-            rms_error: 0.0,
-            accepted: false,
-            used_for_alignment: false,
-        };
-
-        let estimate = match estimate {
-            Some(estimate) => estimate,
-            None => {
-                log::debug!(
-                    "pair {} -> {} rejected: no valid transform",
-                    images[query_index].name,
-                    images[target_index].name
-                );
-                diagnostics.push(diagnostic);
-                return None;
-            }
-        };
-
-        diagnostic.num_inliers = estimate.inliers.len();
-        diagnostic.rms_error = estimate.rms_error;
-        diagnostic.accepted = estimate.inliers.len() >= options.min_inliers;
-        let diagnostic_index = diagnostics.len();
-        diagnostics.push(diagnostic);
-
-        if estimate.inliers.len() < options.min_inliers {
-            return None;
-        }
-
-        let homography =
-            to_original_coordinates(&estimate, &analyses[query_index], &analyses[target_index])?;
-
-        Some(Candidate {
-            target: target_index,
-            homography,
-            inliers: estimate.inliers.len(),
-            diagnostic_index,
-        })
-    }
-
-    fn estimate_pair(
-        &self,
-        query: &FeatureSet,
-        target: &FeatureSet,
-        matches: &[stitch_domain::FeatureMatch],
-        options: &StitchOptions,
-    ) -> Option<HomographyEstimate> {
-        if matches.len() < options.min_inliers {
-            return None;
-        }
-        self.estimator
-            .estimate(query, target, matches, options)
-            .ok()
-    }
-}
-
-struct AnalysisImage {
-    scale_x: f64,
-    scale_y: f64,
-    features: FeatureSet,
-}
-
-/// A frame decoded for one stitch and turned by its rotation. The full
-/// pixels live only while the stitch runs.
-#[derive(Clone, Debug)]
-pub struct StitchFrame {
-    pub id: ImageId,
-    pub name: String,
-    pub image: Arc<RgbaImage>,
-}
-
-impl StitchFrame {
-    pub fn width(&self) -> u32 {
-        self.image.width()
-    }
-
-    pub fn height(&self) -> u32 {
-        self.image.height()
-    }
-}
-
-/// Decodes every frame once for the whole stitch and applies its rotation.
-/// Frames kept on disk are read again here, so the decodes run in parallel.
-fn decode_frames(images: &[SourceImage], rotations: &[f32]) -> CoreResult<Vec<StitchFrame>> {
-    images
-        .par_iter()
-        .enumerate()
-        .map(|(index, image)| {
-            let degrees = rotations.get(index).copied().unwrap_or(0.0);
-            let decoded = image.scan.decode()?;
-            Ok(StitchFrame {
-                id: image.id,
-                name: image.name.clone(),
-                image: if stitch_domain::rotation_is_identity(degrees) {
-                    decoded
-                } else {
-                    Arc::new(decoded.rotated(degrees))
-                },
-            })
-        })
-        .collect()
-}
-
-/// Per-image transforms, color curves and pair diagnostics.
-type Registration = (
-    Vec<Option<Homography>>,
-    Vec<ColorCurve>,
-    Vec<PairDiagnostics>,
-);
-
-struct Candidate {
-    target: usize,
-    homography: Homography,
-    inliers: usize,
-    diagnostic_index: usize,
 }
 
 /// Calibrates all images at once from every accepted overlap. Pair
@@ -568,127 +206,34 @@ struct Candidate {
 /// keep a vignetted corner overlap from bending a whole frame.
 fn calibrate_registered_colors(
     images: &[StitchFrame],
-    transforms: &[Option<Homography>],
-    diagnostics: &[PairDiagnostics],
-) -> CoreResult<Vec<ColorCurve>> {
-    let mut overlaps = Vec::new();
-    for pair in diagnostics.iter().filter(|pair| pair.accepted) {
-        let Some(query) = image_index(images, pair.from) else {
-            continue;
-        };
-        let Some(target) = image_index(images, pair.to) else {
-            continue;
-        };
-        let (Some(query_transform), Some(target_transform)) =
-            (transforms[query].as_ref(), transforms[target].as_ref())
-        else {
-            continue;
-        };
-        let Some(target_inverse) = target_transform.inverse() else {
-            continue;
-        };
-        overlaps.push((query, target, target_inverse.then(query_transform)));
-    }
-
+    registration: &Registration,
+) -> Vec<ColorCurve> {
+    let transforms = &registration.transforms;
+    let overlaps: Vec<_> = registration
+        .links
+        .iter()
+        .filter_map(|link| {
+            let to_target = transforms[link.target].inverse()?;
+            let query_to_target = to_target.then(&transforms[link.query]);
+            Some((link.query, link.target, query_to_target))
+        })
+        .collect();
     let images: Vec<&RgbaImage> = images.iter().map(|frame| frame.image.as_ref()).collect();
-    Ok(calibrate_color_curves(&images, &overlaps))
-}
-
-fn image_index(images: &[StitchFrame], id: ImageId) -> Option<usize> {
-    images.iter().position(|image| image.id == id)
-}
-
-fn ordered_pair(a: usize, b: usize) -> (usize, usize) {
-    if a < b {
-        (a, b)
-    } else {
-        (b, a)
-    }
-}
-
-fn push_link(
-    links: &mut Vec<PairLink>,
-    diagnostics: &[PairDiagnostics],
-    query: usize,
-    candidate: &Candidate,
-) {
-    let rms = diagnostics
-        .get(candidate.diagnostic_index)
-        .map(|pair| pair.rms_error)
-        .unwrap_or(0.0);
-    links.push(PairLink {
-        query,
-        target: candidate.target,
-        homography: candidate.homography,
-        weight: candidate.inliers as f64 / (1.0 + rms),
-    });
-}
-
-fn overlap_fraction(
-    first: &Homography,
-    second: &Homography,
-    first_image: &StitchFrame,
-    second_image: &StitchFrame,
-) -> f64 {
-    let (Some(first_corners), Some(second_corners)) = (
-        first.project_corners(first_image.width(), first_image.height()),
-        second.project_corners(second_image.width(), second_image.height()),
-    ) else {
-        return 0.0;
-    };
-    let first_box = bounds(&first_corners);
-    let second_box = bounds(&second_corners);
-    let width = (first_box.2.min(second_box.2) - first_box.0.max(second_box.0)).max(0.0);
-    let height = (first_box.3.min(second_box.3) - first_box.1.max(second_box.1)).max(0.0);
-    let intersection = width * height;
-    let first_area = (first_box.2 - first_box.0) * (first_box.3 - first_box.1);
-    let second_area = (second_box.2 - second_box.0) * (second_box.3 - second_box.1);
-    let smaller = first_area.min(second_area);
-    if smaller <= 0.0 {
-        0.0
-    } else {
-        intersection / smaller
-    }
-}
-
-fn bounds(corners: &[Point; 4]) -> (f64, f64, f64, f64) {
-    let mut min_x = f64::MAX;
-    let mut min_y = f64::MAX;
-    let mut max_x = f64::MIN;
-    let mut max_y = f64::MIN;
-    for point in corners {
-        min_x = min_x.min(point.x);
-        min_y = min_y.min(point.y);
-        max_x = max_x.max(point.x);
-        max_y = max_y.max(point.y);
-    }
-    (min_x, min_y, max_x, max_y)
-}
-
-/// Converts an analysis-coordinate transform into source-image coordinates.
-fn to_original_coordinates(
-    estimate: &HomographyEstimate,
-    query: &AnalysisImage,
-    target: &AnalysisImage,
-) -> Option<Homography> {
-    if query.scale_x <= 0.0
-        || query.scale_y <= 0.0
-        || target.scale_x <= 0.0
-        || target.scale_y <= 0.0
-    {
-        return None;
-    }
-    let query_scale = Homography::scale(query.scale_x, query.scale_y);
-    let target_inverse = Homography::scale(1.0 / target.scale_x, 1.0 / target.scale_y);
-    Some(target_inverse.then(&estimate.homography).then(&query_scale))
+    calibrate_color_curves(&images, &overlaps)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::FeatureService;
+    use crate::film::FilmService;
     use std::collections::HashMap;
     use std::sync::Mutex;
-    use stitch_domain::{Descriptor, Feature, FeatureMatch, GrayImage, Keypoint, Scan, WarpLayer};
+    use stitch_domain::{
+        Descriptor, Feature, FeatureExtractor, FeatureMatch, FeatureMatcher, FeatureSet, GrayImage,
+        HomographyEstimate, HomographyEstimator, ImageId, Keypoint, OverlapAligner, OverlapFit,
+        Point, Reach, Scan, WarpLayer,
+    };
 
     /// A roll the doubles can see through. The gray level of a frame names
     /// it, `positions` is where each frame truly lies, and `overlaps` holds the
@@ -697,6 +242,10 @@ mod tests {
     struct Scene {
         positions: Vec<(f64, f64)>,
         overlaps: HashMap<(u64, u64), (usize, usize)>,
+        /// Frames whose shared film shows how they line up.
+        films: Vec<(u64, u64)>,
+        /// Bend of the lens at the long edge of the frames.
+        bend: f64,
         /// Analysis pixels per source pixel.
         analysis_scale: f64,
     }
@@ -799,6 +348,39 @@ mod tests {
         }
     }
 
+    /// Finds the true offset between two frames that `films` lists.
+    struct SceneAligner(Arc<Scene>);
+
+    impl OverlapAligner for SceneAligner {
+        fn align(
+            &self,
+            query: &GrayImage,
+            target_image: &GrayImage,
+            _rough: &Homography,
+            _reach: Reach,
+        ) -> Option<OverlapFit> {
+            let id = |image: &GrayImage| {
+                ((image.data()[0] * 255.0).round() as u64 - FRAME_LEVEL) / LEVEL_STEP
+            };
+            let (query, target) = (id(query), id(target_image));
+            if !self.0.films.contains(&(query, target)) {
+                return None;
+            }
+            let (from, to) = (self.0.position(query), self.0.position(target));
+            let homography = Homography::translation(from.0 - to.0, from.1 - to.1);
+            let size = (target_image.width(), target_image.height());
+            let lens = LensDistortion {
+                curvature: self.0.bend / (f64::from(size.0) / 2.0).powi(2),
+            };
+            let bent = |point| lens.bend(point, size.0, size.1);
+            let points = (0..40)
+                .map(|index| Point::new((index % 8) as f64 * 9.0, (index / 8) as f64 * 11.0))
+                .map(|point| Some((bent(point)?, bent(homography.transform(point)?)?)))
+                .collect::<Option<_>>()?;
+            Some(OverlapFit { homography, points })
+        }
+    }
+
     struct BlankCompositor;
 
     impl Compositor for BlankCompositor {
@@ -814,9 +396,14 @@ mod tests {
     fn service(scene: Scene) -> StitchService {
         let scene = Arc::new(scene);
         StitchService::new(
-            Arc::new(SceneExtractor),
-            Arc::new(SceneMatcher(scene.clone())),
-            Arc::new(SceneEstimator(scene)),
+            RegistrationService::new(
+                FeatureService::new(
+                    Arc::new(SceneExtractor),
+                    Arc::new(SceneMatcher(scene.clone())),
+                    Arc::new(SceneEstimator(scene.clone())),
+                ),
+                FilmService::new(Arc::new(SceneAligner(scene))),
+            ),
             Arc::new(BlankCompositor),
             Arc::new(SystemClock),
         )
@@ -1060,6 +647,139 @@ mod tests {
             .unwrap();
         assert_eq!(origins(&result), [(0.0, 0.0), (140.0, 5.0)]);
         assert_eq!(pairs(&result), [(2, 1, 12, 9, false, false)]);
+        assert_eq!(result.diagnostics.placed_by_hand, [ImageId(2)]);
+    }
+
+    #[test]
+    fn the_film_moves_a_rough_placement_to_its_exact_place() {
+        let mut scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0)]);
+        scene.films = vec![(2, 1)];
+        let rough = [None, Some(Homography::translation(140.0, 5.0))];
+        let result = service(scene)
+            .stitch(
+                &frames(2, 200, 100),
+                &[],
+                &rough,
+                &StitchOptions::default(),
+                &|_| {},
+            )
+            .unwrap();
+        let origin = origins(&result)[1];
+        assert!((origin.0 - 150.0).abs() < 1e-3 && origin.1.abs() < 1e-3);
+        assert_eq!(pairs(&result), [(2, 1, 40, 40, true, true)]);
+        assert!(result.diagnostics.placed_by_hand.is_empty());
+        assert!(
+            !result.placements[1].color.is_identity(),
+            "a frame placed by hand is calibrated too"
+        );
+    }
+
+    #[test]
+    fn frames_registered_to_a_rough_frame_move_along() {
+        let mut scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (300.0, 0.0)]).overlap(3, 2, 40, 40);
+        scene.films = vec![(2, 1)];
+        let rough = [None, Some(Homography::translation(140.0, 5.0)), None];
+        let result = service(scene)
+            .stitch(
+                &frames(3, 200, 100),
+                &[],
+                &rough,
+                &StitchOptions::default(),
+                &|_| {},
+            )
+            .unwrap();
+        for (origin, x) in origins(&result).into_iter().zip([0.0, 150.0, 300.0]) {
+            assert!((origin.0 - x).abs() < 1e-2 && origin.1.abs() < 1e-2);
+        }
+        assert!(result.diagnostics.placed_by_hand.is_empty());
+    }
+
+    #[test]
+    fn a_match_with_a_later_frame_does_not_anchor_a_rough_frame() {
+        let scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (300.0, 0.0)]).overlap(3, 2, 40, 40);
+        let rough = [None, Some(Homography::translation(140.0, 5.0)), None];
+        let result = service(scene)
+            .stitch(
+                &frames(3, 200, 100),
+                &[],
+                &rough,
+                &StitchOptions::default(),
+                &|_| {},
+            )
+            .unwrap();
+        assert_eq!(result.diagnostics.placed_by_hand, [ImageId(2)]);
+    }
+
+    #[test]
+    fn matched_frames_line_up_on_their_film_too() {
+        let mut scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0), (300.0, 0.0)])
+            .overlap(2, 1, 40, 40)
+            .overlap(3, 2, 40, 40);
+        scene.films = vec![(2, 1)];
+        let result = service(scene)
+            .stitch(
+                &frames(3, 200, 100),
+                &[],
+                &[],
+                &StitchOptions::default(),
+                &|_| {},
+            )
+            .unwrap();
+        let mut found = pairs(&result);
+        found.retain(|pair| pair.4);
+        found.sort_unstable();
+        // The second overlap keeps its matches, as its film shows nothing.
+        assert_eq!(
+            found,
+            [(2, 1, 40, 40, true, true), (3, 2, 40, 30, true, true)]
+        );
+    }
+
+    #[test]
+    fn the_user_can_turn_off_the_film_alignment() {
+        let stitch = |config| {
+            let mut scene = Scene::new(&[(0.0, 0.0), (150.0, 0.0)]).overlap(2, 1, 40, 40);
+            scene.films = vec![(2, 1)];
+            scene.bend = 0.02;
+            let mut service = service(scene);
+            service.configure(config);
+            let options = StitchOptions::default();
+            service
+                .stitch(&frames(2, 200, 100), &[], &[], &options, &|_| {})
+                .unwrap()
+        };
+        let result = stitch(StitchingConfig::default());
+        assert!(!result.placements[0].lens.is_none());
+
+        assert_eq!(pairs(&result), [(2, 1, 40, 40, true, true)]);
+
+        let result = stitch(StitchingConfig {
+            film_alignment: false,
+        });
+        assert!(result.placements[0].lens.is_none());
+        assert_eq!(pairs(&result), [(2, 1, 40, 30, true, true)]);
+    }
+
+    #[test]
+    fn few_matches_place_a_frame_only_when_the_film_confirms_them() {
+        let stitch = |films: Vec<(u64, u64)>| {
+            let mut scene = Scene::new(&[(0.0, 0.0), (150.0, 20.0)]).overlap(2, 1, 0, 5);
+            scene.films = films;
+            service(scene).stitch(
+                &frames(2, 200, 100),
+                &[],
+                &[],
+                &StitchOptions::default(),
+                &|_| {},
+            )
+        };
+        let result = stitch(vec![(2, 1)]).unwrap();
+        assert_eq!(origins(&result), [(0.0, 0.0), (150.0, 20.0)]);
+        assert!(result.diagnostics.placed_by_hand.is_empty());
+        assert!(matches!(
+            stitch(Vec::new()),
+            Err(CoreError::NotEnoughOverlap(_))
+        ));
     }
 
     #[test]
@@ -1117,113 +837,5 @@ mod tests {
             &unturned.image,
             &images[0].scan.decode().unwrap()
         ));
-    }
-
-    #[test]
-    fn overlap_is_measured_against_the_smaller_frame() {
-        let frame = |id, width, height| StitchFrame {
-            id: ImageId(id),
-            name: String::new(),
-            image: Arc::new(RgbaImage::from_fn(width, height, |_, _| [0; 4])),
-        };
-        let (wide, small) = (frame(1, 201, 101), frame(2, 51, 51));
-        let identity = Homography::identity();
-        let at = |x, y| Homography::translation(x, y);
-        assert_eq!(
-            overlap_fraction(&identity, &at(100.0, 0.0), &wide, &wide),
-            0.5
-        );
-        assert_eq!(
-            overlap_fraction(&identity, &at(100.0, 25.0), &wide, &small),
-            1.0
-        );
-        assert_eq!(
-            overlap_fraction(&identity, &at(175.0, 75.0), &wide, &small),
-            0.25
-        );
-        assert_eq!(
-            overlap_fraction(&identity, &at(-25.0, -25.0), &wide, &small),
-            0.25
-        );
-        assert_eq!(
-            overlap_fraction(&identity, &at(300.0, 0.0), &wide, &small),
-            0.0
-        );
-        assert_eq!(
-            overlap_fraction(&at(100.0, 25.0), &identity, &small, &wide),
-            1.0
-        );
-        let flat = frame(3, 1, 51);
-        assert_eq!(overlap_fraction(&identity, &identity, &wide, &flat), 0.0);
-        let horizon = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.02, 0.0, -1.0]]);
-        assert_eq!(overlap_fraction(&identity, &horizon, &wide, &small), 0.0);
-    }
-
-    #[test]
-    fn links_weigh_inliers_against_the_fit_error() {
-        let diagnostic = PairDiagnostics {
-            from: ImageId(2),
-            to: ImageId(1),
-            num_matches: 40,
-            num_inliers: 30,
-            rms_error: 2.0,
-            accepted: true,
-            used_for_alignment: false,
-        };
-        let candidate = |diagnostic_index| Candidate {
-            target: 0,
-            homography: Homography::translation(5.0, 0.0),
-            inliers: 30,
-            diagnostic_index,
-        };
-        let mut links = Vec::new();
-        push_link(&mut links, &[diagnostic], 1, &candidate(0));
-        push_link(&mut links, &[], 1, &candidate(0));
-        let weights: Vec<_> = links
-            .iter()
-            .map(|link| (link.query, link.target, link.weight))
-            .collect();
-        assert_eq!(weights, [(1, 0, 10.0), (1, 0, 30.0)]);
-        assert_eq!((ordered_pair(3, 1), ordered_pair(1, 3)), ((1, 3), (1, 3)));
-    }
-
-    #[test]
-    fn analysis_transforms_scale_back_to_source_pixels() {
-        let analysis = |scale_x, scale_y| AnalysisImage {
-            scale_x,
-            scale_y,
-            features: FeatureSet::default(),
-        };
-        let estimate = HomographyEstimate {
-            homography: Homography::translation(10.0, 4.0),
-            inliers: Vec::new(),
-            rms_error: 0.0,
-            num_matches: 0,
-        };
-        let source =
-            to_original_coordinates(&estimate, &analysis(0.5, 0.25), &analysis(0.5, 0.25)).unwrap();
-        assert_eq!(
-            source.transform(Point::new(0.0, 0.0)),
-            Some(Point::new(20.0, 16.0))
-        );
-        let turned =
-            to_original_coordinates(&estimate, &analysis(0.5, 0.5), &analysis(0.25, 0.5)).unwrap();
-        assert_eq!(
-            turned.transform(Point::new(2.0, 0.0)),
-            Some(Point::new(44.0, 8.0))
-        );
-        for (query, target) in [
-            ((0.0, 1.0), (1.0, 1.0)),
-            ((1.0, 0.0), (1.0, 1.0)),
-            ((1.0, 1.0), (0.0, 1.0)),
-            ((1.0, 1.0), (1.0, 0.0)),
-        ] {
-            assert!(to_original_coordinates(
-                &estimate,
-                &analysis(query.0, query.1),
-                &analysis(target.0, target.1)
-            )
-            .is_none());
-        }
     }
 }

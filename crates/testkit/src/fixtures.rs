@@ -57,6 +57,16 @@ pub fn textured_gray(width: u32, height: u32, seed: u64) -> GrayImage {
     textured_rgba(width, height, seed).to_gray()
 }
 
+/// A blank photo that shows only film grain, which never repeats.
+pub fn film_grain(width: u32, height: u32, seed: u64) -> GrayImage {
+    let mut rng = SplitMix64::new(seed);
+    let noise = GrayImage::from_fn(width + 2, height + 2, |_, _| rng.next_f32());
+    GrayImage::from_fn(width, height, |x, y| {
+        let block = (0..3).flat_map(|dy| (0..3).map(move |dx| (dx, dy)));
+        block.map(|(dx, dy)| noise.at(x + dx, y + dy)).sum::<f32>() / 9.0
+    })
+}
+
 /// Warps `input` into a new `width`x`height` image through `homography`
 /// (source -> output). Uncovered pixels use `background`.
 pub fn warp_rgba(
@@ -116,4 +126,12 @@ pub fn grid_points(columns: usize, rows: usize, spacing: f64) -> Vec<Point> {
         }
     }
     points
+}
+
+/// The pixel nearest to `point`, or `None` outside the image.
+pub fn pixel_near(image: &GrayImage, point: Point) -> Option<f32> {
+    let (x, y) = (point.x.round(), point.y.round());
+    let inside =
+        x >= 0.0 && y >= 0.0 && x < f64::from(image.width()) && y < f64::from(image.height());
+    inside.then(|| image.at(x as u32, y as u32))
 }

@@ -39,7 +39,7 @@ pub use edit::{
 pub use error::{CoreError, CoreResult};
 pub use features::{Descriptor, Feature, FeatureMatch, FeatureSet, Keypoint};
 pub use format::SaveFormat;
-pub use geometry::{Homography, Point};
+pub use geometry::{Homography, LensDistortion, Point};
 pub use ids::{ImageId, PanoramaId};
 pub use image::{GrayImage, RgbaImage};
 pub use levels::{
@@ -50,16 +50,16 @@ pub use metadata::PhotoMetadata;
 pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
     Clock, CommandStatus, Compositor, FeatureExtractor, FeatureMatcher, FileRepository, FolderItem,
-    HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, PanoramaStore, PhotoEncoder,
-    Places, ProgressSink, SaveOptions, SharedRepository, TerminalCommand, DEFAULT_JPEG_QUALITY,
-    JPEG_QUALITIES,
+    HomographyEstimator, ImageRepository, LoadEstimate, LoadedImage, OverlapAligner, PanoramaStore,
+    PhotoEncoder, Places, ProgressSink, SaveOptions, SharedRepository, TerminalCommand,
+    DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{ImageLocator, LoadedFrame, Roll, SourceImage};
 pub use roll_list::{Panorama, RollItem, RollList, MAX_PANORAMA_FRAMES};
 pub use scan::{fit_preview, PreviewCache, Scan};
 pub use stitch::{
-    ColorCurve, HomographyEstimate, ImagePlacement, PairDiagnostics, RoughPlacement,
-    StitchDiagnostics, StitchOptions, StitchProgress, StitchResult, StitchStage, WarpLayer,
-    WarpOptions,
+    ColorCurve, HomographyEstimate, ImagePlacement, OverlapFit, PairDiagnostics, Reach,
+    RoughPlacement, StitchDiagnostics, StitchOptions, StitchProgress, StitchResult, StitchStage,
+    WarpLayer, WarpOptions,
 };

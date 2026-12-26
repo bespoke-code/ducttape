@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use stitch_application::{RollService, StitchService, SystemClock};
+use stitch_application::{
+    FeatureService, FilmService, RegistrationService, RollService, StitchService, SystemClock,
+};
 use stitch_domain::edit::Flip;
 use stitch_domain::{
     CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
@@ -12,6 +14,7 @@ use stitch_domain::{
 };
 use stitch_testkit::{
     InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
+    InMemoryOverlapAligner,
 };
 
 use crate::*;
@@ -19,9 +22,14 @@ use crate::*;
 /// A stitcher that finds no matches in flat frames.
 pub(crate) fn stitch_service() -> StitchService {
     StitchService::new(
-        Arc::new(InMemoryFeatureExtractor),
-        Arc::new(InMemoryMatcher),
-        Arc::new(InMemoryHomographyEstimator),
+        RegistrationService::new(
+            FeatureService::new(
+                Arc::new(InMemoryFeatureExtractor),
+                Arc::new(InMemoryMatcher),
+                Arc::new(InMemoryHomographyEstimator),
+            ),
+            FilmService::new(Arc::new(InMemoryOverlapAligner)),
+        ),
         Arc::new(InMemoryCompositor),
         Arc::new(SystemClock),
     )

@@ -765,12 +765,9 @@ fn numbers(frames: &[usize]) -> String {
 mod tests {
     use std::sync::Mutex;
 
-    use stitch_application::{ContactSheet, PhotoView, RollApi, RollService, StitchService};
-    use stitch_application::{StitchState, SystemClock};
+    use stitch_application::StitchState;
+    use stitch_application::{ContactSheet, PhotoView, RollApi, RollService};
     use stitch_domain::CoreResult;
-    use stitch_testkit::{
-        InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
-    };
 
     use super::*;
     use crate::fixtures::*;
@@ -802,13 +799,7 @@ mod tests {
     /// A window with `count` frames.
     fn window(count: usize) -> Window {
         let repo = repo_with(count);
-        let stitching = StitchService::new(
-            Arc::new(InMemoryFeatureExtractor),
-            Arc::new(InMemoryMatcher),
-            Arc::new(InMemoryHomographyEstimator),
-            Arc::new(InMemoryCompositor),
-            Arc::new(SystemClock),
-        );
+        let stitching = stitch_service();
         let wake: Wake = Arc::new(|| {});
         let pictures = Arc::new(Pictures::default());
         let (agent, door) = agent_channel(AgentConfig::default(), wake.clone(), pictures.clone());

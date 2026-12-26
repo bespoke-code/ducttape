@@ -91,10 +91,10 @@ impl FeatureExtractor for SiftExtractor {
 }
 
 #[derive(Clone)]
-struct Plane {
-    width: usize,
-    height: usize,
-    data: Vec<f32>,
+pub(crate) struct Plane {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) data: Vec<f32>,
 }
 
 impl Plane {
@@ -116,7 +116,7 @@ impl Plane {
         self.at(x, y)
     }
 
-    fn gaussian_blur(&self, sigma: f32) -> Self {
+    pub(crate) fn gaussian_blur(&self, sigma: f32) -> Self {
         if sigma <= 0.05 || self.width < 3 || self.height < 3 {
             return self.clone();
         }

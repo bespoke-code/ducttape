@@ -303,6 +303,7 @@ impl Workbench {
         };
         let name = self.roll.panorama_name(id).unwrap_or_default();
         log_stitch(&name, &result);
+        let by_hand = !result.diagnostics.placed_by_hand.is_empty();
         let mut inherited_edits = self.edits(first);
         inherited_edits.crop = None;
         inherited_edits.rotation = 0.0;
@@ -329,7 +330,11 @@ impl Workbench {
             self.preview_target = PreviewTarget::Stitched;
         }
         self.bump_revision();
-        self.set_status(WorkbenchStatus::Ready(format!("Stitched {name}.")));
+        self.set_status(WorkbenchStatus::Ready(if by_hand {
+            format!("Stitched {name} as arranged by hand.")
+        } else {
+            format!("Stitched {name}.")
+        }));
     }
 
     /// Marks the running panorama as failed. Without a running stitch the
