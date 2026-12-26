@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use stitch_application::{RollService, StitchService};
-use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions, ToneChannel};
+use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
     Agent, AgentSetup, DropEffect, Jobs, RollItem, Wake, Workbench, WorkbenchStatus,
@@ -15,25 +15,18 @@ use stitch_ui_core::{
 
 use crate::arrange::ArrangeState;
 use crate::canvas::PreviewState;
-use crate::export_sheet::{ExportSheet, ExportSheetAction, ReplaceAlert};
+use crate::export_sheet::{ExportSheet, ExportSheetAction};
 use crate::file_panel::{FileChoice, FilePanel, FilePanelMode};
-use crate::inspector::{InspectorTab, Picker};
+use crate::inspector::{Inspector, Picker};
 #[cfg(target_os = "macos")]
 use crate::menu;
 #[cfg(target_os = "macos")]
 use crate::native;
+use crate::quit_question::QuitQuestion;
 use crate::settings::{advanced_section, pane_list, setup_sections, Settings, SettingsPane};
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
-use crate::widgets::plural;
-
-/// A roll export that may need the user to confirm replacing files.
-pub(crate) struct PendingExport {
-    pub(crate) folder: PathBuf,
-    pub(crate) format: SaveFormat,
-    pub(crate) quality: u8,
-}
 
 /// What the app needs from the outside.
 pub struct Services {
@@ -58,60 +51,25 @@ pub struct DucttapeApp {
     /// The photo that the save panel is open for.
     photo_to_export: Option<RollItem>,
     pub(crate) thumbnails: HashMap<ImageId, egui::TextureHandle>,
-    pub(crate) options: StitchOptions,
     pub(crate) preview: PreviewState,
     pub(crate) gpu_available: bool,
     pub(crate) picker: Option<Picker>,
-    pub(crate) level_channel: ToneChannel,
-    pub(crate) levels_open: bool,
-    pub(crate) curve_drag: Option<usize>,
     /// True while the user drags the straighten slider.
     pub(crate) straightening: bool,
-    pub(crate) arrange_open: bool,
     pub(crate) arrange: Option<ArrangeState>,
     pub(crate) sidebar: Sidebar,
     pub(crate) show_sidebar: bool,
-    pub(crate) show_inspector: bool,
-    pub(crate) inspector_tab: InspectorTab,
+    pub(crate) inspector: Inspector,
     pub(crate) export_sheet: ExportSheet,
-    /// The running roll export, until its files are known to be new.
-    pub(crate) pending_export: Option<PendingExport>,
-    pub(crate) replace_alert: Option<(ReplaceAlert, PendingExport)>,
-    /// Asks if the user wants to lose what is not exported.
-    pub(crate) quit_alert: bool,
-    /// The user agreed to lose it.
-    quit_agreed: bool,
+    pub(crate) quit: QuitQuestion,
     pub(crate) photo_format: SaveFormat,
     pub(crate) roll_title: Option<String>,
     window_title: String,
     pub(crate) settings: Settings,
-    pub(crate) settings_open: bool,
-    pub(crate) settings_pane: SettingsPane,
-    /// Settings ▸ Advanced: show stitch diagnostics and tuning in the
-    /// inspector. Off by default; the details always go to the log.
-    pub(crate) show_stitching_details: bool,
     #[cfg(target_os = "macos")]
     pub(crate) menu: Option<menu::MenuBar>,
     /// The window fills the screen; it has no window controls then.
     pub(crate) full_screen: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum QuitStep {
-    Nothing,
-    Ask,
-    Close,
-}
-
-/// What to do when the window is about to close, or when macOS wanted to quit
-/// the app and was `held_back`. macOS does not try again, so the app closes
-/// the window when the last photo was exported meanwhile.
-fn quit_step(must_ask: bool, held_back: bool) -> QuitStep {
-    match (must_ask, held_back) {
-        (true, _) => QuitStep::Ask,
-        (false, true) => QuitStep::Close,
-        (false, false) => QuitStep::Nothing,
-    }
 }
 
 impl eframe::App for DucttapeApp {
@@ -130,17 +88,14 @@ impl eframe::App for DucttapeApp {
         let mut polled = self.jobs.poll(&mut self.workbench);
         self.serve_agents(ctx, &mut polled);
         self.settle(ctx);
-        self.guard_quit(ctx);
+        self.quit.guard(ctx, self.workbench.unexported_photos());
         if polled.import_started && !self.workbench.holds_canvas() {
             self.close_arrange();
         }
-        if let Some(export) = self
-            .pending_export
-            .take_if(|_| !polled.files_to_replace.is_empty())
-        {
-            let alert =
-                ReplaceAlert::new(self.workbench.roll_folder_name(), polled.files_to_replace);
-            self.replace_alert = Some((alert, export));
+        if !polled.files_to_replace.is_empty() {
+            let folder_name = self.workbench.roll_folder_name();
+            self.export_sheet
+                .ask_to_replace(folder_name, polled.files_to_replace);
         }
     }
 
@@ -190,43 +145,20 @@ impl eframe::App for DucttapeApp {
         self.settings_window(&ctx);
         self.error_alert(&ctx);
         self.agent_alert(&ctx);
-        self.quit_alert(&ctx);
+        self.quit.show(&ctx, self.workbench.unexported_photos());
 
-        let roll_name = self.workbench.roll_name().to_owned();
-        let folder_name = self.workbench.roll_folder_name();
-        let workbench = &self.workbench;
-        let action = self.export_sheet.show(
-            &ctx,
-            &roll_name,
-            &folder_name,
-            !workbench.is_busy(),
-            &|extension| workbench.export_plan(extension),
-        );
-        match action {
+        match self.export_sheet.show(&ctx, &self.workbench) {
             Some(ExportSheetAction::ChooseFolder) => self.request_file(FilePanelMode::SaveFolder),
-            Some(ExportSheetAction::Export {
-                parent,
-                format,
-                quality,
-            }) => {
-                let folder = self.workbench.export_folder(&parent);
-                self.export_roll(
-                    PendingExport {
-                        folder,
-                        format,
-                        quality,
-                    },
-                    false,
-                );
-            }
+            Some(ExportSheetAction::Export(export)) => self.jobs.export_roll(
+                &mut self.workbench,
+                &export.folder,
+                export.format.extension(),
+                SaveOptions {
+                    jpeg_quality: export.quality,
+                },
+                export.replace,
+            ),
             None => {}
-        }
-        if let Some((mut alert, export)) = self.replace_alert.take() {
-            match alert.show(&ctx) {
-                Some(true) if !self.workbench.is_busy() => self.export_roll(export, true),
-                Some(_) => self.export_sheet.open(),
-                None => self.replace_alert = Some((alert, export)),
-            }
         }
 
         let toolbar_height = if cfg!(target_os = "macos") {
@@ -277,7 +209,7 @@ impl eframe::App for DucttapeApp {
                     self.handle_sidebar(&ctx, actions);
                 });
         }
-        if self.show_inspector {
+        if self.inspector.visible {
             egui::Panel::right("inspector")
                 .frame(egui::Frame::new().fill(palette.inspector))
                 .resizable(true)
@@ -311,7 +243,7 @@ impl eframe::App for DucttapeApp {
             // that just ended becomes a step in the next frame.
             ctx.request_repaint();
         }
-        self.update_quit_guard();
+        self.quit.tell_system(self.workbench.unexported_photos());
         self.open_requested_panel(frame);
     }
 }
@@ -383,7 +315,6 @@ impl DucttapeApp {
         style::apply(&cc.egui_ctx, fonts);
         #[cfg(target_os = "macos")]
         native::unify_title_bar();
-        let options = StitchOptions::default();
         let workbench = Workbench::new();
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
@@ -401,32 +332,20 @@ impl DucttapeApp {
             requested_panel: None,
             photo_to_export: None,
             thumbnails: HashMap::new(),
-            options,
             preview: PreviewState::default(),
             gpu_available,
             picker: None,
-            level_channel: ToneChannel::Red,
-            levels_open: false,
-            curve_drag: None,
             straightening: false,
-            arrange_open: false,
             arrange: None,
             sidebar: Sidebar::new(),
             show_sidebar: true,
-            show_inspector: true,
-            inspector_tab: InspectorTab::Adjust,
+            inspector: Inspector::new(),
             export_sheet,
-            pending_export: None,
-            replace_alert: None,
-            quit_alert: false,
-            quit_agreed: false,
+            quit: QuitQuestion::default(),
             photo_format: SaveFormat::Jpeg,
             roll_title: None,
             window_title: String::new(),
             settings,
-            settings_open: false,
-            settings_pane: SettingsPane::Memory,
-            show_stitching_details: std::env::var_os("DUCTTAPE_STITCHING_DETAILS").is_some(),
             #[cfg(target_os = "macos")]
             menu: menu::MenuBar::install(&cc.egui_ctx),
             full_screen: false,
@@ -597,22 +516,6 @@ impl DucttapeApp {
         }
     }
 
-    /// Exports the roll in the background. Without `replace`, an alert asks
-    /// before files are replaced.
-    fn export_roll(&mut self, export: PendingExport, replace: bool) {
-        let options = SaveOptions {
-            jpeg_quality: export.quality,
-        };
-        self.jobs.export_roll(
-            &mut self.workbench,
-            &export.folder,
-            export.format.extension(),
-            options,
-            replace,
-        );
-        self.pending_export = Some(export);
-    }
-
     pub(crate) fn thumbnail(
         &mut self,
         ctx: &egui::Context,
@@ -634,16 +537,16 @@ impl DucttapeApp {
     }
 
     pub(crate) fn open_settings(&mut self, pane: SettingsPane) {
-        self.settings_open = true;
-        self.settings_pane = pane;
+        self.settings.open = true;
+        self.settings.pane = pane;
         self.agent_setup.check();
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.settings_open {
+        if !self.settings.open {
             return;
         }
-        let mut shown = self.settings_pane;
+        let mut shown = self.settings.pane;
         let mut chosen = false;
         let closed = sheet::split_window(
             ctx,
@@ -653,7 +556,7 @@ impl DucttapeApp {
             |ui| chosen = pane_list(ui, &mut shown),
             |ui| self.settings_pane(ui),
         );
-        self.settings_open = !closed;
+        self.settings.open = !closed;
         if chosen {
             self.open_settings(shown);
         }
@@ -662,14 +565,14 @@ impl DucttapeApp {
     fn settings_pane(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(20, 12))
-            .show(ui, |ui| ui.heading(self.settings_pane.title()));
+            .show(ui, |ui| ui.heading(self.settings.pane.title()));
         egui::ScrollArea::vertical()
-            .id_salt(self.settings_pane.title())
+            .id_salt(self.settings.pane.title())
             .auto_shrink(false)
             .show(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(20, 4))
-                    .show(ui, |ui| match self.settings_pane {
+                    .show(ui, |ui| match self.settings.pane {
                         SettingsPane::Memory => {
                             if self.settings.memory_section(ui) {
                                 self.apply_settings();
@@ -687,7 +590,7 @@ impl DucttapeApp {
                             }
                         }
                         SettingsPane::Advanced => {
-                            advanced_section(ui, &mut self.show_stitching_details);
+                            advanced_section(ui, &mut self.inspector.stitching_details);
                         }
                     });
             });
@@ -709,62 +612,6 @@ impl DucttapeApp {
         self.jobs
             .configure_stitching(self.settings.config.stitching);
         self.settings.save();
-    }
-
-    /// Keeps the window open when it would close with work that is not
-    /// exported, and asks first.
-    fn guard_quit(&mut self, ctx: &egui::Context) {
-        self.update_quit_guard();
-        #[cfg(target_os = "macos")]
-        let held_back = native::take_quit_request();
-        #[cfg(not(target_os = "macos"))]
-        let held_back = false;
-        let closes = ctx.input(|input| input.viewport().close_requested());
-        if !closes && !held_back {
-            return;
-        }
-        match quit_step(self.must_ask_to_quit(), held_back) {
-            QuitStep::Nothing => {}
-            QuitStep::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            QuitStep::Ask => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                self.quit_alert = true;
-            }
-        }
-    }
-
-    fn must_ask_to_quit(&self) -> bool {
-        !self.quit_agreed && self.workbench.unexported_photos() > 0
-    }
-
-    /// macOS decides about a quit from the Dock between two frames.
-    fn update_quit_guard(&self) {
-        #[cfg(target_os = "macos")]
-        native::ask_before_quit(self.must_ask_to_quit());
-    }
-
-    fn quit_alert(&mut self, ctx: &egui::Context) {
-        if !self.quit_alert {
-            return;
-        }
-        let count = self.workbench.unexported_photos();
-        if count == 0 {
-            // An export ended meanwhile.
-            self.quit_alert = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
-        let text = format!("You lose the changes to {count} photo{}.", plural(count));
-        let answer = sheet::destructive_alert(ctx, "Quit without Exporting?", &text, "Quit");
-        if let Some(agreed) = answer {
-            self.quit_alert = false;
-            self.quit_agreed = agreed;
-            if agreed {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
     }
 
     /// Errors that stop the user, shown as an alert.
@@ -791,15 +638,6 @@ impl DucttapeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quitting_asks_only_when_there_is_something_to_lose() {
-        for held_back in [false, true] {
-            assert_eq!(quit_step(true, held_back), QuitStep::Ask);
-        }
-        assert_eq!(quit_step(false, false), QuitStep::Nothing);
-        assert_eq!(quit_step(false, true), QuitStep::Close);
-    }
 
     /// Whether a control can move, in a frame with each list of events.
     fn moves(frames: Vec<Vec<egui::Event>>) -> Vec<bool> {

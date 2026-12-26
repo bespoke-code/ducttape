@@ -9,7 +9,7 @@ use egui::{
 };
 use stitch_domain::ImageLocator;
 use stitch_domain::{SaveFormat, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES};
-use stitch_ui_core::ExportEntry;
+use stitch_ui_core::{ExportEntry, Workbench};
 
 use crate::sheet::{self, sheet};
 use crate::widgets::{form_row_sized, wide_segmented, SEGMENTED_HEIGHT};
@@ -53,12 +53,16 @@ impl Location {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExportSheetAction {
     ChooseFolder,
-    /// Export into the roll folder in `parent`.
-    Export {
-        parent: PathBuf,
-        format: SaveFormat,
-        quality: u8,
-    },
+    Export(RollExport),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RollExport {
+    pub(crate) folder: PathBuf,
+    pub(crate) format: SaveFormat,
+    pub(crate) quality: u8,
+    /// Without it, an alert asks before files are replaced.
+    pub(crate) replace: bool,
 }
 
 pub(crate) struct ExportSheet {
@@ -68,6 +72,9 @@ pub(crate) struct ExportSheet {
     quality: u8,
     location: Location,
     chosen_folder: Option<PathBuf>,
+    /// The last export, until its files are known to be new.
+    started: Option<RollExport>,
+    alert: Option<(ReplaceAlert, RollExport)>,
 }
 
 impl ExportSheet {
@@ -79,6 +86,8 @@ impl ExportSheet {
             quality: DEFAULT_JPEG_QUALITY,
             location: Location::Pictures,
             chosen_folder: None,
+            started: None,
+            alert: None,
         }
     }
 
@@ -87,7 +96,7 @@ impl ExportSheet {
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.open
+        self.open || self.alert.is_some()
     }
 
     pub(crate) fn set_folder(&mut self, folder: PathBuf) {
@@ -95,23 +104,46 @@ impl ExportSheet {
         self.location = Location::Folder(folder);
     }
 
+    /// Asks if the last export replaces `files`, which are in its folder.
+    pub(crate) fn ask_to_replace(&mut self, folder_name: String, files: Vec<String>) {
+        if let Some(export) = self.started.take() {
+            self.alert = Some((ReplaceAlert { folder_name, files }, export));
+        }
+    }
+
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
-        roll_name: &str,
-        folder_name: &str,
-        idle: bool,
-        plan: &dyn Fn(&str) -> Vec<ExportEntry>,
+        workbench: &Workbench,
     ) -> Option<ExportSheetAction> {
+        let idle = !workbench.is_busy();
+        if let Some((alert, export)) = self.alert.take() {
+            match alert.show(ctx) {
+                Some(true) if idle => {
+                    return Some(ExportSheetAction::Export(RollExport {
+                        replace: true,
+                        ..export
+                    }));
+                }
+                Some(_) => self.open = true,
+                None => self.alert = Some((alert, export)),
+            }
+        }
         if !self.open {
             return None;
         }
-        let entries = plan(self.format.extension());
+        let entries = workbench.export_plan(self.format.extension());
         let parent = self.location.path_in(self.home.as_deref());
         let can_export = idle && parent.is_some() && entries.iter().any(|entry| entry.ready);
 
         let response = sheet(ctx, "export-sheet", SHEET_WIDTH, |ui| {
-            self.draw(ui, roll_name, folder_name, &entries, can_export)
+            self.draw(
+                ui,
+                workbench.roll_name(),
+                &workbench.roll_folder_name(),
+                &entries,
+                can_export,
+            )
         });
         let (mut cancel, mut export, choose) = response.inner;
 
@@ -134,11 +166,14 @@ impl ExportSheet {
         if export {
             let parent = parent?;
             self.open = false;
-            return Some(ExportSheetAction::Export {
-                parent,
+            let export = RollExport {
+                folder: workbench.export_folder(&parent),
                 format: self.format,
                 quality: self.quality,
-            });
+                replace: false,
+            };
+            self.started = Some(export.clone());
+            return Some(ExportSheetAction::Export(export));
         }
         None
     }
@@ -271,15 +306,11 @@ fn folder_icon(ui: &mut Ui, color: Color32) {
 }
 
 pub(crate) struct ReplaceAlert {
-    folder_name: String,
-    files: Vec<String>,
+    pub(crate) folder_name: String,
+    pub(crate) files: Vec<String>,
 }
 
 impl ReplaceAlert {
-    pub(crate) fn new(folder_name: String, files: Vec<String>) -> Self {
-        Self { folder_name, files }
-    }
-
     fn title(&self) -> String {
         match self.files.as_slice() {
             [file] => format!("Replace “{file}” in “{}”?", self.folder_name),
@@ -288,7 +319,7 @@ impl ReplaceAlert {
     }
 
     /// `Some(true)` replaces the files, `Some(false)` cancels the export.
-    pub(crate) fn show(&mut self, ctx: &Context) -> Option<bool> {
+    pub(crate) fn show(&self, ctx: &Context) -> Option<bool> {
         let response = sheet(ctx, "replace-alert", SHEET_WIDTH, |ui| {
             sheet::title(ui, &self.title());
             file_list(ui, &self.folder_name, |ui, _| {
@@ -385,7 +416,7 @@ mod tests {
         let mut sheet = ExportSheet::new(Some(PathBuf::from("/home/ada")));
         sheet.open();
         let rows = form_rows(LABEL_WIDTH, |ui| {
-            sheet.show(ui.ctx(), "Roll 12", "Roll 12", true, &|_| Vec::new());
+            sheet.show(ui.ctx(), &Workbench::new());
         });
         assert_eq!(rows.len(), 4);
         assert_level(&rows);
@@ -393,9 +424,17 @@ mod tests {
 
     #[test]
     fn replace_alert_title_counts_files() {
-        let one = ReplaceAlert::new("Roll 12".into(), vec!["FSC_001.jpg".into()]);
-        assert_eq!(one.title(), "Replace “FSC_001.jpg” in “Roll 12”?");
-        let many = ReplaceAlert::new("Roll 12".into(), vec!["a".into(), "b".into()]);
-        assert_eq!(many.title(), "Replace 2 files in “Roll 12”?");
+        let title = |files: &[&str]| {
+            let alert = ReplaceAlert {
+                folder_name: "Roll 12".to_owned(),
+                files: files.iter().map(|file| (*file).to_owned()).collect(),
+            };
+            alert.title()
+        };
+        assert_eq!(
+            title(&["FSC_001.jpg"]),
+            "Replace “FSC_001.jpg” in “Roll 12”?"
+        );
+        assert_eq!(title(&["a", "b"]), "Replace 2 files in “Roll 12”?");
     }
 }

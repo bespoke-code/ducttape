@@ -42,6 +42,36 @@ pub(crate) enum InspectorTab {
     Stitch,
 }
 
+/// What the inspector shows. The edits themselves are in the workbench.
+pub(crate) struct Inspector {
+    pub(crate) visible: bool,
+    pub(crate) tab: InspectorTab,
+    /// Scrolls to the levels and opens them in the next frame.
+    pub(crate) levels_open: bool,
+    level_channel: ToneChannel,
+    /// The point of the curve that the user drags.
+    curve_drag: Option<usize>,
+    /// The stitch options as entered, before Apply.
+    options: StitchOptions,
+    /// Settings ▸ Advanced: show stitch diagnostics and tuning. Off by
+    /// default; the details always go to the log.
+    pub(crate) stitching_details: bool,
+}
+
+impl Inspector {
+    pub(crate) fn new() -> Self {
+        Self {
+            visible: true,
+            tab: InspectorTab::Adjust,
+            levels_open: false,
+            level_channel: ToneChannel::Red,
+            curve_drag: None,
+            options: StitchOptions::default(),
+            stitching_details: std::env::var_os("DUCTTAPE_STITCHING_DETAILS").is_some(),
+        }
+    }
+}
+
 fn metadata_field(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String) -> bool {
     let mut changed = false;
     form_row(ui, label, |ui| {
@@ -106,7 +136,7 @@ impl DucttapeApp {
         centered(ui, |ui| {
             segmented(
                 ui,
-                &mut self.inspector_tab,
+                &mut self.inspector.tab,
                 &[
                     (InspectorTab::Adjust, "Adjust"),
                     (InspectorTab::Info, "Info"),
@@ -126,7 +156,7 @@ impl DucttapeApp {
                         top: 0,
                         bottom: 20,
                     })
-                    .show(ui, |ui| match self.inspector_tab {
+                    .show(ui, |ui| match self.inspector.tab {
                         InspectorTab::Adjust => self.adjust_tab(ui),
                         InspectorTab::Info => self.metadata(ui),
                         InspectorTab::Stitch => self.stitch_tab(ui),
@@ -245,13 +275,13 @@ impl DucttapeApp {
         rule(ui, 14.0);
         let levels = egui::CollapsingHeader::new(egui::RichText::new("Levels & Curves").strong())
             .id_salt("levels-and-curves")
-            .open(self.levels_open.then_some(true))
+            .open(self.inspector.levels_open.then_some(true))
             .show(ui, |ui| {
                 changed |= self.tone_controls(ui, &mut edits);
             });
-        if self.levels_open {
+        if self.inspector.levels_open {
             levels.header_response.scroll_to_me(Some(egui::Align::TOP));
-            self.levels_open = false;
+            self.inspector.levels_open = false;
         }
 
         disclosure(ui, "Geometry", false, |ui| {
@@ -423,7 +453,7 @@ impl DucttapeApp {
             }
         });
 
-        if self.show_stitching_details {
+        if self.inspector.stitching_details {
             disclosure(ui, "Diagnostics", true, |ui| self.diagnostics(ui));
             disclosure(ui, "Stitch Tuning", false, |ui| self.settings(ui));
         }
@@ -482,41 +512,57 @@ impl DucttapeApp {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.add(egui::Slider::new(&mut self.options.match_ratio, 0.5..=0.95).text("Match ratio"));
-        ui.add(egui::Slider::new(&mut self.options.min_inliers, 6..=200).text("Minimum inliers"));
         ui.add(
-            egui::Slider::new(&mut self.options.ransac_threshold, 0.5..=20.0)
+            egui::Slider::new(&mut self.inspector.options.match_ratio, 0.5..=0.95)
+                .text("Match ratio"),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.inspector.options.min_inliers, 6..=200)
+                .text("Minimum inliers"),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.inspector.options.ransac_threshold, 0.5..=20.0)
                 .text("RANSAC threshold (px)"),
         );
         ui.add(
-            egui::Slider::new(&mut self.options.max_analysis_dimension, 320..=4096)
-                .text("Analysis size (px)"),
+            egui::Slider::new(
+                &mut self.inspector.options.max_analysis_dimension,
+                320..=4096,
+            )
+            .text("Analysis size (px)"),
         );
         ui.add(
-            egui::Slider::new(&mut self.options.max_features, 100..=8000)
+            egui::Slider::new(&mut self.inspector.options.max_features, 100..=8000)
                 .text("Features per image"),
         );
-        ui.add(egui::Slider::new(&mut self.options.feather_fraction, 0.0..=0.5).text("Feather"));
+        ui.add(
+            egui::Slider::new(&mut self.inspector.options.feather_fraction, 0.0..=0.5)
+                .text("Feather"),
+        );
         ui.checkbox(
-            &mut self.options.normalize_colors,
+            &mut self.inspector.options.normalize_colors,
             "Normalize color and exposure across frames",
         );
         ui.add(
-            egui::Slider::new(&mut self.options.max_canvas_dimension, 512..=16_384)
-                .text("Max canvas side (px)"),
+            egui::Slider::new(
+                &mut self.inspector.options.max_canvas_dimension,
+                512..=16_384,
+            )
+            .text("Max canvas side (px)"),
         );
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    *self.workbench.options() != self.options,
+                    *self.workbench.options() != self.inspector.options,
                     egui::Button::new("Apply"),
                 )
                 .clicked()
             {
-                self.workbench.update_options(self.options.clone());
+                self.workbench
+                    .update_options(self.inspector.options.clone());
             }
             if ui.button("Reset").clicked() {
-                self.options = StitchOptions::default();
+                self.inspector.options = StitchOptions::default();
             }
         });
     }
@@ -524,13 +570,13 @@ impl DucttapeApp {
     fn tone_controls(&mut self, ui: &mut egui::Ui, edits: &mut EditSettings) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.level_channel, ToneChannel::Red, "R");
-            ui.selectable_value(&mut self.level_channel, ToneChannel::Green, "G");
-            ui.selectable_value(&mut self.level_channel, ToneChannel::Blue, "B");
-            ui.selectable_value(&mut self.level_channel, ToneChannel::Gray, "Gray");
+            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Red, "R");
+            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Green, "G");
+            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Blue, "B");
+            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Gray, "Gray");
         });
 
-        let levels = edits.levels.channel_mut(self.level_channel);
+        let levels = edits.levels.channel_mut(self.inspector.level_channel);
         changed |= ui
             .add(
                 egui::Slider::new(&mut levels.black, BLACK_RANGE)
@@ -563,7 +609,7 @@ impl DucttapeApp {
             .on_hover_text("Arrow keys move 0.001. Drag or type the value for fine control.")
             .changed();
 
-        let curve = edits.curves.channel_mut(self.level_channel);
+        let curve = edits.curves.channel_mut(self.inspector.level_channel);
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Tone curve");
@@ -572,13 +618,13 @@ impl DucttapeApp {
                 changed = true;
             }
         });
-        let color = match self.level_channel {
+        let color = match self.inspector.level_channel {
             ToneChannel::Red => egui::Color32::from_rgb(230, 90, 90),
             ToneChannel::Green => egui::Color32::from_rgb(90, 220, 120),
             ToneChannel::Blue => egui::Color32::from_rgb(100, 150, 240),
             ToneChannel::Gray => egui::Color32::from_gray(210),
         };
-        changed |= curve_editor(ui, curve, &mut self.curve_drag, color);
+        changed |= curve_editor(ui, curve, &mut self.inspector.curve_drag, color);
         ui.weak("Click adds a point. Drag moves it. Right-click removes an inner point.");
         changed
     }
