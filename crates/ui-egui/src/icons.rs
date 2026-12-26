@@ -1,4 +1,4 @@
-//! Toolbar glyphs drawn as vector strokes on a 16×16 grid (see docs/mockups/index.html).
+//! Toolbar glyphs drawn as vector strokes on a 16×16 grid.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
