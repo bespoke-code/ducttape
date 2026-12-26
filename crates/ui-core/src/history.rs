@@ -15,10 +15,6 @@ use crate::stitching::{PanoramaWork, StitchedPanorama};
 use crate::view::{PreviewTarget, WorkbenchStatus};
 use crate::workbench::Workbench;
 
-/// Steps to go back, and so also forth. An old step can hold a stitched
-/// panorama on disk, so the history must end somewhere.
-const MAX_STEPS: usize = 30;
-
 #[derive(Clone, Debug)]
 pub(crate) struct History {
     /// The roll after the last finished change.
@@ -29,6 +25,8 @@ pub(crate) struct History {
     worked: Option<Snapshot>,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Most steps to go back, and so also forth.
+    steps: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +53,7 @@ struct View {
 
 impl History {
     /// The history of an empty roll.
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(steps: usize) -> Self {
         let looking = View {
             selected: None,
             active: None,
@@ -73,6 +71,7 @@ impl History {
                 left: looking,
             },
             looking,
+            steps,
             worked: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -89,7 +88,7 @@ impl History {
         };
         self.undo.push_back(before);
         self.redo.clear();
-        if self.undo.len() > MAX_STEPS {
+        if self.undo.len() > self.steps {
             self.undo.pop_front();
         }
     }

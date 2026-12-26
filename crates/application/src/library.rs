@@ -6,10 +6,10 @@ use std::thread;
 
 use stitch_domain::{
     CoreResult, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore, PhotoMetadata,
-    PreviewCache, RgbaImage, SaveOptions, Scan,
+    PreviewCache, PreviewSize, RgbaImage, SaveOptions, Scan,
 };
 
-use crate::config::MemoryLimits;
+use crate::config::{AppConfig, MemoryLimits};
 
 /// One loaded frame, or why its file could not be loaded.
 pub type FrameLoad = CoreResult<LoadedFrame>;
@@ -19,19 +19,21 @@ pub type FrameLoad = CoreResult<LoadedFrame>;
 pub struct RollService {
     repository: Arc<dyn ImageRepository>,
     limits: MemoryLimits,
+    preview_size: PreviewSize,
     previews: Arc<PreviewCache>,
     panoramas: Option<Arc<dyn PanoramaStore>>,
 }
 
-/// Memory limit used when nothing else is configured.
-const DEFAULT_TOTAL: u64 = 4 << 30;
-
 impl RollService {
     pub fn new(repository: Arc<dyn ImageRepository>) -> Self {
-        let limits = MemoryLimits::with_total(DEFAULT_TOTAL);
+        let AppConfig {
+            memory, preview, ..
+        } = AppConfig::default();
+        let limits = memory.limits(memory.automatic(None));
         Self {
             repository,
             limits,
+            preview_size: preview,
             previews: Arc::new(PreviewCache::new(limits.previews)),
             panoramas: None,
         }
@@ -69,7 +71,7 @@ impl RollService {
             loaded.locator.clone(),
             self.repository.clone(),
             self.previews.clone(),
-            self.limits.preview_size,
+            self.preview_size,
         );
         Ok(LoadedFrame::new(loaded, scan))
     }
@@ -167,7 +169,7 @@ impl RollService {
             locator,
             repository,
             self.previews.clone(),
-            self.limits.preview_size,
+            self.preview_size,
         ))
     }
 }
@@ -226,6 +228,14 @@ mod tests {
         arrived.into_inner().unwrap().into_values().collect()
     }
 
+    fn limits(total: u64, previews: u64) -> MemoryLimits {
+        MemoryLimits {
+            total,
+            previews,
+            ..AppConfig::default().memory.limits(total)
+        }
+    }
+
     #[test]
     fn the_memory_limit_bounds_parallel_loads() {
         let estimate = LoadEstimate {
@@ -237,8 +247,7 @@ mod tests {
             ..SlowRepository::default()
         });
         // Previews may keep 2,000 bytes; 6,000 more fit two decodes.
-        let service =
-            RollService::new(repository.clone()).with_limits(MemoryLimits::with_total(8_000));
+        let service = RollService::new(repository.clone()).with_limits(limits(8_000, 2_000));
         let locators: Vec<ImageLocator> =
             (0..8).map(|i| ImageLocator::new(i.to_string())).collect();
         assert_eq!(
@@ -252,7 +261,7 @@ mod tests {
         assert_eq!(load_all(&service, &locators).len(), 8);
         assert!(repository.peak.load(Ordering::SeqCst) <= 2);
 
-        let tight = RollService::new(repository).with_limits(MemoryLimits::with_total(1_000));
+        let tight = RollService::new(repository).with_limits(limits(1_000, 250));
         assert_eq!(tight.load_workers(&locators), 1);
     }
 

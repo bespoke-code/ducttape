@@ -11,18 +11,14 @@ use stitch_application::{
     RollReply, RollRequest,
 };
 use stitch_domain::{
-    fit_preview, CoreResult, CropSelection, EditSettings, Histogram, PhotoEncoder, RgbaImage, Scan,
+    fit_preview, CoreResult, CropSelection, EditSettings, Histogram, PhotoEncoder, PreviewSize,
+    RgbaImage, Scan,
 };
 
 use crate::jobs::Wake;
 
 /// How often a call looks if its work ended.
 const WORK_CHECK: Duration = Duration::from_millis(100);
-/// Side of one frame in a contact sheet.
-const CELL_SIZE: u32 = 240;
-/// Space between two frames in a contact sheet.
-const CELL_GAP: u32 = 8;
-const MAX_COLUMNS: usize = 6;
 const SHEET_BACKGROUND: [u8; 4] = [30, 30, 30, 255];
 
 pub(crate) enum Answer {
@@ -159,7 +155,7 @@ pub(crate) struct ViewJob {
     pub(crate) scan: Scan,
     pub(crate) settings: EditSettings,
     pub(crate) region: Option<CropSelection>,
-    pub(crate) preview_size: u32,
+    pub(crate) preview_size: PreviewSize,
     pub(crate) edits: PhotoEdits,
 }
 
@@ -168,7 +164,9 @@ impl ViewJob {
         // A region shows the detail of the full scan.
         let source = match self.region {
             Some(_) => self.scan.decode()?,
-            None => self.scan.preview(self.preview_size)?,
+            None => self
+                .scan
+                .preview(self.preview_size.of(self.scan.longest_side()))?,
         };
         let scale = f64::from(source.width()) / f64::from(self.scan.width().max(1));
         let settings = self.settings.scaled(scale);
@@ -204,26 +202,27 @@ pub(crate) struct SheetJob {
 
 impl SheetJob {
     fn run(self, config: &AgentConfig, encoder: &dyn PhotoEncoder) -> CoreResult<ContactSheet> {
-        let columns = self.numbers.len().clamp(1, MAX_COLUMNS);
+        let cell_size = config.sheet_cell_size;
+        let columns = self.numbers.len().clamp(1, config.sheet_columns);
         let rows = self.numbers.len().div_ceil(columns);
         let cells: Vec<Arc<RgbaImage>> = self
             .thumbnails
             .iter()
-            .map(|thumbnail| fit_preview(thumbnail, CELL_SIZE - CELL_GAP))
+            .map(|thumbnail| fit_preview(thumbnail, cell_size - config.sheet_cell_gap))
             .collect();
         let sheet = RgbaImage::from_fn(
-            columns as u32 * CELL_SIZE,
-            rows as u32 * CELL_SIZE,
+            columns as u32 * cell_size,
+            rows as u32 * cell_size,
             |x, y| {
-                let index = (y / CELL_SIZE) as usize * columns + (x / CELL_SIZE) as usize;
+                let index = (y / cell_size) as usize * columns + (x / cell_size) as usize;
                 let Some(cell) = cells.get(index) else {
                     return SHEET_BACKGROUND;
                 };
-                let left = (CELL_SIZE - cell.width()) / 2;
-                let top = (CELL_SIZE - cell.height()) / 2;
+                let left = (cell_size - cell.width()) / 2;
+                let top = (cell_size - cell.height()) / 2;
                 match (
-                    (x % CELL_SIZE).checked_sub(left),
-                    (y % CELL_SIZE).checked_sub(top),
+                    (x % cell_size).checked_sub(left),
+                    (y % cell_size).checked_sub(top),
                 ) {
                     (Some(x), Some(y)) if x < cell.width() && y < cell.height() => cell.pixel(x, y),
                     _ => SHEET_BACKGROUND,

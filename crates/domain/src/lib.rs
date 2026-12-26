@@ -57,7 +57,7 @@ pub use ports::{
 pub use quality::{laplacian_variance, FocusMap};
 pub use roll::{ImageLocator, LoadedFrame, Roll, SourceImage};
 pub use roll_list::{Panorama, RollItem, RollList, MAX_PANORAMA_FRAMES};
-pub use scan::{fit_preview, PreviewCache, Scan};
+pub use scan::{fit_preview, PreviewCache, PreviewSize, Scan};
 pub use stitch::{
     ColorCurve, HomographyEstimate, ImagePlacement, OverlapFit, PairDiagnostics, Reach,
     RoughPlacement, StitchDiagnostics, StitchOptions, StitchProgress, StitchResult, StitchStage,

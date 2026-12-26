@@ -20,7 +20,7 @@ use crate::jpeg::jpeg_quality;
 use crate::metadata::{exif_block, extract_metadata};
 
 /// Filesystem-backed [`ImageRepository`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FileImageRepository {
     /// Optional maximum side length applied at load time. Larger images are
     /// downscaled with bilinear filtering. `None` keeps original resolution.
@@ -29,20 +29,7 @@ pub struct FileImageRepository {
     pub thumbnail_size: u32,
 }
 
-impl Default for FileImageRepository {
-    fn default() -> Self {
-        Self {
-            max_dimension: Some(12_000),
-            thumbnail_size: 320,
-        }
-    }
-}
-
 impl FileImageRepository {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     fn path(locator: &ImageLocator) -> &Path {
         Path::new(locator.as_str())
     }

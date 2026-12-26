@@ -120,6 +120,27 @@ impl PreviewCache {
     }
 }
 
+/// How large the preview of a photo is, by the size of the photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSize {
+    /// Longest side of the preview, as a part of the longest side of the photo.
+    pub percent: u8,
+    /// Smallest longest side in pixels. A smaller photo is its own preview.
+    pub min: u32,
+    /// Largest longest side in pixels.
+    pub max: u32,
+}
+
+impl PreviewSize {
+    /// The longest side of the preview of a photo with the longest side `photo`.
+    pub fn of(self, photo: u32) -> u32 {
+        let part = u64::from(photo) * u64::from(self.percent) / 100;
+        u32::try_from(part)
+            .unwrap_or(u32::MAX)
+            .clamp(self.min, self.max)
+    }
+}
+
 /// The scan of one frame: its size, and its pixels in memory or on disk.
 #[derive(Clone)]
 pub struct Scan {
@@ -168,17 +189,17 @@ impl Scan {
         }
     }
 
-    /// Keeps a preview of `image` with the longest side `preview_size` in
-    /// `cache` and drops the full pixels. They are loaded again from
-    /// `repository` when needed.
+    /// Keeps a preview of `image` in `cache` and drops the full pixels. They
+    /// are loaded again from `repository` when needed.
     pub fn on_disk(
         image: &RgbaImage,
         locator: ImageLocator,
         repository: Arc<dyn ImageRepository>,
         cache: Arc<PreviewCache>,
-        preview_size: u32,
+        preview_size: PreviewSize,
     ) -> Self {
         let key = cache.key();
+        let preview_size = preview_size.of(image.width().max(image.height()));
         cache.insert(
             key,
             preview_size,
@@ -199,6 +220,10 @@ impl Scan {
     /// Width of the full image.
     pub const fn width(&self) -> u32 {
         self.width
+    }
+
+    pub fn longest_side(&self) -> u32 {
+        self.width.max(self.height)
     }
 
     /// Height of the full image.
@@ -330,8 +355,25 @@ mod tests {
             ImageLocator::new("frame.tif"),
             repo.clone(),
             cache.clone(),
-            PREVIEW,
+            PreviewSize {
+                percent: 100,
+                min: PREVIEW,
+                max: PREVIEW,
+            },
         )
+    }
+
+    #[test]
+    fn a_preview_is_a_part_of_its_photo_within_limits() {
+        let size = PreviewSize {
+            percent: 80,
+            min: 2048,
+            max: 8192,
+        };
+        assert_eq!(size.of(6000), 4800);
+        assert_eq!(size.of(2400), 2048);
+        assert_eq!(size.of(1000), 2048);
+        assert_eq!(size.of(12_000), 8192);
     }
 
     #[test]

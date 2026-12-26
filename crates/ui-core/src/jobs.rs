@@ -1325,9 +1325,9 @@ mod tests {
     fn new_memory_limits_reach_the_roll_service() {
         let mut rig = rig();
         let mut limits = rig.jobs.roll_service.limits();
-        limits.preview_size = 777;
+        limits.parallel_imports = 777;
         rig.jobs.reconfigure(limits);
-        assert_eq!(rig.jobs.roll_service.limits().preview_size, 777);
+        assert_eq!(rig.jobs.roll_service.limits().parallel_imports, 777);
     }
 
     #[test]

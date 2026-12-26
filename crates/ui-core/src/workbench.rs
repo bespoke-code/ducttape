@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use stitch_application::MemoryConfig;
+use stitch_application::AppConfig;
 use stitch_domain::{
     CoreError, CoreResult, EditSettings, Histogram, Homography, ImageId, PanoramaId, PhotoMetadata,
-    Roll, RollItem, StitchOptions,
+    PreviewSize, Roll, RollItem, StitchOptions,
 };
 
 use crate::edits::CropSession;
@@ -47,7 +47,9 @@ pub struct Workbench {
     pub(crate) crop_preview_cache: RefCell<Option<CropPreviewCache>>,
     pub(crate) histogram_cache: RefCell<Option<(u64, Histogram)>>,
     /// Longest side of the image shown on the canvas.
-    pub(crate) preview_size: u32,
+    pub(crate) preview_size: PreviewSize,
+    /// Longest side of the photo in the crop tool.
+    pub(crate) crop_preview_size: u32,
     /// Photos and preview sizes a worker could not decode.
     pub(crate) unreadable_previews: std::collections::HashSet<(RollItem, u32)>,
 }
@@ -60,6 +62,7 @@ impl Default for Workbench {
 
 impl Workbench {
     pub fn new() -> Self {
+        let config = AppConfig::default();
         Self {
             roll: Roll::new(),
             options: StitchOptions::default(),
@@ -77,13 +80,14 @@ impl Workbench {
             gear: Gear::default(),
             manual: HashMap::new(),
             crop_session: None,
-            history: History::new(),
+            history: History::new(config.history_steps),
             show_edits: true,
             preview_cache: RefCell::new(None),
             prepared_preview_cache: RefCell::new(None),
             crop_preview_cache: RefCell::new(None),
             histogram_cache: RefCell::new(None),
-            preview_size: MemoryConfig::default().preview_size,
+            preview_size: config.preview,
+            crop_preview_size: config.crop_preview_size,
             unreadable_previews: std::collections::HashSet::new(),
         }
     }
