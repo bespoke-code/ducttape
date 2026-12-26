@@ -29,7 +29,7 @@ impl DucttapeApp {
             || self.export_sheet.is_open()
             || self.replace_alert.is_some()
             || self.quit_alert
-            || self.dialog.is_open()
+            || self.file_panel.is_open()
             || ctx.input(|input| input.pointer.any_down())
             || ctx.egui_wants_keyboard_input();
         let shown = self.workbench.preview_target();

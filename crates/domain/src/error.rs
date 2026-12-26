@@ -25,9 +25,6 @@ pub enum CoreError {
     #[error("I/O error for '{path}': {message}")]
     Io { path: String, message: String },
 
-    #[error("the name '{0}' is not valid")]
-    InvalidName(String),
-
     #[error("{0}")]
     InvalidValue(String),
 

@@ -3,9 +3,8 @@
 
 use eframe::egui;
 
-use stitch_ui_core::FilePanelMode;
-
 use crate::app::DucttapeApp;
+use crate::file_panel::FilePanelMode;
 use crate::inspector::InspectorTab;
 use crate::sidebar::Sidebar;
 
@@ -227,6 +226,9 @@ fn delete_presses(events: &[egui::Event]) -> usize {
 
 impl DucttapeApp {
     pub(crate) fn can_run(&self, command: Command) -> bool {
+        if self.file_panel.is_open() && command != Command::Quit {
+            return false;
+        }
         let workbench = &self.workbench;
         match command {
             Command::NewRoll => workbench.can_start_new_roll(),
@@ -374,7 +376,7 @@ impl DucttapeApp {
     }
 
     fn dialog_open(&self) -> bool {
-        self.dialog.is_open()
+        self.file_panel.is_open()
             || self.export_sheet.is_open()
             || self.replace_alert.is_some()
             || self.quit_alert

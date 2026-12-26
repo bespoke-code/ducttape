@@ -369,7 +369,7 @@ impl Desk<'_> {
         if let Some(name) = roll_name {
             self.workbench.rename_roll(&name);
         }
-        let first = stitch_application::path_name(&paths[0]);
+        let first = stitch_domain::ImageLocator::from(paths[0].as_path()).display_name();
         self.agent.log(match paths.len() {
             1 => format!("Added “{first}”"),
             count => format!("Added {count} files and folders"),

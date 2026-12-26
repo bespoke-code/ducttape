@@ -9,16 +9,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use stitch_application::{
-    AppConfig, ConfigStore, FeatureService, FileService, FilmService, RegistrationService,
-    RollService, StitchService, SystemClock,
+    AppConfig, ConfigStore, FeatureService, FilmService, RegistrationService, RollService,
+    StitchService, SystemClock,
 };
 use stitch_imaging::{
     physical_memory, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
     JpegPictures,
 };
-use stitch_storage::{
-    this_program, AgentSocket, ConfigFile, LocalFileRepository, PanoramaFiles, SystemFonts,
-};
+use stitch_storage::{this_program, AgentSocket, ConfigFile, PanoramaFiles, SystemFonts};
 use stitch_ui_core::{agent_channel, AgentSetup, Wake};
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
 use stitch_vision::{PatchAligner, RansacHomographyEstimator, RatioMatcher, SiftExtractor};
@@ -118,7 +116,6 @@ fn main() -> ExitCode {
 
     stitch_service.configure(settings.config.stitching);
 
-    let files = FileService::new(Arc::new(LocalFileRepository::of_this_user()));
     let SystemFonts {
         interface,
         bold,
@@ -183,7 +180,7 @@ fn main() -> ExitCode {
                 Services {
                     roll: roll_service,
                     stitch: stitch_service,
-                    files,
+                    home: std::env::home_dir(),
                     release_memory: Arc::new(release_free_memory),
                     agent,
                     agent_setup,
