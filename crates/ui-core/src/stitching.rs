@@ -83,10 +83,6 @@ impl Workbench {
         )
     }
 
-    pub(crate) fn panorama_result(&self, id: PanoramaId) -> Option<&StitchedPanorama> {
-        self.document.result_of(id)
-    }
-
     /// Panoramas a batch stitch works on, in list order.
     pub fn unstitched_panoramas(&self) -> Vec<PanoramaId> {
         self.document
@@ -509,7 +505,7 @@ mod tests {
             workbench.status(),
             &WorkbenchStatus::Ready("FSC_002 could not be stitched.".to_owned())
         );
-        assert!(workbench.panorama_result(a).is_some());
+        assert!(workbench.document.result_of(a).is_some());
         assert_eq!(workbench.panorama_state(c), Some(StitchState::Queued));
 
         workbench.cancel_queue();

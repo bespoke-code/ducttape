@@ -140,7 +140,7 @@ mod tests {
     use crate::fixtures::*;
     use crate::view::{StitchState, WorkbenchStatus};
     use crate::workbench::Workbench;
-    use stitch_domain::{EditSettings, ImageId, PanoramaId, PhotoMetadata, RgbaImage};
+    use stitch_domain::{EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata, RgbaImage};
 
     /// A settled roll with a stitched panorama of three frames, then two
     /// single photos.
@@ -171,7 +171,7 @@ mod tests {
         workbench.settle();
         let before = workbench.roll_view();
         let thumbnail =
-            |it: &Workbench| Arc::as_ptr(&it.panorama_result(panorama).unwrap().thumbnail);
+            |it: &Workbench| Arc::as_ptr(&it.document.result_of(panorama).unwrap().thumbnail);
         let result = thumbnail(&workbench);
 
         workbench.remove_frames(&ids[..3]).unwrap();
@@ -187,6 +187,31 @@ mod tests {
         workbench.redo();
         assert_eq!(workbench.roll_view(), after);
         assert!(!workbench.can_redo());
+    }
+
+    #[test]
+    fn a_rough_placement_is_a_step() {
+        let (mut workbench, ids, _) = roll();
+        workbench.set_manual_placement(ids[1], Homography::translation(12.0, 4.0));
+        assert!(workbench.settle());
+        workbench.undo();
+        assert!(workbench.manual_placements().is_empty());
+    }
+
+    #[test]
+    fn a_new_roll_keeps_the_camera_for_its_frames() {
+        let (mut workbench, ids, _) = roll();
+        let camera = "Pentax 67".to_owned();
+        workbench.update_photo_metadata(
+            RollItem::Single(ids[4]),
+            PhotoMetadata {
+                camera: camera.clone(),
+                ..PhotoMetadata::default()
+            },
+        );
+        workbench.clear();
+        add(&mut workbench, &repo_with(1), 1);
+        assert_eq!(workbench.current_metadata().camera, camera);
     }
 
     #[test]
@@ -434,9 +459,9 @@ mod tests {
         workbench.undo();
         assert_eq!(workbench.photo_edits(ids[0]).exposure, 0.0);
         assert_eq!(workbench.roll().panorama(panorama).unwrap().name(), None);
-        assert!(workbench.panorama_result(panorama).is_some());
+        assert!(workbench.document.result_of(panorama).is_some());
         workbench.undo();
-        assert!(workbench.panorama_result(panorama).is_none());
+        assert!(workbench.document.result_of(panorama).is_none());
     }
 
     #[test]

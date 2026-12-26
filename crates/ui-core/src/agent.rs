@@ -320,7 +320,7 @@ impl Desk<'_> {
             PhotoRef::Frame(number) => RollItem::Single(self.frame(number)?),
             PhotoRef::Panorama(id) => {
                 let id = self.panorama(id)?;
-                if self.workbench.panorama_result(id).is_none() {
+                if self.workbench.document.result_of(id).is_none() {
                     return Err(Refusal::Invalid(format!(
                         "Panorama {} is not stitched yet.",
                         id.0
@@ -711,7 +711,8 @@ impl Desk<'_> {
                         .collect(),
                     stitch: workbench.panorama_state(id).unwrap_or_default(),
                     size: workbench
-                        .panorama_result(id)
+                        .document
+                        .result_of(id)
                         .map(|result| (result.scan.width(), result.scan.height())),
                     edits: self.edits(item),
                     metadata: workbench.photo_metadata(item),

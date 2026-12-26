@@ -105,10 +105,13 @@ impl Document {
 
     /// Empties the roll. The camera and the lens stay for the next one.
     pub(crate) fn clear(&mut self) {
-        self.roll.clear();
-        self.photos.clear();
-        self.stitches.clear();
-        self.manual.clear();
+        let mut roll = std::mem::take(&mut self.roll);
+        roll.clear();
+        *self = Self {
+            roll,
+            gear: std::mem::take(&mut self.gear),
+            ..Self::default()
+        };
     }
 
     /// Goes to another state of this roll. IDs given since then are not given
@@ -129,9 +132,17 @@ impl Document {
 
     /// True when undo has nothing to do between the two.
     pub(crate) fn same_content(&self, other: &Self) -> bool {
-        self.roll.same_content(&other.roll)
-            && self.photos == other.photos
-            && self.manual == other.manual
+        // Every field has its place here, so the compiler asks about a new one.
+        let Self {
+            roll,
+            photos,
+            stitches: _,
+            manual,
+            gear: _,
+        } = self;
+        roll.same_content(&other.roll)
+            && *photos == other.photos
+            && *manual == other.manual
             && self.same_stitches(other)
     }
 

@@ -681,9 +681,9 @@ mod tests {
         });
 
         workbench.add_to_panorama(&[ids[2]], b).unwrap();
-        assert!(workbench.panorama_result(a).is_none());
-        assert!(workbench.panorama_result(b).is_none());
-        assert!(workbench.panorama_result(c).is_some());
+        assert!(workbench.document.result_of(a).is_none());
+        assert!(workbench.document.result_of(b).is_none());
+        assert!(workbench.document.result_of(c).is_some());
         assert_eq!(workbench.panorama_state(a), Some(StitchState::NotStitched));
         workbench.select_panorama(a).unwrap();
         assert!(workbench.current_edits().invert, "edits survive a restitch");
@@ -697,16 +697,16 @@ mod tests {
             "a panorama of one dissolves"
         );
         assert_eq!(workbench.active_panorama(), None);
-        assert!(workbench.panorama_result(b).is_some());
+        assert!(workbench.document.result_of(b).is_some());
 
         let d = workbench.group_frames(&[ids[0], ids[1]]).unwrap();
         assert_eq!(workbench.active_panorama(), Some(d));
-        assert!(workbench.panorama_result(b).is_some());
-        assert!(workbench.panorama_result(c).is_some());
+        assert!(workbench.document.result_of(b).is_some());
+        assert!(workbench.document.result_of(c).is_some());
 
         workbench.ungroup(b).unwrap();
         assert_eq!(workbench.panorama_state(b), None);
-        assert!(workbench.panorama_result(c).is_some());
+        assert!(workbench.document.result_of(c).is_some());
         assert!(workbench.select_panorama(b).is_err());
     }
 

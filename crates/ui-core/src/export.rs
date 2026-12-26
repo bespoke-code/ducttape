@@ -85,7 +85,7 @@ impl Workbench {
             .map(|(item, file_name)| {
                 let (ready, source) = match item {
                     RollItem::Panorama(id) => {
-                        (self.panorama_result(id).is_some(), "Panorama".to_owned())
+                        (self.document.result_of(id).is_some(), "Panorama".to_owned())
                     }
                     RollItem::Single(id) => (
                         true,

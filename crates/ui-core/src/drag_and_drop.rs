@@ -306,8 +306,8 @@ mod tests {
                 RollItem::Panorama(a)
             ]
         );
-        assert!(workbench.panorama_result(a).is_some());
-        assert!(workbench.panorama_result(b).is_some());
+        assert!(workbench.document.result_of(a).is_some());
+        assert!(workbench.document.result_of(b).is_some());
 
         assert!(workbench.settle(), "a new order is one step to undo");
         let after = workbench.roll_view();
