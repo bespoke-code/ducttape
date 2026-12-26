@@ -226,6 +226,9 @@ fn delete_presses(events: &[egui::Event]) -> usize {
 
 impl DucttapeApp {
     pub(crate) fn can_run(&self, command: Command) -> bool {
+        if self.file_panel.is_open() && command != Command::Quit {
+            return false;
+        }
         let workbench = &self.workbench;
         match command {
             Command::NewRoll => workbench.can_start_new_roll(),

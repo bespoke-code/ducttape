@@ -5,8 +5,8 @@ pkgdesc="Stitch and invert film scans"
 arch=('@ARCH@')
 url="https://github.com/bespoke-code/ducttape"
 license=('LicenseRef-Source-available')
-depends=('glibc' 'libgcc' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader' 'fontconfig' 'dbus' 'xdg-desktop-portal')
-optdepends=('xdg-desktop-portal-gtk: file dialogs on desktops without their own' 'mesa: open-source Vulkan and OpenGL drivers' 'nvidia-utils: NVIDIA Vulkan driver')
+depends=('glibc' 'libgcc' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'vulkan-icd-loader' 'fontconfig' 'dbus' 'xdg-desktop-portal' 'xdg-desktop-portal-gtk')
+optdepends=('mesa: open-source Vulkan and OpenGL drivers' 'nvidia-utils: NVIDIA Vulkan driver')
 source=('ducttape' 'ducttape.desktop' 'LICENSE.md' 'com.bespoke_code.ducttape.metainfo.xml' ducttape{,-dark,-clear-light,-clear-dark,-tinted-light,-tinted-dark}.svg ducttape-{48,256}.png)
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 

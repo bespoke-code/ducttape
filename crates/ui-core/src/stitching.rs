@@ -699,7 +699,12 @@ mod tests {
         assert_eq!(preview.size, (5000, 40));
         assert!(preview.image.width() < 5000);
         assert_eq!(
-            workbench.shown_scan().unwrap().decode().unwrap().pixels(),
+            workbench
+                .scan_of(workbench.shown_photo().unwrap())
+                .unwrap()
+                .decode()
+                .unwrap()
+                .pixels(),
             canvas.pixels()
         );
 

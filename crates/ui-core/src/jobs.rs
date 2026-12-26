@@ -17,8 +17,8 @@ use stitch_application::{
     FrameLoad, ImportPlan, MemoryLimits, RollService, StitchService, StitchingConfig,
 };
 use stitch_domain::{
-    CoreError, CoreResult, ImageLocator, PanoramaId, RollItem, SaveOptions, Scan, StitchProgress,
-    UNTITLED_ROLL,
+    CoreError, CoreResult, ImageLocator, PanoramaId, RollItem, SaveFormat, SaveOptions, Scan,
+    StitchProgress, UNTITLED_ROLL,
 };
 
 use crate::export::ExportJob;
@@ -552,17 +552,26 @@ impl Jobs {
 
     // ----- export -----
 
-    /// Writes the shown photo with its edits to `path` in the background.
-    pub fn export_photo(&mut self, workbench: &mut Workbench, path: &Path, replace: bool) {
+    /// Writes one photo to `chosen` in the background. The save panel asked
+    /// before it replaces that file, so a file is not replaced when the name
+    /// first gets an extension of `format`.
+    pub fn export_photo(
+        &mut self,
+        workbench: &mut Workbench,
+        photo: RollItem,
+        chosen: &Path,
+        format: SaveFormat,
+    ) {
         if workbench.is_busy() {
-            log::warn!("did not export {}: other work runs", path.display());
+            log::warn!("did not export {}: other work runs", chosen.display());
             return;
         }
-        let locator = ImageLocator::from(path);
-        if !replace && self.roll_service.repository().exists(&locator) {
+        let path = format.path(chosen.to_owned());
+        let locator = ImageLocator::from(path.as_path());
+        if path != chosen && self.roll_service.repository().exists(&locator) {
             return workbench.fail_stitch(format!("{} already exists.", locator.display_name()));
         }
-        let job = match workbench.photo_export(&locator, SaveOptions::default()) {
+        let job = match workbench.photo_export(photo, &locator, SaveOptions::default()) {
             Ok(job) => job,
             Err(error) => return workbench.fail_stitch(error.to_string()),
         };
@@ -1256,8 +1265,12 @@ mod tests {
             });
         assert!(rig.workbench.is_busy(), "an edit does not end the export");
         // A second export does not start.
-        rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"), false);
+        rig.jobs.export_photo(
+            &mut rig.workbench,
+            RollItem::Single(ids[0]),
+            Path::new("/prints/frame.png"),
+            SaveFormat::Png,
+        );
         drop(saved);
         rig.poll_until_idle();
         assert_eq!(
@@ -1316,31 +1329,45 @@ mod tests {
     }
 
     #[test]
-    fn export_photo_writes_the_shown_photo() {
+    fn export_photo_writes_the_photo_it_was_asked_for() {
         let mut rig = rig();
-        rig.frames(&["image-0.png"]);
-        let id = rig.workbench.selected().unwrap();
+        rig.frames(&["image-0.png", "image-1.png"]);
+        let ids = frame_ids(&rig.workbench);
+        let photo = RollItem::Single(ids[0]);
+        rig.workbench.select_image(ids[1]).unwrap();
         rig.workbench.update_edits(
-            id,
+            ids[0],
             EditSettings {
                 invert: true,
                 ..EditSettings::default()
             },
         );
-        rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"), false);
-        assert!(rig.workbench.is_busy());
-        assert_eq!(rig.workbench.unexported_photos(), 1);
-        rig.poll_until_idle();
+        let export = |rig: &mut Rig, path: &str| {
+            let path = Path::new(path);
+            rig.jobs
+                .export_photo(&mut rig.workbench, photo, path, SaveFormat::Png);
+            assert_eq!(rig.workbench.unexported_photos(), 1);
+            rig.poll_until_idle();
+        };
+        export(&mut rig, "/prints/frame.png");
         assert_eq!(rig.status(), ready("Exported frame.png."));
         assert_eq!(rig.saved(), ["/prints/frame.png"]);
         assert_eq!(rig.workbench.unexported_photos(), 0);
-        rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"), false);
+
+        // The panel asked only about the name that the user typed.
+        rig.workbench.update_edits(ids[0], EditSettings::default());
+        export(&mut rig, "/prints/frame");
         assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
         assert_eq!(rig.saved().len(), 1, "the file stays as it is");
-        rig.jobs
-            .export_photo(&mut rig.workbench, Path::new("image-0.png"), true);
+        export(&mut rig, "/prints/frame.png");
+        assert_eq!(rig.saved().len(), 2, "the user agreed to replace it");
+
+        rig.jobs.export_photo(
+            &mut rig.workbench,
+            photo,
+            Path::new("image-0.png"),
+            SaveFormat::Png,
+        );
         assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
     }
 

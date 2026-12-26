@@ -61,7 +61,7 @@
       "group": "cycles",
       "title": "Window: seven files around one struct",
       "cycle": ["ui-egui/app", "ui-egui/arrange", "ui-egui/canvas", "ui-egui/command", "ui-egui/crop", "ui-egui/inspector", "ui-egui/menu"],
-      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar`, `dialog` and `export_sheet` avoid this: they return what the user asked for.",
+      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar` and `export_sheet` avoid this: they return what the user asked for.",
       "fix": "Let the inspector, crop, canvas and agent return actions, as the sidebar does."
     },
     {

@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use stitch_domain::{
-    fit_preview, sample_color, CoreError, CoreResult, CropRect, EditSettings, Histogram, RgbaImage,
-    RollItem, Scan, TonePoint,
+    fit_preview, sample_color, CropRect, EditSettings, Histogram, RgbaImage, RollItem, Scan,
+    TonePoint,
 };
 
 use crate::view::{CropPreview, PreviewInfo, PreviewTarget};
@@ -196,21 +196,6 @@ impl Workbench {
         }
     }
 
-    /// The full-resolution scan of the preview target, for export.
-    pub(crate) fn shown_scan(&self) -> CoreResult<&Scan> {
-        match self.preview_target {
-            PreviewTarget::Stitched => self
-                .result()
-                .map(|panorama| &panorama.scan)
-                .ok_or(CoreError::NoStitchResult),
-            PreviewTarget::Image(id) => self
-                .roll
-                .get(id)
-                .map(|frame| &frame.scan)
-                .ok_or(CoreError::UnknownImage(id.0)),
-        }
-    }
-
     /// The photo on the canvas.
     pub fn shown_photo(&self) -> Option<RollItem> {
         match self.preview_target {
@@ -232,7 +217,7 @@ impl Workbench {
     /// thumbnail until [`Self::preview_ready`].
     pub fn pending_preview(&self) -> Option<(RollItem, Scan, u32)> {
         let item = self.shown_photo()?;
-        let scan = self.shown_scan().ok()?;
+        let scan = self.scan_of(self.shown_photo()?)?;
         let size = self.preview_size.of(scan.longest_side());
         (scan.cached_preview(size).is_none() && !self.unreadable_previews.contains(&(item, size)))
             .then(|| (item, scan.clone(), size))

@@ -8,6 +8,8 @@ use stitch_application::SCAN_EXTENSIONS;
 use stitch_domain::SaveFormat;
 use stitch_ui_core::Wake;
 
+const MACOS: bool = cfg!(target_os = "macos");
+
 /// What a panel is opened for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilePanelMode {
@@ -30,15 +32,21 @@ pub(crate) enum FileChoice {
 pub(crate) struct FilePanel {
     wake: Wake,
     answer: Option<Receiver<Option<FileChoice>>>,
+    /// A photo to save that waits for other work to end.
+    waiting: Option<FileChoice>,
 }
 
 impl FilePanel {
     pub(crate) fn new(wake: Wake) -> Self {
-        Self { wake, answer: None }
+        Self {
+            wake,
+            answer: None,
+            waiting: None,
+        }
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.answer.is_some()
+        self.answer.is_some() || self.waiting.is_some()
     }
 
     /// Opens the panel over the window. macOS wants it on this thread and
@@ -52,29 +60,46 @@ impl FilePanel {
     ) {
         let (sender, answer) = mpsc::channel();
         self.answer = Some(answer);
-        let panel = panel(mode, folder, file_name).set_parent(window);
+        let mut panel = panel(mode, folder, file_name);
+        if !MACOS {
+            panel = panel.set_parent(window);
+        }
         let wake = self.wake.clone();
         let ask = move || {
             let _ = sender.send(choose(mode, panel));
             wake();
         };
-        if cfg!(target_os = "macos") {
+        if MACOS {
             ask();
         } else {
             std::thread::spawn(ask);
         }
     }
 
-    /// The choice, once the user made one.
-    pub(crate) fn poll(&mut self) -> Option<FileChoice> {
-        match self.answer.as_ref()?.try_recv() {
-            Err(TryRecvError::Empty) => None,
-            answer => {
-                self.answer = None;
-                answer.ok().flatten()
+    /// The choice, once the user made one. A photo to save comes only when
+    /// it `can_export`; until then the panel counts as open.
+    pub(crate) fn poll(&mut self, can_export: bool) -> Option<FileChoice> {
+        if let Some(answer) = &self.answer {
+            match answer.try_recv() {
+                Err(TryRecvError::Empty) => return None,
+                answer => {
+                    self.answer = None;
+                    self.waiting = answer.ok().flatten();
+                }
             }
         }
+        self.waiting
+            .take_if(|choice| can_export || !matches!(choice, FileChoice::SaveImage(_)))
     }
+}
+
+/// The extensions as they are and in capitals: patterns on Linux tell them
+/// apart, and many cameras write `.JPG`.
+fn in_any_case<'a>(extensions: impl IntoIterator<Item = &'a &'a str>) -> Vec<String> {
+    extensions
+        .into_iter()
+        .flat_map(|extension| [(*extension).to_owned(), extension.to_uppercase()])
+        .collect()
 }
 
 fn panel(mode: FilePanelMode, folder: Option<PathBuf>, file_name: &str) -> rfd::FileDialog {
@@ -88,9 +113,19 @@ fn panel(mode: FilePanelMode, folder: Option<PathBuf>, file_name: &str) -> rfd::
         panel = panel.set_directory(folder);
     }
     match mode {
-        FilePanelMode::AddImages => panel.add_filter("Images", SCAN_EXTENSIONS),
+        FilePanelMode::AddImages => panel.add_filter("Images", &in_any_case(SCAN_EXTENSIONS)),
         FilePanelMode::OpenFolder => panel,
         FilePanelMode::SaveFolder => panel.set_can_create_directories(true),
+        // The portal does not tell which filter the user chose, so there the
+        // typed extension is the format.
+        FilePanelMode::SaveImage if !MACOS => {
+            let extensions = SaveFormat::ALL
+                .iter()
+                .flat_map(|format| format.extensions());
+            panel
+                .add_filter("Images", &in_any_case(extensions))
+                .set_file_name(file_name)
+        }
         FilePanelMode::SaveImage => {
             // The first filter is the one the Format menu starts on.
             let preferred = SaveFormat::from_path(Path::new(file_name)).unwrap_or(SaveFormat::Png);
@@ -113,5 +148,46 @@ fn choose(mode: FilePanelMode, panel: rfd::FileDialog) -> Option<FileChoice> {
         FilePanelMode::OpenFolder => panel.pick_folder().map(FileChoice::OpenFolder),
         FilePanelMode::SaveFolder => panel.pick_folder().map(FileChoice::SaveFolder),
         FilePanelMode::SaveImage => panel.save_file().map(FileChoice::SaveImage),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn a_panel_is_open_until_its_answer_is_taken() {
+        let mut panel = FilePanel::new(Arc::new(|| {}));
+        let mut answer = |answer: Option<Option<FileChoice>>, can_export| {
+            let (sender, receiver) = mpsc::channel();
+            panel.answer = Some(receiver);
+            assert_eq!(panel.poll(can_export), None);
+            assert!(panel.is_open());
+            if let Some(answer) = answer {
+                sender.send(answer).unwrap();
+            }
+            drop(sender);
+            (panel.poll(can_export), panel.is_open())
+        };
+        let folder = FileChoice::OpenFolder("/roll".into());
+        let photo = FileChoice::SaveImage("/scan.jpg".into());
+        assert_eq!(
+            answer(Some(Some(folder.clone())), false),
+            (Some(folder), false)
+        );
+        assert_eq!(answer(Some(None), true), (None, false), "canceled");
+        assert_eq!(answer(None, true), (None, false), "the thread ended");
+        assert_eq!(answer(Some(Some(photo.clone())), false), (None, true));
+        assert_eq!(panel.poll(true), Some(photo), "after the other work");
+        assert!(!panel.is_open());
+    }
+
+    #[test]
+    fn capital_extensions_show_too() {
+        let extensions = in_any_case(SCAN_EXTENSIONS);
+        assert!(extensions.contains(&"jpg".to_owned()));
+        assert!(extensions.contains(&"JPG".to_owned()));
     }
 }

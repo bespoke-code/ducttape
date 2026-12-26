@@ -10,7 +10,7 @@ use stitch_application::{RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions, ToneChannel};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    Agent, AgentSetup, DropEffect, Jobs, PreviewTarget, Wake, Workbench, WorkbenchStatus,
+    Agent, AgentSetup, DropEffect, Jobs, PreviewTarget, RollItem, Wake, Workbench, WorkbenchStatus,
 };
 
 use crate::arrange::ArrangeState;
@@ -55,8 +55,8 @@ pub struct DucttapeApp {
     pub(crate) agent_setup: AgentSetup,
     pub(crate) file_panel: FilePanel,
     requested_panel: Option<FilePanelMode>,
-    /// What the in-app or system folder panel was opened for.
-    pub(crate) folder_for_export: bool,
+    /// The photo that the save panel is open for.
+    photo_to_export: Option<RollItem>,
     pub(crate) thumbnails: HashMap<ImageId, egui::TextureHandle>,
     pub(crate) options: StitchOptions,
     pub(crate) preview: PreviewState,
@@ -105,6 +105,10 @@ impl eframe::App for DucttapeApp {
     /// Runs before each `ui`, and also while the window is hidden, so that a
     /// batch goes on in a minimized window.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // First, so that no work of an agent comes between the panel and this.
+        if let Some(choice) = self.file_panel.poll(!self.workbench.is_busy()) {
+            self.take_choice(choice);
+        }
         let mut polled = self.jobs.poll(&mut self.workbench);
         self.serve_agents(ctx, &mut polled);
         self.settle(ctx);
@@ -126,9 +130,6 @@ impl eframe::App for DucttapeApp {
         let ctx = ui.ctx().clone();
         self.follow_full_screen(&ctx);
         self.follow_roll_name(&ctx);
-        if self.file_panel.is_open() {
-            ui.disable();
-        }
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -161,8 +162,11 @@ impl eframe::App for DucttapeApp {
             self.menu = Some(menu);
         }
 
-        if let Some(choice) = self.file_panel.poll() {
-            self.take_choice(choice);
+        if self.file_panel.is_open() {
+            // Covers the window, with its sheets, until the user is done.
+            egui::Modal::new(egui::Id::unique("file panel"))
+                .frame(egui::Frame::NONE)
+                .show(&ctx, |_| {});
         }
         self.arrange_window(&ctx);
         self.settings_window(&ctx);
@@ -377,7 +381,7 @@ impl DucttapeApp {
             agent_setup,
             file_panel: FilePanel::new(wake),
             requested_panel: None,
-            folder_for_export: false,
+            photo_to_export: None,
             thumbnails: HashMap::new(),
             options,
             preview: PreviewState::default(),
@@ -431,7 +435,9 @@ impl DucttapeApp {
 
     /// Opens the Open or Save panel of the system at the end of this frame.
     pub(crate) fn request_file(&mut self, mode: FilePanelMode) {
-        self.requested_panel = Some(mode);
+        if !self.file_panel.is_open() {
+            self.requested_panel = Some(mode);
+        }
     }
 
     fn open_requested_panel(&mut self, window: &eframe::Frame) {
@@ -447,7 +453,7 @@ impl DucttapeApp {
             ),
             FilePanelMode::SaveFolder => (self.workbench.default_export_folder(), String::new()),
         };
-        self.folder_for_export = mode == FilePanelMode::SaveFolder;
+        self.photo_to_export = self.workbench.shown_photo();
         let panel = &mut self.file_panel;
         let open = || panel.open(mode, folder, &file_name, window);
         #[cfg(target_os = "macos")]
@@ -566,18 +572,14 @@ impl DucttapeApp {
                 if let Some(format) = SaveFormat::from_path(&path) {
                     self.photo_format = format;
                 }
-                let target = self.photo_format.path(path.clone());
-                // The panel asked about the name that the user typed, not
-                // about one that gets its extension here.
-                let replace = target == path;
-                self.jobs
-                    .export_photo(&mut self.workbench, &target, replace);
+                if let Some(photo) = self.photo_to_export {
+                    self.jobs
+                        .export_photo(&mut self.workbench, photo, &path, self.photo_format);
+                }
             }
             FileChoice::SaveFolder(folder) => {
-                if self.folder_for_export {
-                    self.export_sheet.set_folder(folder);
-                    self.export_sheet.open();
-                }
+                self.export_sheet.set_folder(folder);
+                self.export_sheet.open();
             }
         }
     }
