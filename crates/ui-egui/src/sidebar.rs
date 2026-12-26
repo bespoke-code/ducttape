@@ -52,7 +52,7 @@ pub(crate) struct Sidebar {
     /// Frames selected with a click, Command-click or Shift-click.
     pub(crate) selection: Vec<ImageId>,
     anchor: Option<ImageId>,
-    last_shown: Option<ImageId>,
+    last_shown: Option<RollItem>,
     expanded: HashSet<PanoramaId>,
     seen: HashSet<PanoramaId>,
     renaming: Option<Rename>,
@@ -72,7 +72,7 @@ struct Pass<'a> {
     dragged: Option<&'a Dragged>,
     released: bool,
     busy: bool,
-    active: Option<PanoramaId>,
+    shown: Option<RollItem>,
 }
 
 type Thumbnail<'a> = dyn FnMut(ImageId) -> Option<egui::TextureHandle> + 'a;
@@ -89,7 +89,7 @@ impl Sidebar {
         }
     }
 
-    /// Selects one frame, or none so that the active panorama is marked.
+    /// Selects one frame, or none so that the shown panorama is marked.
     pub(crate) fn select(&mut self, frame: Option<ImageId>) {
         self.selection.clear();
         self.selection.extend(frame);
@@ -107,14 +107,13 @@ impl Sidebar {
         });
     }
 
-    /// `shown` is the frame in the preview. A change of it from outside the
-    /// sidebar (menu, keyboard) replaces the frame selection.
+    /// `shown` is the photo on the canvas. A change of it from outside the
+    /// sidebar (menu, keyboard, agent) replaces the frame selection.
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
         view: &RollView,
-        active: Option<PanoramaId>,
-        shown: Option<ImageId>,
+        shown: Option<RollItem>,
         busy: bool,
         thumbnail: &mut Thumbnail<'_>,
     ) -> Vec<SidebarAction> {
@@ -131,7 +130,7 @@ impl Sidebar {
             dragged: payload.as_deref(),
             released,
             busy,
-            active,
+            shown,
         };
 
         egui::ScrollArea::vertical()
@@ -206,13 +205,15 @@ impl Sidebar {
         }
     }
 
-    fn sync(&mut self, view: &RollView, shown: Option<ImageId>) {
+    fn sync(&mut self, view: &RollView, shown: Option<RollItem>) {
         if shown != self.last_shown {
             self.last_shown = shown;
-            if let Some(id) = shown.filter(|id| !self.selection.contains(id)) {
-                self.selection.clear();
-                self.selection.push(id);
-                self.anchor = Some(id);
+            match shown {
+                Some(RollItem::Single(id)) if self.selection.contains(&id) => {}
+                Some(RollItem::Single(id)) => self.select(Some(id)),
+                // A stitch that ends does not take away what the user picks.
+                Some(RollItem::Panorama(_)) if self.selection.len() > 1 => {}
+                _ => self.select(None),
             }
         }
         if !self.selection.is_empty() {
@@ -324,13 +325,13 @@ impl Sidebar {
             self.rename(row.id, if row.named { &row.name } else { "" });
         }
         if response.secondary_clicked()
-            && (pass.active != Some(row.id) || !self.selection.is_empty())
+            && (pass.shown != Some(row.id.into()) || !self.selection.is_empty())
         {
             self.select_panorama(row.id, actions);
         }
         let hint = self.drop_feedback(ui, pass, rect, DropTarget::Panorama(row.id), actions);
 
-        let selected = pass.active == Some(row.id) && self.selection.is_empty();
+        let selected = pass.shown == Some(row.id.into()) && self.selection.is_empty();
         let text_left = rect.left() + DISCLOSURE_WIDTH + 58.0;
         let name_rect = Rect::from_min_max(
             egui::pos2(text_left, rect.top() + 4.0),
@@ -1041,6 +1042,25 @@ mod tests {
         assert_eq!(selection, ids(&[3, 4]));
         apply_click(&mut selection, anchor, ImageId(3), Click::Toggle, &[]);
         assert_eq!(selection, ids(&[4]));
+    }
+
+    #[test]
+    fn the_selection_follows_the_canvas() {
+        let mut sidebar = Sidebar::new();
+        let view = view();
+        let panorama = Some(RollItem::Panorama(PanoramaId(1)));
+        sidebar.sync(&view, Some(ImageId(3).into()));
+        assert_eq!(sidebar.selection, ids(&[3]));
+        sidebar.sync(&view, panorama);
+        assert_eq!(sidebar.selection, ids(&[]));
+
+        // A stitch ends while the user picks frames.
+        sidebar.sync(&view, Some(ImageId(1).into()));
+        sidebar.selection = ids(&[1, 2]);
+        sidebar.sync(&view, panorama);
+        assert_eq!(sidebar.selection, ids(&[1, 2]));
+        sidebar.sync(&view, Some(ImageId(4).into()));
+        assert_eq!(sidebar.selection, ids(&[4]));
     }
 
     #[test]

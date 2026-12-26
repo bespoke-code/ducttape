@@ -8,7 +8,7 @@ use stitch_domain::{
     TonePoint,
 };
 
-use crate::view::{CropPreview, PreviewInfo, PreviewTarget};
+use crate::view::{CropPreview, PreviewInfo};
 use crate::workbench::Workbench;
 
 #[derive(Clone, Debug)]
@@ -197,15 +197,7 @@ impl Workbench {
         self.picture(photo).map(|(scan, _)| scan)
     }
 
-    /// The photo on the canvas.
-    pub fn shown_photo(&self) -> Option<RollItem> {
-        match self.preview_target {
-            PreviewTarget::Stitched => self.active.map(RollItem::Panorama),
-            PreviewTarget::Image(id) => Some(RollItem::Single(id)),
-        }
-    }
-
-    /// The unedited image of the preview target and the current edits in
+    /// The unedited image of the shown photo and the current edits in
     /// its pixels, which can be fewer than the photo has.
     pub(crate) fn unedited_with_edits(&self) -> Option<(UneditedImage, EditSettings)> {
         let unedited = self.unedited_image()?;
@@ -240,10 +232,8 @@ impl Workbench {
 
     /// Whether the viewport has a photo to show.
     pub fn has_preview(&self) -> bool {
-        match self.preview_target {
-            PreviewTarget::Stitched => self.result().is_some(),
-            PreviewTarget::Image(_) => !self.roll.is_empty(),
-        }
+        self.shown
+            .is_some_and(|photo| self.picture(photo).is_some())
     }
 
     /// Stores the source color under a point of the preview as the film base.
@@ -530,7 +520,7 @@ mod tests {
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
         workbench.import(&service, &["crop.png"]);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -578,7 +568,7 @@ mod tests {
                 [190, 190, 190, 255]
             }
         }));
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -621,7 +611,7 @@ mod tests {
                 [190, 190, 190, 255]
             }
         }));
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         let crop = CropRect {
             x: width / 2 + 200,
             y: 0,
@@ -673,7 +663,7 @@ mod tests {
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
         workbench.import(&service, &["large.png"]);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
 
         let render = |workbench: &mut Workbench, exposure: f32| {
             workbench.update_photo_edits(
@@ -732,7 +722,7 @@ mod tests {
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
         workbench.import(&service, &["crop-large.png"]);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -762,7 +752,7 @@ mod tests {
     #[ignore = "performance test; run with `just perf`"]
     fn straightening_a_large_photo_stays_smooth() {
         let mut workbench = workbench_with(patterned_image(12_000, 8000));
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         let mut straighten = |rotation: f32| {
             workbench.update_photo_edits(
                 id,
@@ -793,7 +783,7 @@ mod tests {
         let repo = repo_with(1);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 1);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         let edits = EditSettings {
             invert: true,
             ..EditSettings::default()
@@ -828,7 +818,7 @@ mod tests {
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
         workbench.import(&service, &["ramp.png"]);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -850,7 +840,7 @@ mod tests {
         let repo = repo_with(1);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 1);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -918,7 +908,7 @@ mod tests {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         let size = |workbench: &Workbench| {
             let preview = workbench.crop_preview().unwrap();
             (preview.source_width, preview.source_height)

@@ -46,7 +46,7 @@ pub use running::Running;
 pub use stitch_domain::{PanoramaId, RollItem};
 pub use stitching::{StitchJob, StitchedPanorama};
 pub use view::{
-    CropPreview, ExportEntry, FrameRow, PanoramaRow, PreviewInfo, PreviewTarget, RollView,
-    StitchState, WorkbenchStatus,
+    CropPreview, ExportEntry, FrameRow, PanoramaRow, PreviewInfo, RollView, StitchState,
+    WorkbenchStatus,
 };
 pub use workbench::Workbench;

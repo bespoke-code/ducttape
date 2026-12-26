@@ -5,14 +5,6 @@ use std::sync::Arc;
 pub use stitch_application::StitchState;
 use stitch_domain::{ImageId, PanoramaId, RgbaImage, RollItem, RollList};
 
-/// What the preview viewport is currently showing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreviewTarget {
-    Image(ImageId),
-    /// The stitched result of the active panorama.
-    Stitched,
-}
-
 /// The last message for the user. It says nothing about work that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkbenchStatus {

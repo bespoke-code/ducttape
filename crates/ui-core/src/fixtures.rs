@@ -100,7 +100,7 @@ pub(crate) fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, 
     );
     let mut workbench = Workbench::new();
     workbench.import(&RollService::new(repo), &[name]);
-    let id = workbench.selected().unwrap();
+    let id = workbench.shown_frame().unwrap();
     (workbench, id)
 }
 

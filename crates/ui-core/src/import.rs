@@ -40,7 +40,6 @@ impl Workbench {
     /// import is selected, so it can be viewed while the rest load.
     pub fn add_loaded_frame(&mut self, mut frame: LoadedFrame) -> ImageId {
         let mut metadata = std::mem::take(&mut frame.metadata);
-        let references = self.references();
         let id = self.roll.add_loaded(frame);
         self.gear.fill(&mut metadata);
         let photo = Photo {
@@ -49,16 +48,15 @@ impl Workbench {
         };
         self.photos.insert(id.into(), photo);
         self.mark_imported(id);
-        self.after_roll_change(&references, &[]);
         let mut first_of_import = false;
         if let Some(Running::Import(import)) = &mut self.running {
             import.added += 1;
             first_of_import = import.added == 1;
         }
-        if (first_of_import && !self.canvas_held) || self.selected.is_none() {
-            self.selected = Some(id);
-            self.preview_selection();
+        if (first_of_import && !self.canvas_held) || self.shown.is_none() {
+            self.shown = Some(id.into());
         }
+        self.bump_revision();
         id
     }
 
@@ -123,7 +121,7 @@ mod tests {
                 Err(error) => workbench.skip_frame(locators[index].as_str(), &error),
             }
             if index == 0 {
-                assert_eq!(workbench.selected(), Some(added[0]));
+                assert_eq!(workbench.shown_frame(), Some(added[0]));
                 assert!(workbench.preview().is_some());
                 let Some(Running::Import(import)) = workbench.running() else {
                     panic!("the import ended early");
@@ -136,7 +134,7 @@ mod tests {
 
         assert!(!workbench.is_busy());
         assert_eq!(workbench.roll().len(), 2);
-        assert_eq!(workbench.selected(), Some(added[0]));
+        assert_eq!(workbench.shown_frame(), Some(added[0]));
         assert_eq!(
             workbench.status(),
             &WorkbenchStatus::Ready("Added 2 photos. 1 file could not be opened.".to_owned())
@@ -168,7 +166,7 @@ mod tests {
         let service = RollService::new(repo.clone());
         workbench.import(&service, &["image-0.png"]);
 
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         assert_eq!(workbench.photo_metadata(id), metadata);
         assert_eq!(workbench.current_metadata(), metadata);
     }

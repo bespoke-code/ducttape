@@ -70,7 +70,7 @@ impl RollView {
 
 impl Workbench {
     /// Applies a sidebar drop of `dragged` on `target`. A new panorama
-    /// becomes active. Returns what the drop did.
+    /// shows. Returns what the drop did.
     pub fn drop_on(
         &mut self,
         target: DropTarget,
@@ -81,8 +81,7 @@ impl Workbench {
         };
         match &effect {
             DropEffect::NewPanorama(frames) => {
-                let id = self.group_frames(frames)?;
-                self.select_panorama(id)?;
+                self.group_frames(frames)?;
             }
             DropEffect::AddToPanorama(frames, id) => self.add_to_panorama(frames, *id)?,
             DropEffect::Move(Dragged::Frames(frames), before) => {
@@ -100,7 +99,6 @@ mod tests {
 
     use super::*;
     use crate::fixtures::*;
-    use crate::view::PreviewTarget;
 
     fn frames(values: &[u64]) -> Dragged {
         Dragged::Frames(ids(values))
@@ -239,7 +237,7 @@ mod tests {
             workbench.roll().panorama(id).unwrap().frames(),
             [ids[0], ids[2]]
         );
-        assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
+        assert_eq!(workbench.shown_photo(), Some(id.into()));
     }
 
     #[test]
@@ -334,8 +332,7 @@ mod tests {
         workbench
             .drop_on(DropTarget::Before(None), &Dragged::Panorama(id))
             .unwrap();
-        assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
-        assert_eq!(workbench.active_panorama(), Some(id));
+        assert_eq!(workbench.shown_photo(), Some(id.into()));
     }
 
     #[test]
