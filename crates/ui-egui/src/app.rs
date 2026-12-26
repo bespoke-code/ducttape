@@ -486,7 +486,7 @@ impl DucttapeApp {
 
     pub(crate) fn remove(&mut self, frames: Vec<ImageId>) {
         if let Err(error) = self.workbench.remove_frames(&frames) {
-            self.workbench.fail_stitch(error.to_string());
+            self.workbench.report_error(error.to_string());
         }
         self.follow_roll();
     }
@@ -604,7 +604,7 @@ impl DucttapeApp {
             }
             FileChoice::Failed => self
                 .workbench
-                .fail_stitch("The file dialog stopped unexpectedly."),
+                .report_error("The file dialog stopped unexpectedly."),
         }
     }
 

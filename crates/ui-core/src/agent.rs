@@ -24,6 +24,7 @@ use stitch_domain::{
 use crate::agent_door::{AgentDoor, Answer, Call, SharedConfig, SheetJob, ViewJob};
 use crate::background::Wake;
 use crate::jobs::{Jobs, Polled};
+use crate::running::Running;
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
 
@@ -659,18 +660,18 @@ impl Desk<'_> {
         if let Some((done, total)) = self.jobs.batch_progress() {
             return Some(Work::Stitching { done, total });
         }
-        match self.workbench.status() {
-            WorkbenchStatus::Loading { done, total } => Some(Work::Importing {
+        match self.workbench.running() {
+            Some(Running::Import(import)) => Some(Work::Importing {
+                done: import.done(),
+                total: import.total,
+            }),
+            Some(Running::Export { done, total }) => Some(Work::Exporting {
                 done: *done,
                 total: *total,
             }),
-            WorkbenchStatus::Exporting { done, total } => Some(Work::Exporting {
-                done: *done,
-                total: *total,
-            }),
-            WorkbenchStatus::Busy { .. } => Some(Work::Stitching { done: 0, total: 1 }),
+            Some(Running::Stitch { .. }) => Some(Work::Stitching { done: 0, total: 1 }),
             // An import that still looks for its scans.
-            _ => (!self.jobs.is_idle(self.workbench))
+            None => (!self.jobs.is_idle(self.workbench))
                 .then_some(Work::Importing { done: 0, total: 0 }),
         }
     }
@@ -722,10 +723,11 @@ impl Desk<'_> {
             RollItem::Single(id) => number(id).map(PhotoRef::Frame),
         });
         let message = match workbench.status() {
+            _ if workbench.is_busy() => None,
+            WorkbenchStatus::Empty => None,
             WorkbenchStatus::Ready(message) | WorkbenchStatus::Failed(message) => {
                 Some(message.clone())
             }
-            _ => None,
         };
         Answer::Reply(RollReply::State(RollState {
             name: roll.name().to_owned(),
@@ -1370,6 +1372,18 @@ mod tests {
             window.workbench.shown_photo(),
             Some(RollItem::Panorama(own))
         );
+    }
+
+    #[test]
+    fn an_old_message_is_not_the_result_of_the_work_that_runs() {
+        let mut window = window(2);
+        assert!(window.state(LOOK).message.is_some());
+        window.workbench.begin_stitch().unwrap();
+        let state = window.state(LOOK);
+        assert!(state.work.is_some());
+        assert_eq!(state.message, None);
+        window.workbench.fail_stitch("stopped");
+        assert!(window.state(LOOK).message.is_some());
     }
 
     #[test]

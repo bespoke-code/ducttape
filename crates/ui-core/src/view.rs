@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 pub use stitch_application::StitchState;
-use stitch_domain::{ImageId, PanoramaId, RgbaImage, RollItem, RollList, StitchStage};
+use stitch_domain::{ImageId, PanoramaId, RgbaImage, RollItem, RollList};
 
 /// What the preview viewport is currently showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,36 +13,12 @@ pub enum PreviewTarget {
     Stitched,
 }
 
-/// Lifecycle of the current operation.
-#[derive(Clone, Debug, PartialEq)]
+/// The last message for the user. It says nothing about work that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkbenchStatus {
     Empty,
     Ready(String),
-    /// Frames are loading in the background.
-    Loading {
-        done: usize,
-        total: usize,
-    },
-    /// Photos are written in the background.
-    Exporting {
-        done: usize,
-        total: usize,
-    },
-    Busy {
-        stage: StitchStage,
-        fraction: Option<f32>,
-        message: String,
-    },
     Failed(String),
-}
-
-impl WorkbenchStatus {
-    pub fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            Self::Busy { .. } | Self::Loading { .. } | Self::Exporting { .. }
-        )
-    }
 }
 
 /// A frame as the sidebar shows it.

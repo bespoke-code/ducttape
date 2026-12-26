@@ -5,7 +5,7 @@ use std::sync::Arc;
 use stitch_domain::{
     CoreError, CoreResult, FeatureExtractor, FeatureMatch, FeatureMatcher, FeatureSet, Homography,
     HomographyEstimate, HomographyEstimator, PairDiagnostics, Point, ProgressSink, StitchOptions,
-    StitchProgress, StitchStage,
+    StitchProgress,
 };
 
 use crate::bundle::PairLink;
@@ -50,12 +50,10 @@ impl FeatureService {
     ) -> CoreResult<Vec<FrameFeatures>> {
         let mut analyses = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
-            progress.report(StitchProgress::new(
-                StitchStage::ExtractingFeatures,
-                index,
-                images.len(),
-                format!("Detecting features in {}", image.name),
-            ));
+            progress.report(StitchProgress {
+                current: index,
+                total: images.len(),
+            });
 
             let source = &image.image;
             let resized = source.resized_to_fit(options.max_analysis_dimension);

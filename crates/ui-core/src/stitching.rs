@@ -7,9 +7,10 @@ use stitch_application::{AppConfig, RollService, StitchService};
 use stitch_domain::{
     CoreError, CoreResult, EditSettings, Homography, ImageId, PanoramaId, PhotoMetadata,
     ProgressSink, RgbaImage, RollItem, RoughPlacement, SourceImage, StitchOptions, StitchProgress,
-    StitchResult, StitchStage,
+    StitchResult,
 };
 
+use crate::running::Running;
 use crate::view::{PreviewTarget, StitchState, WorkbenchStatus};
 use crate::workbench::Workbench;
 
@@ -264,13 +265,11 @@ impl Workbench {
             .iter()
             .map(|frame| self.edits(*frame).rotation)
             .collect();
+        self.begin(Running::Stitch {
+            panorama: id,
+            fraction: 0.0,
+        })?;
         self.work.entry(id).or_default().state = StitchState::Stitching;
-        self.running = Some(id);
-        self.set_status(WorkbenchStatus::Busy {
-            stage: StitchStage::ExtractingFeatures,
-            fraction: Some(0.0),
-            message: "Preparing…".to_owned(),
-        });
         Ok(StitchJob {
             panorama: id,
             images,
@@ -282,17 +281,24 @@ impl Workbench {
     }
 
     pub fn report_progress(&mut self, progress: StitchProgress) {
-        self.set_status(WorkbenchStatus::Busy {
-            stage: progress.stage,
-            fraction: progress.fraction(),
-            message: progress.message,
-        });
+        if let Some(Running::Stitch { fraction, .. }) = &mut self.running {
+            *fraction = progress.fraction();
+        }
+    }
+
+    /// Ends the stitch that runs and names its panorama.
+    fn end_stitch(&mut self) -> Option<PanoramaId> {
+        let Some(Running::Stitch { panorama, .. }) = self.running else {
+            return None;
+        };
+        self.running = None;
+        Some(panorama)
     }
 
     /// Stores the result of the running stitch.
     pub fn finish_stitch(&mut self, result: impl Into<StitchedPanorama>) {
         let result = result.into();
-        let Some(id) = self.running.take().or(self.active) else {
+        let Some(id) = self.end_stitch() else {
             return;
         };
         let Some(first) = self
@@ -338,8 +344,7 @@ impl Workbench {
         }));
     }
 
-    /// Marks the running panorama as failed. Without a running stitch the
-    /// message is an error for the user.
+    /// Marks the running panorama as failed.
     pub fn fail_stitch(&mut self, message: impl Into<String>) {
         self.fail_running(message.into(), None);
     }
@@ -353,9 +358,8 @@ impl Workbench {
         self.fail_running(error.to_string(), reason);
     }
 
-    pub(crate) fn fail_running(&mut self, message: String, reason: Option<&str>) {
-        let Some(id) = self.running.take() else {
-            self.set_status(WorkbenchStatus::Failed(message));
+    fn fail_running(&mut self, message: String, reason: Option<&str>) {
+        let Some(id) = self.end_stitch() else {
             return;
         };
         let name = self.roll.panorama_name(id).unwrap_or_default();
@@ -564,12 +568,6 @@ mod tests {
         workbench.cancel_queue();
         assert_eq!(workbench.panorama_state(c), Some(StitchState::NotStitched));
         assert_eq!(workbench.unstitched_panoramas(), [b, c]);
-
-        workbench.fail_stitch("disk full");
-        assert_eq!(
-            workbench.status(),
-            &WorkbenchStatus::Failed("disk full".to_owned())
-        );
     }
 
     #[test]

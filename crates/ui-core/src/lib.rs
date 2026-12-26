@@ -25,6 +25,7 @@ mod import;
 mod jobs;
 mod metadata;
 mod previews;
+mod running;
 mod stitching;
 mod view;
 mod workbench;
@@ -40,6 +41,7 @@ pub use config_saver::ConfigSaver;
 pub use drag_and_drop::{Dragged, DropEffect, DropTarget};
 pub use export::ExportJob;
 pub use jobs::{Jobs, Polled};
+pub use running::Running;
 pub use stitch_domain::{PanoramaId, RollItem};
 pub use stitching::{StitchJob, StitchedPanorama};
 pub use view::{

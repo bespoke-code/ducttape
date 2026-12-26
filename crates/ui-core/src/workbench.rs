@@ -12,9 +12,9 @@ use stitch_domain::{
 
 use crate::edits::CropSession;
 use crate::history::History;
-use crate::import::Import;
 use crate::metadata::Gear;
 use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
+use crate::running::Running;
 use crate::stitching::{PanoramaWork, StitchedPanorama};
 use crate::view::{FrameRow, PanoramaRow, PreviewTarget, RollView, WorkbenchStatus};
 
@@ -34,9 +34,7 @@ pub struct Workbench {
     pub(crate) active: Option<PanoramaId>,
     /// The canvas stays on its photo while an agent works on others.
     pub(crate) canvas_held: bool,
-    /// The panorama a worker is stitching.
-    pub(crate) running: Option<PanoramaId>,
-    pub(crate) import: Option<Import>,
+    pub(crate) running: Option<Running>,
     pub(crate) gear: Gear,
     /// Rough placements relative to the reference frame of their panorama.
     pub(crate) manual: HashMap<ImageId, Homography>,
@@ -96,7 +94,6 @@ impl Workbench {
             active: None,
             canvas_held: false,
             running: None,
-            import: None,
             gear: Gear::default(),
             manual: HashMap::new(),
             crop_session: None,
@@ -292,7 +289,19 @@ impl Workbench {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.status.is_busy()
+        self.running.is_some()
+    }
+
+    pub fn running(&self) -> Option<&Running> {
+        self.running.as_ref()
+    }
+
+    /// Marks the workbench busy. An error from before is out of date then.
+    pub(crate) fn begin(&mut self, work: Running) -> CoreResult<()> {
+        self.ensure_idle()?;
+        self.running = Some(work);
+        self.acknowledge_error();
+        Ok(())
     }
 
     pub fn remove_image(&mut self, id: ImageId) -> CoreResult<()> {
@@ -404,7 +413,6 @@ impl Workbench {
         self.crop_session = None;
         self.work.clear();
         self.active = None;
-        self.running = None;
         self.preview_target = PreviewTarget::Stitched;
         self.bump_revision();
         self.set_status(WorkbenchStatus::Empty);
@@ -444,9 +452,12 @@ impl Workbench {
 
     /// Shows a short informational message without changing the roll.
     pub fn notify(&mut self, message: impl Into<String>) {
-        if !self.is_busy() {
-            self.set_status(WorkbenchStatus::Ready(message.into()));
-        }
+        self.set_status(WorkbenchStatus::Ready(message.into()));
+    }
+
+    /// Shows an error to the user. Work that runs goes on.
+    pub fn report_error(&mut self, message: impl Into<String>) {
+        self.set_status(WorkbenchStatus::Failed(message.into()));
     }
 
     /// The worker stitches a snapshot of the roll. Changing the roll
@@ -549,9 +560,7 @@ pub(crate) fn plural(count: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use stitch_application::RollService;
-    use stitch_domain::{
-        CoreError, EditSettings, ImageId, StitchOptions, StitchProgress, StitchStage,
-    };
+    use stitch_domain::{CoreError, EditSettings, ImageId, StitchOptions, StitchProgress};
 
     use crate::fixtures::*;
     use crate::*;
@@ -822,20 +831,38 @@ mod tests {
             &WorkbenchStatus::Ready("Saved.".to_owned())
         );
 
-        workbench.begin_stitch().unwrap();
-        workbench.report_progress(StitchProgress::new(StitchStage::Matching, 1, 4, "Matching"));
-        workbench.notify("Ignored while busy.");
-        assert!(matches!(
-            workbench.status(),
-            WorkbenchStatus::Busy {
-                stage: StitchStage::Matching,
-                ..
-            }
-        ));
-
-        workbench.fail_stitch("No overlap.");
+        workbench.report_error("No overlap.");
+        let error = WorkbenchStatus::Failed("No overlap.".to_owned());
+        assert_eq!(workbench.status(), &error);
         workbench.acknowledge_error();
         assert!(matches!(workbench.status(), WorkbenchStatus::Ready(_)));
+    }
+
+    #[test]
+    fn no_message_ends_the_work_that_runs() {
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo_with(2), 2);
+        workbench.report_error("An old error.");
+        let id = workbench.begin_stitch().unwrap().panorama;
+        assert!(matches!(workbench.status(), WorkbenchStatus::Ready(_)));
+        workbench.report_progress(StitchProgress {
+            current: 1,
+            total: 4,
+        });
+
+        workbench.notify("Saved.");
+        workbench.report_error("The disk is full.");
+        workbench.acknowledge_error();
+        let running = Running::Stitch {
+            panorama: id,
+            fraction: 0.25,
+        };
+        assert_eq!(workbench.running(), Some(&running));
+        assert_eq!(workbench.panorama_state(id), Some(StitchState::Stitching));
+
+        workbench.finish_stitch(small_panorama());
+        assert!(!workbench.is_busy());
+        assert_eq!(workbench.panorama_state(id), Some(StitchState::Stitched));
     }
 
     #[test]

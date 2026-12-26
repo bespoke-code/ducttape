@@ -20,8 +20,9 @@ use stitch_domain::{
 
 use crate::background::{Background, News, Wake};
 use crate::export::ExportJob;
+use crate::running::Running;
 use crate::stitching::{StitchJob, StitchedPanorama};
-use crate::view::{StitchState, WorkbenchStatus};
+use crate::view::StitchState;
 use crate::workbench::{plural, PhotoVersion, Workbench};
 
 const RAW_NOT_SUPPORTED: &str =
@@ -96,9 +97,6 @@ enum ExportEnd {
 struct Export {
     /// Tells how many files are written.
     worker: Option<Background<ExportEnd, usize>>,
-    total: usize,
-    /// The status to go back to when nothing was written.
-    before: WorkbenchStatus,
     /// What the files show when all of them are written.
     photos: Vec<(RollItem, PhotoVersion)>,
 }
@@ -239,7 +237,7 @@ impl Jobs {
             };
             let folder = self.planners.pop_front().and_then(|planner| planner.folder);
             let News::Done(plan) = news else {
-                workbench.fail_stitch("Could not look for scans.");
+                workbench.report_error("Could not look for scans.");
                 continue;
             };
             if !plan.scans.is_empty() {
@@ -247,7 +245,7 @@ impl Jobs {
             }
             match folder {
                 _ if plan.raw_files > 0 => workbench.notify(RAW_NOT_SUPPORTED),
-                Some(folder) => workbench.fail_stitch(format!(
+                Some(folder) => workbench.report_error(format!(
                     "No supported images were found in {}.",
                     folder.display()
                 )),
@@ -262,7 +260,7 @@ impl Jobs {
     fn start_import(&mut self, workbench: &mut Workbench, plan: ImportPlan) -> bool {
         let was_empty = workbench.roll().is_empty();
         if let Err(error) = workbench.begin_import(plan.scans.len()) {
-            workbench.fail_stitch(error.to_string());
+            workbench.report_error(error.to_string());
             return false;
         }
         if was_empty && workbench.roll_name() == UNTITLED_ROLL {
@@ -319,12 +317,7 @@ impl Jobs {
 
     /// True when no work runs or waits.
     pub fn is_idle(&self, workbench: &Workbench) -> bool {
-        !workbench.is_busy()
-            && self.stitch.is_none()
-            && self.batch.is_none()
-            && self.import.is_none()
-            && self.export.is_none()
-            && self.planners.is_empty()
+        !workbench.is_busy() && self.batch.is_none() && self.planners.is_empty()
     }
 
     pub fn is_importing(&self) -> bool {
@@ -380,7 +373,7 @@ impl Jobs {
     pub fn stitch(&mut self, workbench: &mut Workbench) {
         match workbench.begin_stitch() {
             Ok(job) => self.spawn_stitch(job),
-            Err(error) => workbench.fail_stitch(error.to_string()),
+            Err(error) => workbench.report_error(error.to_string()),
         }
     }
 
@@ -492,11 +485,11 @@ impl Jobs {
         let path = format.path(chosen.to_owned());
         let locator = ImageLocator::from(path.as_path());
         if path != chosen && self.roll_service.repository().exists(&locator) {
-            return workbench.fail_stitch(format!("{} already exists.", locator.display_name()));
+            return workbench.report_error(format!("{} already exists.", locator.display_name()));
         }
         let job = match workbench.photo_export(photo, &locator, SaveOptions::default()) {
             Ok(job) => job,
-            Err(error) => return workbench.fail_stitch(error.to_string()),
+            Err(error) => return workbench.report_error(error.to_string()),
         };
         self.spawn_export(workbench, job, move |job, service, progress| {
             let result = job.run(service, progress);
@@ -529,7 +522,7 @@ impl Jobs {
         }
         let job = match workbench.roll_export(folder, extension, options) {
             Ok(job) => job,
-            Err(error) => return workbench.fail_stitch(error.to_string()),
+            Err(error) => return workbench.report_error(error.to_string()),
         };
         let folder = folder.to_path_buf();
         let folder_name = workbench.roll_folder_name();
@@ -574,8 +567,9 @@ impl Jobs {
     ) {
         let total = job.len();
         let photos = job.versions();
-        let before = workbench.status().clone();
-        workbench.set_status(WorkbenchStatus::Exporting { done: 0, total });
+        if let Err(error) = workbench.begin(Running::Export { done: 0, total }) {
+            return workbench.report_error(error.to_string());
+        }
         // The export can end before the next poll sees the busy workbench.
         self.was_busy = true;
         let service = self.roll_service.clone();
@@ -584,8 +578,6 @@ impl Jobs {
         });
         self.export = Some(Export {
             worker: Some(worker),
-            total,
-            before,
             photos,
         });
     }
@@ -598,28 +590,24 @@ impl Jobs {
                 break;
             };
             if let News::Progress(done) = news {
-                let total = export.total;
-                workbench.set_status(WorkbenchStatus::Exporting { done, total });
+                workbench.report_export(done);
                 continue;
             }
-            let before = export.before.clone();
             let photos = std::mem::take(&mut export.photos);
             self.export = None;
+            workbench.running = None;
             match news {
                 News::Done(ExportEnd::Done(Ok(message))) => {
                     workbench.mark_on_disk(photos);
-                    workbench.set_status(WorkbenchStatus::Ready(message));
+                    workbench.notify(message);
                 }
                 News::Done(ExportEnd::Done(Err(message))) => {
-                    workbench.set_status(WorkbenchStatus::Failed(message));
+                    workbench.report_error(message);
                 }
                 News::Done(ExportEnd::WouldReplace(files)) => {
-                    workbench.set_status(before);
                     return files;
                 }
-                News::Crashed => workbench.set_status(WorkbenchStatus::Failed(
-                    "The export stopped unexpectedly.".to_owned(),
-                )),
+                News::Crashed => workbench.report_error("The export stopped unexpectedly."),
                 News::Progress(_) => {}
             }
         }
@@ -637,11 +625,7 @@ impl Jobs {
     /// Gives the freed decode buffers back to the system when an import, a
     /// stitch, a batch stitch or an export ends.
     fn release_memory_when_idle(&mut self, workbench: &Workbench) {
-        let busy = workbench.is_busy()
-            || self.stitch.is_some()
-            || self.import.is_some()
-            || self.export.is_some()
-            || self.batch.is_some();
+        let busy = workbench.is_busy() || self.batch.is_some();
         if self.was_busy && !busy {
             (self.release_memory)();
         }
@@ -659,6 +643,7 @@ mod tests {
 
     use super::*;
     use crate::fixtures::*;
+    use crate::view::WorkbenchStatus;
 
     struct Rig {
         repo: Arc<MemoryRepo>,
@@ -805,8 +790,8 @@ mod tests {
         let polled = rig.poll_until(|rig| rig.jobs.is_importing());
         assert!(polled.import_started);
         assert!(matches!(
-            rig.status(),
-            WorkbenchStatus::Loading { total: 3, .. }
+            rig.workbench.running(),
+            Some(Running::Import(import)) if import.total == 3
         ));
         assert_eq!(rig.workbench.roll_name(), "Roll 12");
         rig.poll_until_idle();
@@ -1254,6 +1239,27 @@ mod tests {
     }
 
     #[test]
+    fn an_export_counts_the_files_it_wrote() {
+        let mut rig = rig();
+        rig.frames(&["image-0.png", "image-1.png"]);
+        let options = SaveOptions::default();
+        let job = rig
+            .workbench
+            .roll_export(Path::new("/prints"), "png", options);
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        rig.jobs
+            .spawn_export(&mut rig.workbench, job.unwrap(), move |_, _, written| {
+                written(1);
+                let _ = wait.recv();
+                ExportEnd::Done(Ok(String::new()))
+            });
+        let one = Running::Export { done: 1, total: 2 };
+        rig.poll_until(|rig| rig.workbench.running() == Some(&one));
+        drop(go_on);
+        rig.poll_until_idle();
+    }
+
+    #[test]
     fn a_running_export_keeps_the_roll_and_the_edits_it_started_with() {
         let mut rig = rig();
         rig.frames(&["image-0.png", "image-1.png"]);
@@ -1269,8 +1275,8 @@ mod tests {
             true,
         );
         assert_eq!(
-            rig.status(),
-            WorkbenchStatus::Exporting { done: 0, total: 2 }
+            rig.workbench.running(),
+            Some(&Running::Export { done: 0, total: 2 })
         );
         assert!(!rig.workbench.can_export_roll());
         assert!(rig.workbench.remove_image(ids[0]).is_err());
