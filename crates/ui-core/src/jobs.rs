@@ -317,12 +317,7 @@ impl Jobs {
 
     /// True when no work runs or waits.
     pub fn is_idle(&self, workbench: &Workbench) -> bool {
-        !workbench.is_busy()
-            && self.stitch.is_none()
-            && self.batch.is_none()
-            && self.import.is_none()
-            && self.export.is_none()
-            && self.planners.is_empty()
+        !workbench.is_busy() && self.batch.is_none() && self.planners.is_empty()
     }
 
     pub fn is_importing(&self) -> bool {
@@ -630,11 +625,7 @@ impl Jobs {
     /// Gives the freed decode buffers back to the system when an import, a
     /// stitch, a batch stitch or an export ends.
     fn release_memory_when_idle(&mut self, workbench: &Workbench) {
-        let busy = workbench.is_busy()
-            || self.stitch.is_some()
-            || self.import.is_some()
-            || self.export.is_some()
-            || self.batch.is_some();
+        let busy = workbench.is_busy() || self.batch.is_some();
         if self.was_busy && !busy {
             (self.release_memory)();
         }
@@ -1245,6 +1236,27 @@ mod tests {
         assert!(polled.files_to_replace.is_empty());
         assert_eq!(rig.status(), ready("Exported 2 photos to Untitled Roll."));
         assert_eq!(rig.saved().len(), 3);
+    }
+
+    #[test]
+    fn an_export_counts_the_files_it_wrote() {
+        let mut rig = rig();
+        rig.frames(&["image-0.png", "image-1.png"]);
+        let options = SaveOptions::default();
+        let job = rig
+            .workbench
+            .roll_export(Path::new("/prints"), "png", options);
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        rig.jobs
+            .spawn_export(&mut rig.workbench, job.unwrap(), move |_, _, written| {
+                written(1);
+                let _ = wait.recv();
+                ExportEnd::Done(Ok(String::new()))
+            });
+        let one = Running::Export { done: 1, total: 2 };
+        rig.poll_until(|rig| rig.workbench.running() == Some(&one));
+        drop(go_on);
+        rig.poll_until_idle();
     }
 
     #[test]

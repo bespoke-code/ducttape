@@ -1375,6 +1375,18 @@ mod tests {
     }
 
     #[test]
+    fn an_old_message_is_not_the_result_of_the_work_that_runs() {
+        let mut window = window(2);
+        assert!(window.state(LOOK).message.is_some());
+        window.workbench.begin_stitch().unwrap();
+        let state = window.state(LOOK);
+        assert!(state.work.is_some());
+        assert_eq!(state.message, None);
+        window.workbench.fail_stitch("stopped");
+        assert!(window.state(LOOK).message.is_some());
+    }
+
+    #[test]
     fn a_stitch_of_an_agent_does_not_replace_a_frame_of_that_panorama() {
         let mut window = window(3);
         let shown = window.workbench.roll().images()[0].id;
