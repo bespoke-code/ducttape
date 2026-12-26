@@ -29,6 +29,7 @@ use crate::settings::{
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::style::{self, Fonts};
+use crate::widgets::plural;
 
 /// A roll export that may need the user to confirm replacing files.
 pub(crate) struct PendingExport {
@@ -79,6 +80,10 @@ pub struct DucttapeApp {
     /// The running roll export, until its files are known to be new.
     pub(crate) pending_export: Option<PendingExport>,
     pub(crate) replace_alert: Option<(ReplaceAlert, PendingExport)>,
+    /// Asks if the user wants to lose what is not exported.
+    pub(crate) quit_alert: bool,
+    /// The user agreed to lose it.
+    quit_agreed: bool,
     pub(crate) photo_format: SaveFormat,
     pub(crate) roll_title: Option<String>,
     window_title: String,
@@ -106,6 +111,7 @@ impl eframe::App for DucttapeApp {
         let mut polled = self.jobs.poll(&mut self.workbench);
         self.serve_agents(ctx, &mut polled);
         self.settle(ctx);
+        self.guard_quit(ctx);
         if polled.import_started && !self.workbench.holds_canvas() {
             self.close_arrange();
         }
@@ -162,6 +168,7 @@ impl eframe::App for DucttapeApp {
         self.settings_window(&ctx);
         self.error_alert(&ctx);
         self.agent_alert(&ctx);
+        self.quit_alert(&ctx);
 
         let roll_name = self.workbench.roll_name().to_owned();
         let folder_name = self.workbench.roll_folder_name();
@@ -389,6 +396,8 @@ impl DucttapeApp {
             export_sheet,
             pending_export: None,
             replace_alert: None,
+            quit_alert: false,
+            quit_agreed: false,
             photo_format: SaveFormat::Jpeg,
             roll_title: None,
             window_title: String::new(),
@@ -686,6 +695,39 @@ impl DucttapeApp {
         self.jobs
             .configure_stitching(self.settings.config.stitching);
         self.settings.save();
+    }
+
+    /// Keeps the window open when it would close with work that is not
+    /// exported, and asks first.
+    fn guard_quit(&mut self, ctx: &egui::Context) {
+        let closes = ctx.input(|input| input.viewport().close_requested());
+        if closes && !self.quit_agreed && self.workbench.unexported_photos() > 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.quit_alert = true;
+        }
+    }
+
+    fn quit_alert(&mut self, ctx: &egui::Context) {
+        if !self.quit_alert {
+            return;
+        }
+        let count = self.workbench.unexported_photos();
+        if count == 0 {
+            // An export ended meanwhile.
+            self.quit_alert = false;
+            return;
+        }
+        let text = format!("You lose the changes to {count} photo{}.", plural(count));
+        let answer = sheet::destructive_alert(ctx, "Quit without Exporting?", &text, "Quit");
+        if let Some(agreed) = answer {
+            self.quit_alert = false;
+            self.quit_agreed = agreed;
+            if agreed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     /// Errors that stop the user, shown as an alert.

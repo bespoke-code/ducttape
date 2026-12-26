@@ -24,7 +24,7 @@ use stitch_domain::{
 use crate::export::ExportJob;
 use crate::stitching::{StitchJob, StitchedPanorama};
 use crate::view::{StitchState, WorkbenchStatus};
-use crate::workbench::{plural, Workbench};
+use crate::workbench::{plural, PhotoVersion, Workbench};
 
 /// A callback that worker threads can call, such as one that asks the UI
 /// to draw a new frame.
@@ -122,6 +122,8 @@ struct ExportWorker {
     total: usize,
     /// The status to go back to when nothing was written.
     before: WorkbenchStatus,
+    /// What the files show when all of them are written.
+    photos: Vec<(RollItem, PhotoVersion)>,
 }
 
 /// The decode of one preview: the photo, the preview size and the
@@ -636,6 +638,7 @@ impl Jobs {
         work: impl FnOnce(&ExportJob, &RollService, &dyn Fn(usize)) -> ExportEvent + Send + 'static,
     ) {
         let total = job.len();
+        let photos = job.versions();
         let before = workbench.status().clone();
         workbench.set_status(WorkbenchStatus::Exporting { done: 0, total });
         // The export can end before the next poll sees the busy workbench.
@@ -656,13 +659,14 @@ impl Jobs {
             handle: Some(handle),
             total,
             before,
+            photos,
         });
     }
 
     /// Shows the progress and the end of the export. Returns the files it
     /// would replace.
     fn poll_export(&mut self, workbench: &mut Workbench) -> Vec<String> {
-        while let Some(export) = &self.export {
+        while let Some(export) = &mut self.export {
             let event = match export.receiver.try_recv() {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
@@ -676,9 +680,11 @@ impl Jobs {
                 continue;
             }
             let before = export.before.clone();
+            let photos = std::mem::take(&mut export.photos);
             self.finish_export();
             match event {
                 ExportEvent::Done(Ok(message)) => {
+                    workbench.mark_on_disk(photos);
                     workbench.set_status(WorkbenchStatus::Ready(message));
                 }
                 ExportEvent::Done(Err(message)) => {
@@ -726,7 +732,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
-    use stitch_domain::{ImageRepository, LoadedImage, PhotoMetadata, RgbaImage};
+    use stitch_domain::{EditSettings, ImageRepository, LoadedImage, PhotoMetadata, RgbaImage};
     use stitch_storage::PanoramaFiles;
 
     use super::*;
@@ -1310,12 +1316,22 @@ mod tests {
     fn export_photo_writes_the_shown_photo() {
         let mut rig = rig();
         rig.frames(&["image-0.png"]);
+        let id = rig.workbench.selected().unwrap();
+        rig.workbench.update_edits(
+            id,
+            EditSettings {
+                invert: true,
+                ..EditSettings::default()
+            },
+        );
         rig.jobs
             .export_photo(&mut rig.workbench, Path::new("/prints/frame.png"));
         assert!(rig.workbench.is_busy());
+        assert_eq!(rig.workbench.unexported_photos(), 1);
         rig.poll_until_idle();
         assert_eq!(rig.status(), ready("Exported frame.png."));
         assert_eq!(rig.saved(), ["/prints/frame.png"]);
+        assert_eq!(rig.workbench.unexported_photos(), 0);
         rig.jobs
             .export_photo(&mut rig.workbench, Path::new("image-0.png"));
         assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));

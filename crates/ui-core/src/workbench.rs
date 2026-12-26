@@ -2,11 +2,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use stitch_application::AppConfig;
 use stitch_domain::{
     CoreError, CoreResult, EditSettings, Histogram, Homography, ImageId, PanoramaId, PhotoMetadata,
-    PreviewSize, Roll, RollItem, StitchOptions,
+    PreviewSize, RgbaImage, Roll, RollItem, StitchOptions,
 };
 
 use crate::edits::CropSession;
@@ -41,6 +42,8 @@ pub struct Workbench {
     pub(crate) manual: HashMap<ImageId, Homography>,
     pub(crate) crop_session: Option<CropSession>,
     pub(crate) history: History,
+    /// What the files on disk show: the scans and the last exports.
+    pub(crate) on_disk: HashMap<RollItem, PhotoVersion>,
     pub(crate) show_edits: bool,
     pub(crate) preview_cache: RefCell<Option<PreviewCache>>,
     pub(crate) prepared_preview_cache: RefCell<Option<PreparedPreviewCache>>,
@@ -52,6 +55,23 @@ pub struct Workbench {
     pub(crate) crop_preview_size: u32,
     /// Photos and preview sizes a worker could not decode.
     pub(crate) unreadable_previews: std::collections::HashSet<(RollItem, u32)>,
+}
+
+/// What a file of a photo shows, to tell if the photo changed since.
+#[derive(Clone, Debug)]
+pub(crate) struct PhotoVersion {
+    pub(crate) edits: EditSettings,
+    pub(crate) metadata: PhotoMetadata,
+    /// The thumbnail of a panorama. Each stitch makes a new one.
+    pub(crate) stitch: Option<Arc<RgbaImage>>,
+}
+
+impl PartialEq for PhotoVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.edits == other.edits
+            && self.metadata == other.metadata
+            && self.stitch.as_ref().map(Arc::as_ptr) == other.stitch.as_ref().map(Arc::as_ptr)
+    }
 }
 
 impl Default for Workbench {
@@ -81,6 +101,7 @@ impl Workbench {
             manual: HashMap::new(),
             crop_session: None,
             history: History::new(config.history_steps),
+            on_disk: HashMap::new(),
             show_edits: true,
             preview_cache: RefCell::new(None),
             prepared_preview_cache: RefCell::new(None),

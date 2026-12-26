@@ -374,7 +374,10 @@ impl DucttapeApp {
     }
 
     fn dialog_open(&self) -> bool {
-        self.dialog.is_open() || self.export_sheet.is_open() || self.replace_alert.is_some()
+        self.dialog.is_open()
+            || self.export_sheet.is_open()
+            || self.replace_alert.is_some()
+            || self.quit_alert
     }
 }
 

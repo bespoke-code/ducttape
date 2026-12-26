@@ -4,12 +4,11 @@ use std::path::{Component, Path, PathBuf};
 
 use stitch_application::RollService;
 use stitch_domain::{
-    file_stem, CoreError, CoreResult, EditSettings, ImageLocator, PhotoMetadata, RollItem,
-    SaveOptions, Scan,
+    file_stem, CoreError, CoreResult, ImageId, ImageLocator, RollItem, SaveOptions, Scan,
 };
 
 use crate::view::{ExportEntry, PreviewTarget};
-use crate::workbench::Workbench;
+use crate::workbench::{PhotoVersion, Workbench};
 
 /// Photos to write, with their edits and metadata as they were when the
 /// export started. A worker writes them while the user works on the roll.
@@ -23,8 +22,8 @@ pub struct ExportJob {
 struct ExportFile {
     locator: ImageLocator,
     scan: Scan,
-    edits: EditSettings,
-    metadata: PhotoMetadata,
+    photo: RollItem,
+    version: PhotoVersion,
 }
 
 impl ExportJob {
@@ -35,6 +34,14 @@ impl ExportJob {
 
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// The photos in the files, as they are written.
+    pub(crate) fn versions(&self) -> Vec<(RollItem, PhotoVersion)> {
+        self.files
+            .iter()
+            .map(|file| (file.photo, file.version.clone()))
+            .collect()
     }
 
     /// Names of the files that already exist and would be replaced.
@@ -50,11 +57,11 @@ impl ExportJob {
     /// full size. Tells `written` how many are done and returns the total.
     pub fn run(&self, service: &RollService, written: &dyn Fn(usize)) -> CoreResult<usize> {
         for (index, file) in self.files.iter().enumerate() {
-            let developed = file.edits.develop(file.scan.decode()?.as_ref());
+            let developed = file.version.edits.develop(file.scan.decode()?.as_ref());
             service.export_with_metadata_and_options(
                 &file.locator,
                 &developed,
-                Some(&file.metadata),
+                Some(&file.version.metadata),
                 &self.options,
             )?;
             written(index + 1);
@@ -102,22 +109,8 @@ impl Workbench {
         }
         let mut files = Vec::new();
         for (item, name) in self.roll.file_names(extension) {
-            let (scan, edits, metadata) = match item {
-                RollItem::Single(id) => {
-                    let Some(image) = self.roll.get(id) else {
-                        continue;
-                    };
-                    (&image.scan, self.edits(id), self.image_metadata(id))
-                }
-                RollItem::Panorama(id) => {
-                    let Some(work) = self.work.get(&id) else {
-                        continue;
-                    };
-                    let Some(result) = &work.result else {
-                        continue;
-                    };
-                    (&result.scan, work.edits.clone(), work.metadata.clone())
-                }
+            let (Some(scan), Some(version)) = (self.scan_of(item), self.version(item)) else {
+                continue;
             };
             let locator = ImageLocator::from(folder.join(name).as_path());
             // A refused file must not leave a partial roll behind.
@@ -125,8 +118,8 @@ impl Workbench {
             files.push(ExportFile {
                 locator,
                 scan: scan.clone(),
-                edits,
-                metadata,
+                photo: item,
+                version,
             });
         }
         Ok(ExportJob { files, options })
@@ -144,6 +137,48 @@ impl Workbench {
             .run(service, &|_| {})
     }
 
+    /// The photo as an export would write it now. `None` for a panorama that
+    /// is not stitched.
+    fn version(&self, photo: RollItem) -> Option<PhotoVersion> {
+        let stitch = match photo {
+            RollItem::Panorama(id) => Some(self.panorama_result(id)?.thumbnail.clone()),
+            RollItem::Single(_) => None,
+        };
+        Some(PhotoVersion {
+            edits: self.photo_edits(photo),
+            metadata: self.photo_metadata(photo),
+            stitch,
+        })
+    }
+
+    /// Remembers what is on disk: a scan after its import, and the photos of
+    /// an export after its last file.
+    pub(crate) fn mark_on_disk(&mut self, photos: Vec<(RollItem, PhotoVersion)>) {
+        self.on_disk.extend(photos);
+    }
+
+    pub(crate) fn mark_imported(&mut self, id: ImageId) {
+        let scan = RollItem::Single(id);
+        self.on_disk
+            .extend(self.version(scan).map(|version| (scan, version)));
+    }
+
+    /// How many photos no file shows as they are now: with new edits or
+    /// metadata, or panoramas that were grouped or stitched since the export.
+    pub fn unexported_photos(&self) -> usize {
+        self.roll
+            .list()
+            .items()
+            .into_iter()
+            .filter(|photo| {
+                let now = self.version(*photo);
+                now.is_none()
+                    || self.on_disk.get(photo) != now.as_ref()
+                    || self.has_open_crop(*photo)
+            })
+            .count()
+    }
+
     pub fn can_export(&self) -> bool {
         !self.is_busy() && (self.result().is_some() || self.selected.is_some())
     }
@@ -155,12 +190,15 @@ impl Workbench {
         options: SaveOptions,
     ) -> CoreResult<ExportJob> {
         self.ensure_not_source(locator)?;
+        let scan = self.shown_scan()?.clone();
+        let photo = self.shown_photo().ok_or(CoreError::NoStitchResult)?;
+        let version = self.version(photo).ok_or(CoreError::NoStitchResult)?;
         Ok(ExportJob {
             files: vec![ExportFile {
                 locator: locator.clone(),
-                scan: self.shown_scan()?.clone(),
-                edits: self.current_edits(),
-                metadata: self.current_metadata(),
+                scan,
+                photo,
+                version,
             }],
             options,
         })
@@ -303,6 +341,51 @@ mod tests {
             Workbench::new().export_roll(&service, Path::new("x"), "jpg", &SaveOptions::default()),
             Err(CoreError::EmptyRoll)
         ));
+    }
+
+    #[test]
+    fn changes_are_unexported_until_a_file_shows_them() {
+        let repo = repo_with(3);
+        let service = RollService::new(repo.clone());
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo, 3);
+        assert_eq!(workbench.unexported_photos(), 0, "the scans are on disk");
+
+        let ids = frame_ids(&workbench);
+        let invert = EditSettings {
+            invert: true,
+            ..EditSettings::default()
+        };
+        workbench.update_edits(ids[2], invert.clone());
+        assert_eq!(workbench.unexported_photos(), 1);
+        workbench.update_edits(ids[2], EditSettings::default());
+        assert_eq!(workbench.unexported_photos(), 0, "nothing is left to lose");
+
+        workbench.update_edits(ids[2], invert);
+        let panorama = workbench.group_frames(&ids[..2]).unwrap();
+        assert_eq!(workbench.unexported_photos(), 2);
+        workbench.select_panorama(panorama).unwrap();
+        workbench.begin_stitch().unwrap();
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.unexported_photos(), 2);
+
+        let export = |workbench: &mut Workbench| {
+            let job = workbench
+                .roll_export(Path::new("Roll"), "jpg", SaveOptions::default())
+                .unwrap();
+            job.run(&service, &|_| {}).unwrap();
+            workbench.mark_on_disk(job.versions());
+        };
+        export(&mut workbench);
+        assert_eq!(workbench.unexported_photos(), 0);
+
+        workbench.select_panorama(panorama).unwrap();
+        workbench.begin_stitch().unwrap();
+        workbench.finish_stitch(small_panorama());
+        assert_eq!(workbench.unexported_photos(), 1, "a new stitch");
+        export(&mut workbench);
+        workbench.clear();
+        assert_eq!(workbench.unexported_photos(), 0);
     }
 
     #[test]

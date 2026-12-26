@@ -186,6 +186,13 @@ impl Workbench {
         self.crop_session.is_some()
     }
 
+    /// True while the crop tool holds a selection that Done would apply.
+    pub(crate) fn has_open_crop(&self, photo: RollItem) -> bool {
+        self.crop_session.as_ref().is_some_and(|session| {
+            session.photo == photo && session.selection != self.crop_of_shown_photo()
+        })
+    }
+
     /// Opens crop mode on the shown photo, if there is one.
     pub fn begin_crop(&mut self) {
         let photo = self.shown_photo().filter(|_| self.can_edit());
@@ -962,6 +969,20 @@ mod tests {
             );
             assert_eq!(crops[3], LARGE_CROP);
         }
+    }
+
+    #[test]
+    fn a_selection_is_unexported_before_done() {
+        let mut workbench = crop_mode();
+        let before = workbench.unexported_photos();
+        workbench.cancel_crop();
+        workbench.begin_crop();
+        assert_eq!(workbench.unexported_photos(), before, "nothing is selected");
+
+        select(&mut workbench, (0.2, 0.2), (0.7, 0.7));
+        assert_eq!(workbench.unexported_photos(), before + 1);
+        workbench.cancel_crop();
+        assert_eq!(workbench.unexported_photos(), before);
     }
 
     #[test]
