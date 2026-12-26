@@ -581,6 +581,9 @@ impl DucttapeApp {
                 self.export_sheet.set_folder(folder);
                 self.export_sheet.open();
             }
+            FileChoice::Failed => self
+                .workbench
+                .fail_stitch("The file dialog stopped unexpectedly."),
         }
     }
 

@@ -99,11 +99,9 @@ impl RollService {
             let Some(locator) = locators.get(index) else {
                 break;
             };
-            // A decoder that panics costs one frame, not the import.
-            let frame = catch_unwind(AssertUnwindSafe(|| self.load_frame(locator)));
             deliver(
                 index,
-                frame.unwrap_or_else(|_| {
+                survive(|| self.load_frame(locator)).unwrap_or_else(|| {
                     Err(CoreError::Decode {
                         name: locator.display_name(),
                         message: "the decoder stopped unexpectedly".to_owned(),
@@ -132,7 +130,7 @@ impl RollService {
         let most = self.limits.parallel_imports;
         let peak = locators
             .iter()
-            .filter_map(|locator| self.repository.estimate_load(locator))
+            .filter_map(|locator| survive(|| self.repository.estimate_load(locator))?)
             .map(|estimate| estimate.peak)
             .max()
             .unwrap_or(0);
@@ -185,6 +183,12 @@ impl RollService {
     }
 }
 
+/// Runs a decoder on one file. One that panics costs this file, not the
+/// import: then there is no result.
+fn survive<T>(decode: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(decode)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,7 +225,8 @@ mod tests {
             })
         }
 
-        fn estimate_load(&self, _locator: &ImageLocator) -> Option<LoadEstimate> {
+        fn estimate_load(&self, locator: &ImageLocator) -> Option<LoadEstimate> {
+            assert_ne!(locator.as_str(), "no number panics", "a crash in a test");
             self.estimate
         }
 

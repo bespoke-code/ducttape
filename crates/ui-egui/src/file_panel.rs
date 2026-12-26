@@ -25,6 +25,8 @@ pub(crate) enum FileChoice {
     OpenFolder(PathBuf),
     SaveImage(PathBuf),
     SaveFolder(PathBuf),
+    /// The panel crashed.
+    Failed,
 }
 
 /// The panel that is open, if there is one.
@@ -73,8 +75,10 @@ impl FilePanel {
     /// The choice, once the user made one. A photo to save comes only when
     /// it `can_export`; until then the panel counts as open.
     pub(crate) fn poll(&mut self, can_export: bool) -> Option<FileChoice> {
-        if let Some(News::Done(choice)) = Background::poll(&mut self.answer) {
-            self.waiting = choice;
+        match Background::poll(&mut self.answer) {
+            Some(News::Done(choice)) => self.waiting = choice,
+            Some(News::Crashed) => self.waiting = Some(FileChoice::Failed),
+            Some(News::Progress(())) | None => {}
         }
         self.waiting
             .take_if(|choice| can_export || !matches!(choice, FileChoice::SaveImage(_)))
@@ -174,7 +178,7 @@ mod tests {
             (Some(folder), false)
         );
         assert_eq!(answer(Some(None), true), (None, false), "canceled");
-        assert_eq!(answer(None, true), (None, false), "crashed");
+        assert_eq!(answer(None, true), (Some(FileChoice::Failed), false));
         assert_eq!(answer(Some(Some(photo.clone())), false), (None, true));
         assert_eq!(panel.poll(true), Some(photo), "after the other work");
         assert!(!panel.is_open());

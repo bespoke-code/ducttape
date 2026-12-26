@@ -36,6 +36,8 @@ pub struct AgentSetup {
     wake: Wake,
     agents: Vec<AgentStatus>,
     work: Option<Background<Vec<AgentStatus>>>,
+    /// The last work crashed, so `agents` can be out of date.
+    crashed: bool,
 }
 
 impl AgentSetup {
@@ -47,6 +49,7 @@ impl AgentSetup {
             wake,
             agents: Vec::new(),
             work: None,
+            crashed: false,
         }
     }
 
@@ -67,6 +70,11 @@ impl AgentSetup {
         }
     }
 
+    /// True when the last work ended without a result.
+    pub fn crashed(&self) -> bool {
+        self.crashed
+    }
+
     pub fn is_busy(&self) -> bool {
         self.work.is_some()
     }
@@ -85,11 +93,7 @@ impl AgentSetup {
     pub fn poll(&mut self) {
         match Background::poll(&mut self.work) {
             Some(News::Done(agents)) => self.agents = agents,
-            Some(News::Crashed) => {
-                for agent in &mut self.agents {
-                    agent.registration = Err("The set-up stopped unexpectedly.".to_owned());
-                }
-            }
+            Some(News::Crashed) => self.crashed = true,
             Some(News::Progress(())) | None => {}
         }
     }
@@ -98,6 +102,7 @@ impl AgentSetup {
         if self.is_busy() {
             return;
         }
+        self.crashed = false;
         let (find, command) = (self.find.clone(), self.command.clone());
         self.work = Some(Background::start(
             "the set-up of agents",
@@ -262,15 +267,14 @@ mod tests {
     #[test]
     fn a_crashed_set_up_shows_an_error_and_can_run_again() {
         let (mut setup, _) = setup(Ok(command()));
+        let find = std::mem::replace(&mut setup.find, Arc::new(|| panic!("a crash in a test")));
         setup.check();
         finish(&mut setup);
-        let find = std::mem::replace(&mut setup.find, Arc::new(|| panic!("a crash in a test")));
-        setup.set_up("One");
-        finish(&mut setup);
-        assert!(setup.agents().iter().all(|a| a.registration.is_err()));
+        assert!(setup.crashed());
         setup.find = find;
         setup.set_up("One");
         finish(&mut setup);
+        assert!(!setup.crashed());
         assert_eq!(setup.state(), SetupState::Ready);
     }
 

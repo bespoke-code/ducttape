@@ -10,8 +10,9 @@ const PREFIX: &str = "ducttape-";
 /// A temporary cache directory owned by the running process.
 ///
 /// The directory and its lock file are removed when the value is dropped, so
-/// also when a panic ends the app. An abort leaves them behind: at startup, [`CacheDir::create`] removes only stale directories
-/// that match this application's naming scheme and are no longer locked.
+/// also when a panic ends the app. An abort leaves them behind: at startup,
+/// [`CacheDir::create`] removes only stale directories that match this
+/// application's naming scheme and are no longer locked.
 #[derive(Debug)]
 pub struct CacheDir {
     path: PathBuf,
