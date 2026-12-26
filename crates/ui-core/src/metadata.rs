@@ -140,11 +140,7 @@ mod tests {
         let repo = repo_with(4);
         let service = RollService::new(repo);
         let mut workbench = Workbench::new();
-        let load = |workbench: &mut Workbench, names: &[&str]| {
-            let locators: Vec<ImageLocator> =
-                names.iter().map(|name| ImageLocator::new(*name)).collect();
-            workbench.add_images(&service, &locators).unwrap()
-        };
+        let load = |workbench: &mut Workbench, names: &[&str]| workbench.import(&service, names);
         let old = load(&mut workbench, &["image-0.png", "image-1.png"]);
         stitch(&mut workbench, small_panorama());
         workbench.update_current_edits(EditSettings {
@@ -195,7 +191,7 @@ mod tests {
         stitch(
             &mut workbench,
             StitchResult {
-                image: Arc::new(RgbaImage::filled(8, 8, [10, 20, 30, 255])),
+                image: Arc::new(RgbaImage::from_fn(8, 8, |_, _| [10, 20, 30, 255])),
                 placements: Vec::new(),
                 diagnostics: stitch_domain::StitchDiagnostics::default(),
             },

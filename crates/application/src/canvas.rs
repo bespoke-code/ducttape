@@ -118,7 +118,7 @@ mod tests {
         StitchFrame {
             id: ImageId(id),
             name: format!("frame-{id}"),
-            image: Arc::new(RgbaImage::filled(width, height, [0, 0, 0, 255])),
+            image: Arc::new(RgbaImage::from_fn(width, height, |_, _| [0, 0, 0, 255])),
         }
     }
 

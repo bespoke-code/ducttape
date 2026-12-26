@@ -544,16 +544,14 @@ mod tests {
                 locator: ImageLocator::new(name.clone()),
                 name,
                 image: patterned_image(400, 200),
-                thumbnail: RgbaImage::filled(20, 10, [0, 0, 0, 255]),
+                thumbnail: RgbaImage::from_fn(20, 10, |_, _| [0, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,
             },
         );
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
-        workbench
-            .add_images(&service, &[ImageLocator::new("crop.png")])
-            .unwrap();
+        workbench.import(&service, &["crop.png"]);
         let id = workbench.selected().unwrap();
         workbench.update_edits(
             id,
@@ -623,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_new_preview_size_shows_a_new_preview() {
-        let mut workbench = workbench_with(RgbaImage::filled(5000, 50, [9, 9, 9, 255]));
+        let mut workbench = workbench_with(RgbaImage::from_fn(5000, 50, |_, _| [9, 9, 9, 255]));
         assert_eq!(workbench.preview().unwrap().image.width(), 3072);
 
         workbench.set_preview_size(1024);
@@ -689,16 +687,14 @@ mod tests {
                 locator: ImageLocator::new(name.clone()),
                 name,
                 image: patterned_image(3840, 2560),
-                thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                thumbnail: RgbaImage::from_fn(20, 15, |_, _| [0, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,
             },
         );
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
-        workbench
-            .add_images(&service, &[ImageLocator::new("large.png")])
-            .unwrap();
+        workbench.import(&service, &["large.png"]);
         let id = workbench.selected().unwrap();
 
         let render = |workbench: &mut Workbench, exposure: f32| {
@@ -750,16 +746,14 @@ mod tests {
                 locator: ImageLocator::new(name.clone()),
                 name,
                 image: patterned_image(6000, 4000),
-                thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                thumbnail: RgbaImage::from_fn(20, 15, |_, _| [0, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,
             },
         );
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
-        workbench
-            .add_images(&service, &[ImageLocator::new("crop-large.png")])
-            .unwrap();
+        workbench.import(&service, &["crop-large.png"]);
         let id = workbench.selected().unwrap();
         workbench.update_edits(
             id,
@@ -818,16 +812,14 @@ mod tests {
                 locator: ImageLocator::new(name.clone()),
                 name,
                 image: RgbaImage::from_fn(256, 1, |x, _| [x as u8, x as u8, x as u8, 255]),
-                thumbnail: RgbaImage::filled(20, 1, [0, 0, 0, 255]),
+                thumbnail: RgbaImage::from_fn(20, 1, |_, _| [0, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,
             },
         );
         let mut workbench = Workbench::new();
         let service = RollService::new(repo);
-        workbench
-            .add_images(&service, &[ImageLocator::new("ramp.png")])
-            .unwrap();
+        workbench.import(&service, &["ramp.png"]);
         let id = workbench.selected().unwrap();
         workbench.update_edits(
             id,
@@ -945,7 +937,7 @@ mod tests {
         stitch(
             &mut workbench,
             StitchResult {
-                image: Arc::new(RgbaImage::filled(12, 6, [10, 20, 30, 255])),
+                image: Arc::new(RgbaImage::from_fn(12, 6, |_, _| [10, 20, 30, 255])),
                 ..small_panorama()
             },
         );
@@ -982,7 +974,7 @@ mod tests {
 
     #[test]
     fn a_frame_without_a_cached_preview_shows_its_thumbnail_until_it_is_ready() {
-        let mut workbench = workbench_with(RgbaImage::filled(5000, 50, [9, 9, 9, 255]));
+        let mut workbench = workbench_with(RgbaImage::from_fn(5000, 50, |_, _| [9, 9, 9, 255]));
         assert!(workbench.pending_preview().is_none());
 
         workbench.set_preview_size(1024);
@@ -1007,7 +999,7 @@ mod tests {
 
     #[test]
     fn a_stale_preview_does_not_refresh_the_canvas() {
-        let mut workbench = workbench_with(RgbaImage::filled(50, 50, [9, 9, 9, 255]));
+        let mut workbench = workbench_with(RgbaImage::from_fn(50, 50, |_, _| [9, 9, 9, 255]));
         let revision = workbench.preview().unwrap().revision;
         workbench.preview_ready(RollItem::Single(ImageId(99)));
         assert_eq!(workbench.preview().unwrap().revision, revision);
@@ -1015,7 +1007,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_preview_is_not_decoded_again() {
-        let mut workbench = workbench_with(RgbaImage::filled(5000, 50, [9, 9, 9, 255]));
+        let mut workbench = workbench_with(RgbaImage::from_fn(5000, 50, |_, _| [9, 9, 9, 255]));
         workbench.set_preview_size(1024);
         let (id, _, size) = workbench.pending_preview().unwrap();
         workbench.preview_failed(id, size);

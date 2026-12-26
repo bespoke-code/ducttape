@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use stitch_application::{RollService, StitchService, SystemClock};
-use stitch_domain::{ImageLocator, ImageRepository, Roll, StitchOptions};
+use stitch_application::{StitchService, SystemClock};
+use stitch_domain::{ImageLocator, ImageRepository, LoadedFrame, Roll, Scan, StitchOptions};
 use stitch_imaging::{BilinearCompositor, FileImageRepository};
 use stitch_vision::{RansacHomographyEstimator, RatioMatcher, SiftExtractor};
 
@@ -11,7 +11,6 @@ fn main() {
     let inputs: Vec<ImageLocator> = args.map(ImageLocator::new).collect();
 
     let repository = Arc::new(FileImageRepository::default());
-    let roll_service = RollService::new(repository.clone());
     let stitch_service = StitchService::new(
         Arc::new(SiftExtractor::default()),
         Arc::new(RatioMatcher),
@@ -21,7 +20,11 @@ fn main() {
     );
 
     let mut roll = Roll::new();
-    roll_service.add_images(&mut roll, &inputs).unwrap();
+    for input in &inputs {
+        let loaded = repository.load(input).unwrap();
+        let scan = Scan::decoded(loaded.image.clone());
+        roll.add_loaded(LoadedFrame::new(loaded, scan));
+    }
     let result = stitch_service
         .stitch(roll.images(), &[], &[], &StitchOptions::default(), &|_| {})
         .unwrap();

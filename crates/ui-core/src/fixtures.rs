@@ -37,6 +37,33 @@ pub(crate) fn stitch_now(workbench: &mut Workbench, service: &RollService) -> Co
     Ok(())
 }
 
+impl Workbench {
+    /// Imports scans with [`Jobs`], as the app does, and waits for them. The
+    /// first new frame is selected.
+    pub(crate) fn import<S: AsRef<str>>(
+        &mut self,
+        service: &RollService,
+        names: &[S],
+    ) -> Vec<ImageId> {
+        self.ensure_idle().unwrap();
+        let before = self.roll().len();
+        let mut jobs = Jobs::new(
+            service.clone(),
+            stitch_service(),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        jobs.add(names.iter().map(|name| name.as_ref().into()).collect());
+        while !jobs.is_idle(self) {
+            jobs.poll(self);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let added = frame_ids(self).split_off(before);
+        assert_eq!(added.len(), names.len(), "every scan loads");
+        added
+    }
+}
+
 pub(crate) fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, ImageId) {
     let repo = Arc::new(MemoryRepo::default());
     repo.images.lock().unwrap().insert(
@@ -45,15 +72,13 @@ pub(crate) fn workbench_with_frame(name: &str, frame: RgbaImage) -> (Workbench, 
             locator: ImageLocator::new(name),
             name: name.to_owned(),
             image: frame,
-            thumbnail: RgbaImage::filled(8, 6, [0, 0, 0, 255]),
+            thumbnail: RgbaImage::from_fn(8, 6, |_, _| [0, 0, 0, 255]),
             metadata: PhotoMetadata::default(),
             jpeg_quality: None,
         },
     );
     let mut workbench = Workbench::new();
-    workbench
-        .add_images(&RollService::new(repo), &[ImageLocator::new(name)])
-        .unwrap();
+    workbench.import(&RollService::new(repo), &[name]);
     let id = workbench.selected().unwrap();
     (workbench, id)
 }
@@ -185,8 +210,8 @@ pub(crate) fn repo_with(count: usize) -> Arc<MemoryRepo> {
             LoadedImage {
                 locator: ImageLocator::new(name.clone()),
                 name,
-                image: RgbaImage::filled(40, 30, [index as u8, 0, 0, 255]),
-                thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                image: RgbaImage::from_fn(40, 30, |_, _| [index as u8, 0, 0, 255]),
+                thumbnail: RgbaImage::from_fn(20, 15, |_, _| [0, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,
             },
@@ -198,10 +223,10 @@ pub(crate) fn repo_with(count: usize) -> Arc<MemoryRepo> {
 
 pub(crate) fn add(workbench: &mut Workbench, repo: &Arc<MemoryRepo>, count: usize) {
     let service = RollService::new(repo.clone());
-    let locators: Vec<ImageLocator> = (0..count)
-        .map(|index| ImageLocator::new(format!("image-{index}.png")))
+    let names: Vec<String> = (0..count)
+        .map(|index| format!("image-{index}.png"))
         .collect();
-    workbench.add_images(&service, &locators).unwrap();
+    workbench.import(&service, &names);
 }
 
 pub(crate) fn frame_ids(workbench: &Workbench) -> Vec<ImageId> {
@@ -248,7 +273,7 @@ impl From<StitchResult> for StitchedPanorama {
 
 pub(crate) fn small_panorama() -> StitchResult {
     StitchResult {
-        image: Arc::new(RgbaImage::filled(8, 8, [10, 20, 30, 255])),
+        image: Arc::new(RgbaImage::from_fn(8, 8, |_, _| [10, 20, 30, 255])),
         placements: Vec::new(),
         diagnostics: stitch_domain::StitchDiagnostics::default(),
     }

@@ -803,10 +803,10 @@ mod tests {
 
     impl Compositor for BlankCompositor {
         fn composite(&self, _layers: &[WarpLayer], options: &WarpOptions) -> CoreResult<RgbaImage> {
-            Ok(RgbaImage::filled(
+            Ok(RgbaImage::from_fn(
                 options.canvas_width,
                 options.canvas_height,
-                [0, 0, 0, 255],
+                |_, _| [0, 0, 0, 255],
             ))
         }
     }
@@ -830,12 +830,10 @@ mod tests {
                     id: ImageId(id),
                     name: format!("frame-{id}"),
                     locator: stitch_domain::ImageLocator::new(format!("frame-{id}")),
-                    scan: Scan::decoded(RgbaImage::filled(
-                        width,
-                        height,
-                        [level, level, level, 255],
-                    )),
-                    thumbnail: Arc::new(RgbaImage::filled(2, 1, [0, 0, 0, 255])),
+                    scan: Scan::decoded(RgbaImage::from_fn(width, height, |_, _| {
+                        [level, level, level, 255]
+                    })),
+                    thumbnail: Arc::new(RgbaImage::from_fn(2, 1, |_, _| [0, 0, 0, 255])),
                     jpeg_quality: None,
                 }
             })
@@ -1126,7 +1124,7 @@ mod tests {
         let frame = |id, width, height| StitchFrame {
             id: ImageId(id),
             name: String::new(),
-            image: Arc::new(RgbaImage::filled(width, height, [0; 4])),
+            image: Arc::new(RgbaImage::from_fn(width, height, |_, _| [0; 4])),
         };
         let (wide, small) = (frame(1, 201, 101), frame(2, 51, 51));
         let identity = Homography::identity();

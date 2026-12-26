@@ -17,6 +17,7 @@ stitch-ui-core.workspace = true
 stitch-agent.workspace = true
 stitch-testkit.workspace = true
 serde_json.workspace = true
+syn = { version = "2", features = ["full", "visit"] }
 tempfile.workspace = true
 
 [lints.rust]

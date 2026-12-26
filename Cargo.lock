@@ -3289,6 +3289,7 @@ dependencies = [
  "stitch-testkit",
  "stitch-ui-core",
  "stitch-vision",
+ "syn 2.0.119",
  "tempfile",
 ]
 

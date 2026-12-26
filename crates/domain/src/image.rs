@@ -40,18 +40,6 @@ impl RgbaImage {
         })
     }
 
-    pub fn filled(width: u32, height: u32, color: [u8; 4]) -> Self {
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for _ in 0..width as usize * height as usize {
-            pixels.extend_from_slice(&color);
-        }
-        Self {
-            width,
-            height,
-            pixels,
-        }
-    }
-
     /// Builds an image from a closure returning `[r, g, b, a]` for each pixel.
     pub fn from_fn(width: u32, height: u32, mut f: impl FnMut(u32, u32) -> [u8; 4]) -> Self {
         let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
@@ -404,13 +392,6 @@ impl GrayImage {
     pub fn at(&self, x: u32, y: u32) -> f32 {
         self.data[y as usize * self.width as usize + x as usize]
     }
-
-    pub fn at_signed(&self, x: i64, y: i64) -> Option<f32> {
-        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
-            return None;
-        }
-        Some(self.at(x as u32, y as u32))
-    }
 }
 
 #[cfg(test)]
@@ -457,7 +438,7 @@ mod tests {
 
     #[test]
     fn resize_preserves_aspect() {
-        let image = RgbaImage::filled(200, 100, [0, 0, 0, 255]);
+        let image = RgbaImage::from_fn(200, 100, |_, _| [0, 0, 0, 255]);
         let resized = image.resized_to_fit(50);
         assert_eq!((resized.width(), resized.height()), (50, 25));
     }

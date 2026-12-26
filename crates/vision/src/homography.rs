@@ -28,11 +28,6 @@ impl Default for RansacHomographyEstimator {
 const RETRY_OFFSETS: [u64; 3] = [0, 0x2545_F491_4F6C_DD1D, 0x9E37_79B9_7F4A_7C15];
 
 impl RansacHomographyEstimator {
-    #[cfg(test)]
-    fn with_seed(seed: u64) -> Self {
-        Self { seed }
-    }
-
     fn estimate_once(
         &self,
         query: &FeatureSet,
@@ -656,7 +651,7 @@ mod tests {
             ..StitchOptions::default()
         };
         for seed in [1, 2, 3] {
-            let estimate = RansacHomographyEstimator::with_seed(seed)
+            let estimate = RansacHomographyEstimator { seed }
                 .estimate(&query, &train, &all_matches, &options)
                 .unwrap_or_else(|error| panic!("seed {seed} failed: {error}"));
             let probe = Point::new(90.0, 70.0);

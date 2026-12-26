@@ -428,7 +428,7 @@ mod tests {
         stitch(
             &mut workbench,
             StitchResult {
-                image: Arc::new(RgbaImage::filled(8, 8, [10, 20, 30, 255])),
+                image: Arc::new(RgbaImage::from_fn(8, 8, |_, _| [10, 20, 30, 255])),
                 placements: Vec::new(),
                 diagnostics: stitch_domain::StitchDiagnostics::default(),
             },
@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn a_crop_selection_becomes_the_crop_in_rotated_pixels() {
         let (mut workbench, _) =
-            workbench_with_frame("scan.png", RgbaImage::filled(200, 100, [9; 4]));
+            workbench_with_frame("scan.png", RgbaImage::from_fn(200, 100, |_, _| [9; 4]));
         assert_eq!(workbench.crop_selection(), None);
         let selection = CropSelection {
             left: 0.1,
@@ -593,7 +593,7 @@ mod tests {
     /// Crop mode on a 200x100 photo without a crop.
     fn crop_mode() -> Workbench {
         let (mut workbench, _) =
-            workbench_with_frame("scan.png", RgbaImage::filled(200, 100, [9; 4]));
+            workbench_with_frame("scan.png", RgbaImage::from_fn(200, 100, |_, _| [9; 4]));
         workbench.begin_crop();
         workbench
     }
@@ -769,7 +769,7 @@ mod tests {
 
     fn panorama_of(width: u32, height: u32) -> StitchResult {
         StitchResult {
-            image: Arc::new(RgbaImage::filled(width, height, [10, 20, 30, 255])),
+            image: Arc::new(RgbaImage::from_fn(width, height, |_, _| [10, 20, 30, 255])),
             ..small_panorama()
         }
     }
@@ -856,7 +856,7 @@ mod tests {
     /// down loses hundreds of pixels and not just a rounding error.
     fn crop_mode_on_a_large_photo(flip_horizontal: bool) -> Workbench {
         let (mut workbench, _) =
-            workbench_with_frame("scan.png", RgbaImage::filled(3000, 2000, [9; 4]));
+            workbench_with_frame("scan.png", RgbaImage::from_fn(3000, 2000, |_, _| [9; 4]));
         workbench.update_current_edits(EditSettings {
             crop: Some(LARGE_CROP),
             flip_horizontal,
@@ -1196,7 +1196,7 @@ mod tests {
         let panorama = workbench.group_frames(&ids[..2]).unwrap();
         workbench.begin_stitch_panorama(panorama).unwrap();
         workbench.finish_stitch(StitchResult {
-            image: Arc::new(RgbaImage::filled(64, 30, [10, 20, 30, 255])),
+            image: Arc::new(RgbaImage::from_fn(64, 30, |_, _| [10, 20, 30, 255])),
             ..small_panorama()
         });
         workbench.select_image(ids[3]).unwrap();

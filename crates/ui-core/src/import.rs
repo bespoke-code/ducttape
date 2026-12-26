@@ -1,7 +1,6 @@
 //! Frames that join the roll, one by one from a worker or all at once.
 
-use stitch_application::RollService;
-use stitch_domain::{CoreError, CoreResult, EditSettings, ImageId, ImageLocator, LoadedFrame};
+use stitch_domain::{CoreError, CoreResult, EditSettings, ImageId, LoadedFrame};
 
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
@@ -39,39 +38,6 @@ impl Import {
 }
 
 impl Workbench {
-    /// Loads frames and appends them to the roll as single photos. The roll
-    /// is unchanged if loading fails.
-    pub fn add_images(
-        &mut self,
-        service: &RollService,
-        locators: &[ImageLocator],
-    ) -> CoreResult<Vec<ImageId>> {
-        if locators.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.ensure_idle()?;
-        let references = self.references();
-        let added = service.add_images_with_metadata(&mut self.roll, locators)?;
-        let mut ids = Vec::with_capacity(added.len());
-        for (id, mut metadata) in added {
-            self.gear.fill(&mut metadata);
-            self.edits.insert(id, EditSettings::default());
-            self.metadata.insert(id, metadata);
-            ids.push(id);
-        }
-        self.after_roll_change(&references, &[]);
-        if let Some(&id) = ids.first() {
-            self.selected = Some(id);
-        }
-        self.preview_selection();
-        self.set_status(WorkbenchStatus::Ready(format!(
-            "Added {} photo{}.",
-            ids.len(),
-            plural(ids.len())
-        )));
-        Ok(ids)
-    }
-
     /// Starts adding `total` frames that a worker loads one by one. The roll
     /// takes no other change until [`Self::finish_import`].
     pub fn begin_import(&mut self, total: usize) -> CoreResult<()> {
@@ -210,8 +176,8 @@ mod tests {
             LoadedImage {
                 locator: ImageLocator::new(name.clone()),
                 name,
-                image: RgbaImage::filled(40, 30, [1, 2, 3, 255]),
-                thumbnail: RgbaImage::filled(20, 15, [0, 0, 0, 255]),
+                image: RgbaImage::from_fn(40, 30, |_, _| [1, 2, 3, 255]),
+                thumbnail: RgbaImage::from_fn(20, 15, |_, _| [0, 0, 0, 255]),
                 metadata: metadata.clone(),
                 jpeg_quality: None,
             },
@@ -219,9 +185,7 @@ mod tests {
 
         let mut workbench = Workbench::new();
         let service = RollService::new(repo.clone());
-        workbench
-            .add_images(&service, &[ImageLocator::new("image-0.png")])
-            .unwrap();
+        workbench.import(&service, &["image-0.png"]);
 
         let id = workbench.selected().unwrap();
         assert_eq!(workbench.image_metadata(id), metadata);

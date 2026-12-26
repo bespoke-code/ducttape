@@ -1,12 +1,12 @@
 //! Use case: load frames into a roll and export results.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 
 use stitch_domain::{
-    CoreResult, ImageId, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore, PhotoMetadata,
-    PreviewCache, RgbaImage, Roll, SaveOptions, Scan,
+    CoreResult, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore, PhotoMetadata,
+    PreviewCache, RgbaImage, SaveOptions, Scan,
 };
 
 use crate::config::MemoryLimits;
@@ -61,42 +61,6 @@ impl RollService {
         &self.repository
     }
 
-    pub fn previews(&self) -> &Arc<PreviewCache> {
-        &self.previews
-    }
-
-    /// Loads all locators and appends them to the roll.
-    ///
-    /// Loading is transactional per call: if any image fails to load, the
-    /// roll is left untouched.
-    pub fn add_images(
-        &self,
-        roll: &mut Roll,
-        locators: &[ImageLocator],
-    ) -> CoreResult<Vec<ImageId>> {
-        let added = self.add_images_with_metadata(roll, locators)?;
-        Ok(added.into_iter().map(|(id, _)| id).collect())
-    }
-
-    /// Loads images and returns the metadata read from each file.
-    pub fn add_images_with_metadata(
-        &self,
-        roll: &mut Roll,
-        locators: &[ImageLocator],
-    ) -> CoreResult<Vec<(ImageId, PhotoMetadata)>> {
-        if locators.is_empty() {
-            return Ok(Vec::new());
-        }
-        let frames = self.load_all(locators)?;
-        Ok(frames
-            .into_iter()
-            .map(|mut frame| {
-                let metadata = std::mem::take(&mut frame.metadata);
-                (roll.add_loaded(frame), metadata)
-            })
-            .collect())
-    }
-
     /// Decodes one image and keeps only its thumbnail and preview.
     fn load_frame(&self, locator: &ImageLocator) -> FrameLoad {
         let loaded = self.repository.load(locator)?;
@@ -108,22 +72,6 @@ impl RollService {
             self.limits.preview_size,
         );
         Ok(LoadedFrame::new(loaded, scan))
-    }
-
-    /// Decodes the locators on parallel workers and returns them in order.
-    fn load_all(&self, locators: &[ImageLocator]) -> CoreResult<Vec<LoadedFrame>> {
-        let arrived = Mutex::new(Vec::with_capacity(locators.len()));
-        self.load_frames(locators, &AtomicBool::new(false), &|index, result| {
-            arrived
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push((index, result));
-        });
-        let mut arrived = arrived
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        arrived.sort_unstable_by_key(|(index, _)| *index);
-        arrived.into_iter().map(|(_, result)| result).collect()
     }
 
     /// Decodes the locators on parallel workers and hands each result to
@@ -227,6 +175,8 @@ impl RollService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
     use std::time::Duration;
     use stitch_domain::{CoreError, LoadEstimate, LoadedImage};
 
@@ -251,8 +201,8 @@ mod tests {
             Ok(LoadedImage {
                 locator: locator.clone(),
                 name: locator.as_str().to_owned(),
-                image: RgbaImage::filled(2, 2, [index, 0, 0, 255]),
-                thumbnail: RgbaImage::filled(1, 1, [index, 0, 0, 255]),
+                image: RgbaImage::from_fn(2, 2, |_, _| [index, 0, 0, 255]),
+                thumbnail: RgbaImage::from_fn(1, 1, |_, _| [index, 0, 0, 255]),
                 metadata: PhotoMetadata::default(),
                 jpeg_quality: None,
             })
@@ -265,6 +215,15 @@ mod tests {
         fn save(&self, _locator: &ImageLocator, _image: &RgbaImage) -> CoreResult<()> {
             Ok(())
         }
+    }
+
+    /// The result of every locator, in the order of the locators.
+    fn load_all(service: &RollService, locators: &[ImageLocator]) -> Vec<FrameLoad> {
+        let arrived = Mutex::new(BTreeMap::new());
+        service.load_frames(locators, &AtomicBool::new(false), &|index, result| {
+            arrived.lock().unwrap().insert(index, result);
+        });
+        arrived.into_inner().unwrap().into_values().collect()
     }
 
     #[test]
@@ -282,7 +241,6 @@ mod tests {
             RollService::new(repository.clone()).with_limits(MemoryLimits::with_total(8_000));
         let locators: Vec<ImageLocator> =
             (0..8).map(|i| ImageLocator::new(i.to_string())).collect();
-        let mut roll = Roll::new();
         assert_eq!(
             service.load_workers(&locators),
             2.min(
@@ -291,7 +249,7 @@ mod tests {
                     .unwrap_or(1)
             )
         );
-        service.add_images(&mut roll, &locators).unwrap();
+        assert_eq!(load_all(&service, &locators).len(), 8);
         assert!(repository.peak.load(Ordering::SeqCst) <= 2);
 
         let tight = RollService::new(repository).with_limits(MemoryLimits::with_total(1_000));
@@ -299,18 +257,14 @@ mod tests {
     }
 
     #[test]
-    fn images_load_in_parallel_and_keep_their_order() {
+    fn images_load_in_parallel_and_keep_their_index() {
         let repository = Arc::new(SlowRepository::default());
         let service = RollService::new(repository.clone());
         let locators: Vec<ImageLocator> =
             (0..8).map(|i| ImageLocator::new(i.to_string())).collect();
-        let mut roll = Roll::new();
-        service.add_images(&mut roll, &locators).unwrap();
-
-        let order: Vec<u8> = roll
-            .images()
-            .iter()
-            .map(|image| image.scan.preview(3072).unwrap().pixel(0, 0)[0])
+        let order: Vec<u8> = load_all(&service, &locators)
+            .into_iter()
+            .map(|frame| frame.unwrap().scan.preview(3072).unwrap().pixel(0, 0)[0])
             .collect();
         assert_eq!(order, (0..8).collect::<Vec<u8>>());
         let cores = thread::available_parallelism()
@@ -349,14 +303,12 @@ mod tests {
     }
 
     #[test]
-    fn one_failed_load_leaves_the_roll_unchanged() {
+    fn one_failed_load_does_not_stop_the_others() {
         let service = RollService::new(Arc::new(SlowRepository::default()));
         let locators = ["0", "1", "broken", "3"].map(ImageLocator::new);
-        let mut roll = Roll::new();
-        assert!(matches!(
-            service.add_images(&mut roll, &locators),
-            Err(CoreError::NotFound(_))
-        ));
-        assert!(roll.is_empty());
+        let results = load_all(&service, &locators);
+        assert!(matches!(results[2], Err(CoreError::NotFound(_))));
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 3);
+        assert_eq!(results.len(), 4);
     }
 }
