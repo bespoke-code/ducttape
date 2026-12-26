@@ -228,6 +228,7 @@ mod macos {
     #[derive(Default)]
     struct SlowDisk {
         images: InMemoryImageRepository,
+        saves: AtomicBool,
         may_save: AtomicBool,
     }
 
@@ -237,6 +238,7 @@ mod macos {
         }
 
         fn save(&self, locator: &ImageLocator, image: &RgbaImage) -> CoreResult<()> {
+            self.saves.store(true, Ordering::Release);
             while !self.may_save.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -461,18 +463,13 @@ mod macos {
                             jpeg_quality: None,
                         });
                     });
-                    // Until the app is busy with the export.
-                    let start = Instant::now();
-                    while start.elapsed() < Duration::from_millis(300) {
+                    while !ducttape.disk.saves.load(Ordering::Acquire) {
                         ducttape.draw(Vec::new());
                     }
                 }
                 EndExport => {
                     ducttape.disk.may_save.store(true, Ordering::Release);
-                    let start = Instant::now();
-                    while start.elapsed() < Duration::from_millis(300) {
-                        ducttape.draw(Vec::new());
-                    }
+                    ducttape.call(RollRequest::State { wait: true });
                 }
                 QuitWhileTheExportEnds => {
                     // AppKit calls the guard while no frame is drawn.
@@ -481,7 +478,8 @@ mod macos {
                     let answer = delegate.applicationShouldTerminate(&app);
                     assert_eq!(answer.0, 0, "the quit is held back");
                     ducttape.disk.may_save.store(true, Ordering::Release);
-                    std::thread::sleep(Duration::from_millis(300));
+                    // Nothing tells that it ended without drawing a frame.
+                    std::thread::sleep(Duration::from_secs(1));
                     ducttape.draw(Vec::new());
                     assert!(!ducttape.asks());
                 }
