@@ -1,17 +1,14 @@
 //! Work that runs off the UI thread: folder reads, imports, preview decodes,
 //! stitches, batch stitches and exports.
 //!
-//! Each job runs on a worker thread and reports through a channel. The UI
-//! calls [`Jobs::poll`] once per frame; it hands the results to the
-//! [`Workbench`]. Workers call the wake function when they have news, so a
-//! UI that sleeps between frames draws the next one.
+//! Each job is [`Background`] work. The UI calls [`Jobs::poll`] once per
+//! frame; it hands the results to the [`Workbench`]. Workers wake the UI when
+//! they have news, so a UI that sleeps between frames draws the next one.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use stitch_application::{
     FrameLoad, ImportPlan, MemoryLimits, RollService, StitchService, StitchingConfig,
@@ -21,51 +18,45 @@ use stitch_domain::{
     StitchProgress, UNTITLED_ROLL,
 };
 
+use crate::background::{Background, News, Wake};
 use crate::export::ExportJob;
 use crate::stitching::{StitchJob, StitchedPanorama};
 use crate::view::{StitchState, WorkbenchStatus};
 use crate::workbench::{plural, PhotoVersion, Workbench};
 
-/// A callback that worker threads can call, such as one that asks the UI
-/// to draw a new frame.
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
-
 const RAW_NOT_SUPPORTED: &str =
     "RAW files are not supported yet. Convert them to TIFF, JPEG or PNG first.";
-
-enum StitchEvent {
-    Progress(StitchProgress),
-    Done(Box<CoreResult<StitchedPanorama>>),
-}
-
-enum ImportEvent {
-    Frame(usize, Box<FrameLoad>),
-    Done,
-}
+const CRASHED: &str = "the import stopped unexpectedly";
 
 /// Loads the frames of an import in the background. Frames that finish
 /// early wait in `ready` so they join the roll in file order.
-struct ImportWorker {
-    receiver: Receiver<ImportEvent>,
-    handle: Option<JoinHandle<()>>,
+struct Import {
+    /// Tells each frame with its index in `names`.
+    worker: Option<Background<(), (usize, FrameLoad)>>,
     cancel: Arc<AtomicBool>,
     names: Vec<String>,
     ready: BTreeMap<usize, FrameLoad>,
     next: usize,
 }
 
-impl ImportWorker {
+impl Import {
     /// Takes the frames that arrived. Returns true when the worker is done.
     fn receive(&mut self) -> bool {
-        loop {
-            match self.receiver.try_recv() {
-                Ok(ImportEvent::Frame(index, result)) => {
-                    self.ready.insert(index, *result);
+        while let Some(news) = Background::poll(&mut self.worker) {
+            match news {
+                News::Progress((index, frame)) => {
+                    self.ready.insert(index, frame);
                 }
-                Ok(ImportEvent::Done) | Err(TryRecvError::Disconnected) => return true,
-                Err(TryRecvError::Empty) => return false,
+                News::Done(()) => {}
+                News::Crashed => {
+                    for index in self.next..self.names.len() {
+                        let lost = || Err(CoreError::InvalidValue(CRASHED.to_owned()));
+                        self.ready.entry(index).or_insert_with(lost);
+                    }
+                }
             }
         }
+        self.worker.is_none()
     }
 
     /// The next frame in file order with its file name. Once the worker is
@@ -79,19 +70,6 @@ impl ImportWorker {
         self.next = index + 1;
         Some((self.names.get(index).cloned().unwrap_or_default(), result))
     }
-
-    /// Waits for the worker thread. Returns true when the user stopped it.
-    fn finish(mut self) -> bool {
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-        self.cancel.load(Ordering::Relaxed)
-    }
-}
-
-struct StitchWorker {
-    receiver: Receiver<StitchEvent>,
-    handle: Option<JoinHandle<()>>,
 }
 
 /// Panoramas waiting for a batch stitch, stitched one after the other.
@@ -103,22 +81,21 @@ struct Batch {
 /// Finds the scans in chosen files and folders, which can be on a slow card
 /// or network drive.
 struct ImportPlanner {
-    receiver: Receiver<ImportPlan>,
+    worker: Option<Background<ImportPlan>>,
     /// The folder the user opened, for the message when it has no scans.
     folder: Option<PathBuf>,
 }
 
-enum ExportEvent {
-    Written(usize),
+enum ExportEnd {
     /// Nothing was written because these files exist.
     WouldReplace(Vec<String>),
     /// What to tell the user.
     Done(Result<String, String>),
 }
 
-struct ExportWorker {
-    receiver: Receiver<ExportEvent>,
-    handle: Option<JoinHandle<()>>,
+struct Export {
+    /// Tells how many files are written.
+    worker: Option<Background<ExportEnd, usize>>,
     total: usize,
     /// The status to go back to when nothing was written.
     before: WorkbenchStatus,
@@ -126,12 +103,12 @@ struct ExportWorker {
     photos: Vec<(RollItem, PhotoVersion)>,
 }
 
-/// The decode of one preview: the photo, the preview size and the
-/// channel that tells if the decode succeeded.
+/// The decode of one preview: the photo, the preview size and the worker,
+/// which tells if the decode succeeded.
 struct PreviewDecode {
     item: RollItem,
     size: u32,
-    receiver: Receiver<bool>,
+    worker: Option<Background<bool>>,
 }
 
 /// What [`Jobs::poll`] changed that the UI shows apart from the workbench.
@@ -149,11 +126,11 @@ pub struct Jobs {
     stitch_service: StitchService,
     wake: Wake,
     release_memory: Wake,
-    stitch: Option<StitchWorker>,
-    import: Option<ImportWorker>,
+    stitch: Option<Background<CoreResult<StitchedPanorama>, StitchProgress>>,
+    import: Option<Import>,
     batch: Option<Batch>,
     preview_decode: Option<PreviewDecode>,
-    export: Option<ExportWorker>,
+    export: Option<Export>,
     /// Imports in the order they were asked for. They wait until the
     /// workbench is idle, so a panorama always belongs to the frames it was
     /// stitched from.
@@ -242,28 +219,29 @@ impl Jobs {
         folder: Option<PathBuf>,
         plan: impl FnOnce() -> ImportPlan + Send + 'static,
     ) {
-        let wake = self.wake.clone();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(plan());
-            wake();
-        });
-        self.planners.push_back(ImportPlanner { receiver, folder });
+        let worker = Some(Background::start(
+            "the search for scans",
+            &self.wake,
+            |_| plan(),
+        ));
+        self.planners.push_back(ImportPlanner { worker, folder });
     }
 
     /// Starts the next import when its scans are known. Returns true when it
     /// started.
     fn poll_planners(&mut self, workbench: &mut Workbench) -> bool {
         while !workbench.is_busy() {
-            let Some(planner) = self.planners.front() else {
+            let Some(planner) = self.planners.front_mut() else {
                 return false;
             };
-            let plan = match planner.receiver.try_recv() {
-                Ok(plan) => plan,
-                Err(TryRecvError::Empty) => return false,
-                Err(TryRecvError::Disconnected) => ImportPlan::default(),
+            let Some(news) = Background::poll(&mut planner.worker) else {
+                return false;
             };
             let folder = self.planners.pop_front().and_then(|planner| planner.folder);
+            let News::Done(plan) = news else {
+                workbench.fail_stitch("Could not look for scans.");
+                continue;
+            };
             if !plan.scans.is_empty() {
                 return self.start_import(workbench, plan);
             }
@@ -300,24 +278,16 @@ impl Jobs {
     /// shows as soon as it is decoded.
     fn spawn_import(&mut self, locators: Vec<ImageLocator>) {
         let service = self.roll_service.clone();
-        let wake = self.wake.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let names = locators.iter().map(ImageLocator::display_name).collect();
-        let (sender, receiver) = mpsc::channel();
         let worker_cancel = cancel.clone();
-        let handle = std::thread::spawn(move || {
-            let frame_sender = sender.clone();
-            let frame_wake = wake.clone();
-            service.load_frames(&locators, &worker_cancel, &move |index, result| {
-                let _ = frame_sender.send(ImportEvent::Frame(index, Box::new(result)));
-                frame_wake();
+        let worker = Background::start("the import", &self.wake, move |progress| {
+            service.load_frames(&locators, &worker_cancel, &|index, frame| {
+                progress((index, frame));
             });
-            let _ = sender.send(ImportEvent::Done);
-            wake();
         });
-        self.import = Some(ImportWorker {
-            receiver,
-            handle: Some(handle),
+        self.import = Some(Import {
+            worker: Some(worker),
             cancel,
             names,
             ready: BTreeMap::new(),
@@ -341,7 +311,8 @@ impl Jobs {
             }
         }
         if done {
-            let cancelled = self.import.take().is_some_and(ImportWorker::finish);
+            let cancelled = import.cancel.load(Ordering::Relaxed);
+            self.import = None;
             workbench.finish_import(cancelled);
         }
     }
@@ -373,15 +344,13 @@ impl Jobs {
     /// decode the canvas needs now. One decode runs at a time, so a photo
     /// that is no longer selected is not decoded.
     fn poll_preview_decode(&mut self, workbench: &mut Workbench) {
-        if let Some(decode) = &self.preview_decode {
-            let decoded = match decode.receiver.try_recv() {
-                Ok(decoded) => decoded,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => false,
+        if let Some(decode) = &mut self.preview_decode {
+            let Some(news) = Background::poll(&mut decode.worker) else {
+                return;
             };
             let (item, size) = (decode.item, decode.size);
             self.preview_decode = None;
-            if decoded {
+            if news == News::Done(true) {
                 workbench.preview_ready(item);
             } else {
                 workbench.preview_failed(item, size);
@@ -393,20 +362,15 @@ impl Jobs {
     }
 
     fn spawn_preview_decode(&mut self, item: RollItem, scan: Scan, size: u32) {
-        let wake = self.wake.clone();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let decoded = scan
-                .preview(size)
+        let worker = Background::start("the decode of a preview", &self.wake, move |_| {
+            scan.preview(size)
                 .map_err(|error| log::warn!("cannot decode the preview of {item:?}: {error}"))
-                .is_ok();
-            let _ = sender.send(decoded);
-            wake();
+                .is_ok()
         });
         self.preview_decode = Some(PreviewDecode {
             item,
             size,
-            receiver,
+            worker: Some(worker),
         });
     }
 
@@ -488,63 +452,22 @@ impl Jobs {
     fn spawn_stitch(&mut self, job: StitchJob) {
         let service = self.stitch_service.clone();
         let roll_service = self.roll_service.clone();
-        let (sender, receiver) = mpsc::channel();
-        let progress_sender = sender.clone();
-        let progress_wake = self.wake.clone();
-        let finish_wake = self.wake.clone();
-        let handle = std::thread::spawn(move || {
-            let progress = move |progress: StitchProgress| {
-                let _ = progress_sender.send(StitchEvent::Progress(progress));
-                progress_wake();
-            };
-            let panorama = job.run(&service, &roll_service, &progress);
-            let _ = sender.send(StitchEvent::Done(Box::new(panorama)));
-            finish_wake();
+        let worker = Background::start("the stitch", &self.wake, move |progress| {
+            job.run(&service, &roll_service, &progress)
         });
-        self.stitch = Some(StitchWorker {
-            receiver,
-            handle: Some(handle),
-        });
+        self.stitch = Some(worker);
     }
 
     fn poll_stitch(&mut self, workbench: &mut Workbench) {
-        let mut events = Vec::new();
-        let mut disconnected = false;
-        if let Some(worker) = &self.stitch {
-            loop {
-                match worker.receiver.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
+        while let Some(news) = Background::poll(&mut self.stitch) {
+            match news {
+                News::Progress(progress) => {
+                    workbench.report_progress(progress);
+                    continue;
                 }
-            }
-        }
-
-        let mut finished = false;
-        for event in events {
-            match event {
-                StitchEvent::Progress(progress) => workbench.report_progress(progress),
-                StitchEvent::Done(result) => {
-                    match *result {
-                        Ok(result) => workbench.finish_stitch(result),
-                        Err(error) => workbench.fail_stitch_error(&error),
-                    }
-                    finished = true;
-                }
-            }
-        }
-        if disconnected && !finished {
-            workbench.fail_stitch("The stitching worker stopped unexpectedly.");
-            finished = true;
-        }
-        if finished {
-            if let Some(mut worker) = self.stitch.take() {
-                if let Some(handle) = worker.handle.take() {
-                    let _ = handle.join();
-                }
+                News::Done(Ok(panorama)) => workbench.finish_stitch(panorama),
+                News::Done(Err(error)) => workbench.fail_stitch_error(&error),
+                News::Crashed => workbench.fail_stitch("The stitch stopped unexpectedly."),
             }
             self.next_in_batch(workbench);
         }
@@ -577,7 +500,7 @@ impl Jobs {
         };
         self.spawn_export(workbench, job, move |job, service, progress| {
             let result = job.run(service, progress);
-            ExportEvent::Done(match result {
+            ExportEnd::Done(match result {
                 Ok(_) => Ok(format!("Exported {}.", locator.display_name())),
                 Err(error) => Err(error.to_string()),
             })
@@ -614,7 +537,7 @@ impl Jobs {
             if !replace {
                 let existing = job.files_to_replace(service);
                 if !existing.is_empty() {
-                    return ExportEvent::WouldReplace(existing);
+                    return ExportEnd::WouldReplace(existing);
                 }
             }
             if let Err(error) = service
@@ -625,12 +548,12 @@ impl Jobs {
                     CoreError::Io { message, .. } => message,
                     other => other.to_string(),
                 };
-                return ExportEvent::Done(Err(format!(
+                return ExportEnd::Done(Err(format!(
                     "Could not create the folder {}: {reason}",
                     folder.display()
                 )));
             }
-            ExportEvent::Done(match job.run(service, progress) {
+            ExportEnd::Done(match job.run(service, progress) {
                 Ok(count) => {
                     log::info!("exported {count} file(s) to {}", folder.display());
                     Ok(format!(
@@ -647,7 +570,7 @@ impl Jobs {
         &mut self,
         workbench: &mut Workbench,
         job: ExportJob,
-        work: impl FnOnce(&ExportJob, &RollService, &dyn Fn(usize)) -> ExportEvent + Send + 'static,
+        work: impl FnOnce(&ExportJob, &RollService, &dyn Fn(usize)) -> ExportEnd + Send + 'static,
     ) {
         let total = job.len();
         let photos = job.versions();
@@ -656,19 +579,11 @@ impl Jobs {
         // The export can end before the next poll sees the busy workbench.
         self.was_busy = true;
         let service = self.roll_service.clone();
-        let wake = self.wake.clone();
-        let (sender, receiver) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let last = work(&job, &service, &|done| {
-                let _ = sender.send(ExportEvent::Written(done));
-                wake();
-            });
-            let _ = sender.send(last);
-            wake();
+        let worker = Background::start("the export", &self.wake, move |progress| {
+            work(&job, &service, progress)
         });
-        self.export = Some(ExportWorker {
-            receiver,
-            handle: Some(handle),
+        self.export = Some(Export {
+            worker: Some(worker),
             total,
             before,
             photos,
@@ -679,34 +594,33 @@ impl Jobs {
     /// would replace.
     fn poll_export(&mut self, workbench: &mut Workbench) -> Vec<String> {
         while let Some(export) = &mut self.export {
-            let event = match export.receiver.try_recv() {
-                Ok(event) => event,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    ExportEvent::Done(Err("The export stopped unexpectedly.".to_owned()))
-                }
+            let Some(news) = Background::poll(&mut export.worker) else {
+                break;
             };
-            if let ExportEvent::Written(done) = event {
+            if let News::Progress(done) = news {
                 let total = export.total;
                 workbench.set_status(WorkbenchStatus::Exporting { done, total });
                 continue;
             }
             let before = export.before.clone();
             let photos = std::mem::take(&mut export.photos);
-            self.finish_export();
-            match event {
-                ExportEvent::Done(Ok(message)) => {
+            self.export = None;
+            match news {
+                News::Done(ExportEnd::Done(Ok(message))) => {
                     workbench.mark_on_disk(photos);
                     workbench.set_status(WorkbenchStatus::Ready(message));
                 }
-                ExportEvent::Done(Err(message)) => {
+                News::Done(ExportEnd::Done(Err(message))) => {
                     workbench.set_status(WorkbenchStatus::Failed(message));
                 }
-                ExportEvent::WouldReplace(files) => {
+                News::Done(ExportEnd::WouldReplace(files)) => {
                     workbench.set_status(before);
                     return files;
                 }
-                ExportEvent::Written(_) => {}
+                News::Crashed => workbench.set_status(WorkbenchStatus::Failed(
+                    "The export stopped unexpectedly.".to_owned(),
+                )),
+                News::Progress(_) => {}
             }
         }
         Vec::new()
@@ -715,12 +629,8 @@ impl Jobs {
     /// Waits until the running export has written its files. Call it before
     /// the app quits, so the roll on disk is complete.
     pub fn finish_export(&mut self) {
-        if let Some(handle) = self
-            .export
-            .take()
-            .and_then(|mut export| export.handle.take())
-        {
-            let _ = handle.join();
+        if let Some(worker) = self.export.take().and_then(|export| export.worker) {
+            worker.wait();
         }
     }
 
@@ -1145,40 +1055,146 @@ mod tests {
 
     #[test]
     fn imported_frames_join_in_file_order() {
-        let (sender, receiver) = mpsc::channel();
-        drop(sender);
-        let mut worker = ImportWorker {
-            receiver,
-            handle: None,
+        let mut import = Import {
+            worker: None,
             cancel: Arc::new(AtomicBool::new(false)),
-            names: vec!["a".into(), "b".into(), "c".into()],
+            names: ["a", "b", "c", "d"].map(String::from).into(),
             ready: BTreeMap::new(),
             next: 0,
         };
-        worker.ready.insert(1, Err(CoreError::EmptyRoll));
+        let next = |import: &mut Import, done| import.next_frame(done).map(|(name, _)| name);
+        import.ready.insert(1, Err(CoreError::EmptyRoll));
         // The second frame waits for the first while the worker runs.
-        assert!(worker.next_frame(false).is_none());
-        worker.ready.insert(0, Err(CoreError::EmptyRoll));
-        assert_eq!(
-            worker.next_frame(false).map(|(name, _)| name),
-            Some("a".into())
-        );
-        assert_eq!(
-            worker.next_frame(false).map(|(name, _)| name),
-            Some("b".into())
-        );
-        assert_eq!(worker.next, 2);
+        assert_eq!(next(&mut import, false), None);
+        import.ready.insert(0, Err(CoreError::EmptyRoll));
+        assert_eq!(next(&mut import, false).as_deref(), Some("a"));
+        assert_eq!(next(&mut import, false).as_deref(), Some("b"));
         // After a stop leaves a gap, the frames after it still come.
-        worker.ready.insert(3, Err(CoreError::EmptyRoll));
-        assert!(worker.next_frame(false).is_none());
+        import.ready.insert(3, Err(CoreError::EmptyRoll));
+        assert_eq!(next(&mut import, false), None);
+        assert_eq!(next(&mut import, true).as_deref(), Some("d"));
+        assert_eq!(next(&mut import, true), None);
+        assert!(import.receive());
+    }
+
+    /// Work that crashes at once.
+    fn crash<T: Send + 'static, P: Send + 'static>() -> Option<Background<T, P>> {
+        let wake: Wake = Arc::new(|| {});
+        Some(Background::start("a test", &wake, |_| {
+            panic!("a crash in a test")
+        }))
+    }
+
+    #[test]
+    fn a_crashed_import_names_each_frame_that_is_missing() {
+        let wake: Wake = Arc::new(|| {});
+        let worker = Background::start("a test", &wake, |progress| {
+            progress((1, Err(CoreError::EmptyRoll)));
+            panic!("a crash in a test")
+        });
+        let mut import = Import {
+            worker: Some(worker),
+            cancel: Arc::new(AtomicBool::new(false)),
+            names: ["a", "b", "c"].map(String::from).into(),
+            ready: BTreeMap::new(),
+            next: 0,
+        };
+        while !import.receive() {
+            std::thread::yield_now();
+        }
+        let frames: Vec<_> = std::iter::from_fn(|| import.next_frame(true)).collect();
+        let names: Vec<_> = frames.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(frames.iter().all(|(_, frame)| frame.is_err()));
+        assert!(matches!(frames[1].1, Err(CoreError::EmptyRoll)));
+    }
+
+    #[test]
+    fn a_scan_that_crashes_the_decoder_is_reported_and_the_others_join() {
+        let mut rig = rig();
+        rig.folder("/roll", &["a.png", CRASHING_FILE, "z.png"]);
+        rig.jobs.open_folder(Path::new("/roll"));
+        rig.poll_until_idle();
+        assert_eq!(rig.workbench.roll().len(), 2);
         assert_eq!(
-            worker.next_frame(true).map(|(name, _)| name),
-            Some(String::new())
+            rig.status(),
+            ready("Added 2 photos. 1 file could not be opened.")
         );
-        assert_eq!(worker.next, 4);
-        assert!(worker.next_frame(true).is_none());
-        assert!(worker.receive());
-        assert!(!worker.finish());
+    }
+
+    #[test]
+    fn a_crashed_export_fails_and_the_next_one_works() {
+        let mut rig = rig();
+        rig.frames(&["image-0.png"]);
+        let id = frame_ids(&rig.workbench)[0];
+        let photo = RollItem::Single(id);
+        rig.workbench.update_edits(
+            id,
+            EditSettings {
+                invert: true,
+                ..EditSettings::default()
+            },
+        );
+        let export = |rig: &mut Rig, name: &str| {
+            let path = Path::new("/prints").join(name);
+            rig.jobs
+                .export_photo(&mut rig.workbench, photo, &path, SaveFormat::Png);
+            rig.poll_until_idle();
+        };
+        export(&mut rig, CRASHING_FILE);
+        assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
+        assert_eq!(rig.workbench.unexported_photos(), 1);
+        export(&mut rig, "frame.png");
+        assert_eq!(rig.workbench.unexported_photos(), 0);
+    }
+
+    #[test]
+    fn a_crashed_stitch_fails_and_the_batch_goes_on() {
+        let mut rig = rig();
+        panoramas(&mut rig, 2);
+        rig.jobs.stitch_all(&mut rig.workbench);
+        rig.jobs.stitch = crash();
+        rig.poll_until_idle();
+        let failed = |row: &crate::view::PanoramaRow| matches!(row.state, StitchState::Failed(_));
+        let view = rig.workbench.roll_view();
+        assert!(view
+            .panoramas
+            .iter()
+            .all(|row| { failed(row) || matches!(row.state, StitchState::Stitched) }));
+        assert!(view.panoramas.iter().any(failed));
+        assert_eq!(rig.jobs.batch_progress(), None);
+    }
+
+    #[test]
+    fn a_crashed_search_for_scans_fails_and_the_next_import_starts() {
+        let mut rig = rig();
+        rig.jobs.planners.push_back(ImportPlanner {
+            worker: crash(),
+            folder: None,
+        });
+        rig.poll_until(|rig| rig.jobs.planners.is_empty());
+        assert!(matches!(rig.status(), WorkbenchStatus::Failed(_)));
+        rig.jobs.planners.push_back(ImportPlanner {
+            worker: crash(),
+            folder: None,
+        });
+        rig.jobs.add(vec!["image-0.png".into()]);
+        rig.poll_until_idle();
+        assert_eq!(rig.workbench.roll().len(), 1);
+    }
+
+    #[test]
+    fn a_preview_that_crashes_is_not_tried_again() {
+        let mut rig = rig();
+        rig.frames(&["image-0.png"]);
+        let item = RollItem::Single(frame_ids(&rig.workbench)[0]);
+        rig.jobs.preview_decode = Some(PreviewDecode {
+            item,
+            size: 7,
+            worker: crash(),
+        });
+        rig.poll_until(|rig| rig.jobs.preview_decode.is_none());
+        assert!(rig.workbench.unreadable_previews.contains(&(item, 7)));
     }
 
     #[test]

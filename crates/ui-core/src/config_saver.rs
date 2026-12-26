@@ -1,15 +1,16 @@
 //! Saves changed settings in the background.
 
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use stitch_application::{AppConfig, ConfigStore};
+
+use crate::background::{Background, Wake};
 
 /// Writes settings on a worker thread, in the order they were changed.
 pub struct ConfigSaver {
     /// `None` when there is no place to save to.
     store: Option<Arc<dyn ConfigStore>>,
-    saving: Option<JoinHandle<()>>,
+    saving: Option<Background<()>>,
 }
 
 impl ConfigSaver {
@@ -25,21 +26,27 @@ impl ConfigSaver {
             return;
         };
         let previous = self.saving.take();
-        self.saving = Some(std::thread::spawn(move || {
-            // An older save that ends last would win.
-            if let Some(previous) = previous {
-                let _ = previous.join();
-            }
-            if let Err(error) = store.save(&config) {
-                log::warn!("cannot save the settings: {error}");
-            }
-        }));
+        // Nobody waits for the news of a save.
+        let wake: Wake = Arc::new(|| {});
+        self.saving = Some(Background::start(
+            "the save of the settings",
+            &wake,
+            move |_| {
+                // An older save that ends last would win.
+                if let Some(previous) = previous {
+                    previous.wait();
+                }
+                if let Err(error) = store.save(&config) {
+                    log::warn!("cannot save the settings: {error}");
+                }
+            },
+        ));
     }
 
     /// Waits for the last save. Call it before the app quits.
     pub fn finish(&mut self) {
         if let Some(saving) = self.saving.take() {
-            let _ = saving.join();
+            saving.wait();
         }
     }
 }
@@ -54,7 +61,8 @@ mod tests {
 
     use super::*;
 
-    /// Takes longer for the first settings than for later ones.
+    /// Takes longer for the first settings than for later ones, and crashes
+    /// for a limit of zero.
     #[derive(Default)]
     struct SlowStore(Mutex<Vec<MemoryLimit>>);
 
@@ -63,6 +71,11 @@ mod tests {
             if config.memory.limit == MemoryLimit::Fixed(1) {
                 std::thread::sleep(Duration::from_millis(30));
             }
+            assert_ne!(
+                config.memory.limit,
+                MemoryLimit::Fixed(0),
+                "a crash in a test"
+            );
             self.0.lock().unwrap().push(config.memory.limit);
             Ok(())
         }
@@ -72,14 +85,14 @@ mod tests {
     fn the_newest_settings_are_saved_last() {
         let store = Arc::new(SlowStore::default());
         let mut saver = ConfigSaver::new(Some(store.clone()));
-        let limits = [1, 2, 3].map(MemoryLimit::Fixed);
-        for limit in limits {
+        for limit in [1, 2, 0, 3].map(MemoryLimit::Fixed) {
             let mut config = AppConfig::default();
             config.memory.limit = limit;
             saver.save(config);
         }
         saver.finish();
-        assert_eq!(*store.0.lock().unwrap(), limits);
+        let saved = [1, 2, 3].map(MemoryLimit::Fixed);
+        assert_eq!(*store.0.lock().unwrap(), saved);
     }
 
     #[test]

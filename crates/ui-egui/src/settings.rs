@@ -189,6 +189,14 @@ pub(crate) fn setup_sections(ui: &mut egui::Ui, setup: &mut AgentSetup) {
     if setup.agents().is_empty() && busy {
         ui.spinner();
     }
+    if setup.crashed() {
+        ui.horizontal(|ui| {
+            ui.colored_label(ui.visuals().error_fg_color, "Could not look for agents.");
+            if ui.button("Try Again").clicked() {
+                setup.check();
+            }
+        });
+    }
     let mut chosen = None;
     for agent in setup.agents() {
         setting_group(ui, Some(agent.name), |ui| {

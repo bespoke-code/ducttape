@@ -4,14 +4,13 @@
 //! The programs of the agents can take seconds, so they run on a worker
 //! thread. The UI calls [`AgentSetup::poll`] once per frame.
 
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use stitch_application::{
     check_registration, ensure_registered, AgentRegistry, Registration, ServerCommand,
 };
 
-use crate::jobs::Wake;
+use crate::background::{Background, News, Wake};
 
 /// Looks for the agents again at each call, because the user can install one
 /// while the window is open.
@@ -36,7 +35,9 @@ pub struct AgentSetup {
     command: Result<ServerCommand, String>,
     wake: Wake,
     agents: Vec<AgentStatus>,
-    work: Option<Receiver<Vec<AgentStatus>>>,
+    work: Option<Background<Vec<AgentStatus>>>,
+    /// The last work crashed, so `agents` can be out of date.
+    crashed: bool,
 }
 
 impl AgentSetup {
@@ -48,6 +49,7 @@ impl AgentSetup {
             wake,
             agents: Vec::new(),
             work: None,
+            crashed: false,
         }
     }
 
@@ -68,6 +70,11 @@ impl AgentSetup {
         }
     }
 
+    /// True when the last work ended without a result.
+    pub fn crashed(&self) -> bool {
+        self.crashed
+    }
+
     pub fn is_busy(&self) -> bool {
         self.work.is_some()
     }
@@ -84,35 +91,34 @@ impl AgentSetup {
 
     /// Takes the result of work that ended.
     pub fn poll(&mut self) {
-        let Some(work) = &self.work else { return };
-        match work.try_recv() {
-            Ok(agents) => self.agents = agents,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => log::error!("the set-up of agents stopped"),
+        match Background::poll(&mut self.work) {
+            Some(News::Done(agents)) => self.agents = agents,
+            Some(News::Crashed) => self.crashed = true,
+            Some(News::Progress(())) | None => {}
         }
-        self.work = None;
     }
 
     fn start(&mut self, set_up: Option<&'static str>) {
         if self.is_busy() {
             return;
         }
-        let (sender, receiver) = mpsc::channel();
-        let (find, command, wake) = (self.find.clone(), self.command.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let agents = find()
-                .iter()
-                .map(|agent| AgentStatus {
-                    name: agent.name(),
-                    registration: command.as_ref().map_err(Clone::clone).and_then(|command| {
-                        registration(agent.as_ref(), command, set_up == Some(agent.name()))
-                    }),
-                })
-                .collect();
-            let _ = sender.send(agents);
-            wake();
-        });
-        self.work = Some(receiver);
+        self.crashed = false;
+        let (find, command) = (self.find.clone(), self.command.clone());
+        self.work = Some(Background::start(
+            "the set-up of agents",
+            &self.wake,
+            move |_| {
+                find()
+                    .iter()
+                    .map(|agent| AgentStatus {
+                        name: agent.name(),
+                        registration: command.as_ref().map_err(Clone::clone).and_then(|command| {
+                            registration(agent.as_ref(), command, set_up == Some(agent.name()))
+                        }),
+                    })
+                    .collect()
+            },
+        ));
     }
 }
 
@@ -256,6 +262,20 @@ mod tests {
             finish(&mut setup);
             assert_eq!(setup.agents()[2].registration, Err("failed".to_owned()));
         }
+    }
+
+    #[test]
+    fn a_crashed_set_up_shows_an_error_and_can_run_again() {
+        let (mut setup, _) = setup(Ok(command()));
+        let find = std::mem::replace(&mut setup.find, Arc::new(|| panic!("a crash in a test")));
+        setup.check();
+        finish(&mut setup);
+        assert!(setup.crashed());
+        setup.find = find;
+        setup.set_up("One");
+        finish(&mut setup);
+        assert!(!setup.crashed());
+        assert_eq!(setup.state(), SetupState::Ready);
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! Use case: load frames into a roll and export results.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
 use stitch_domain::{
-    CoreResult, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore, PhotoMetadata,
-    PreviewCache, PreviewSize, RgbaImage, SaveOptions, Scan,
+    CoreError, CoreResult, ImageLocator, ImageRepository, LoadedFrame, PanoramaStore,
+    PhotoMetadata, PreviewCache, PreviewSize, RgbaImage, SaveOptions, Scan,
 };
 
 use crate::config::{AppConfig, MemoryLimits};
@@ -98,7 +99,15 @@ impl RollService {
             let Some(locator) = locators.get(index) else {
                 break;
             };
-            deliver(index, self.load_frame(locator));
+            deliver(
+                index,
+                survive(|| self.load_frame(locator)).unwrap_or_else(|| {
+                    Err(CoreError::Decode {
+                        name: locator.display_name(),
+                        message: "the decoder stopped unexpectedly".to_owned(),
+                    })
+                }),
+            );
         };
         let workers = self.load_workers(locators);
         if workers <= 1 {
@@ -121,7 +130,7 @@ impl RollService {
         let most = self.limits.parallel_imports;
         let peak = locators
             .iter()
-            .filter_map(|locator| self.repository.estimate_load(locator))
+            .filter_map(|locator| survive(|| self.repository.estimate_load(locator))?)
             .map(|estimate| estimate.peak)
             .max()
             .unwrap_or(0);
@@ -174,13 +183,19 @@ impl RollService {
     }
 }
 
+/// Runs a decoder on one file. One that panics costs this file, not the
+/// import: then there is no result.
+fn survive<T>(decode: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(decode)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::time::Duration;
-    use stitch_domain::{CoreError, LoadEstimate, LoadedImage};
+    use stitch_domain::{LoadEstimate, LoadedImage};
 
     /// Records how many loads overlap and fails one named locator.
     #[derive(Default)]
@@ -210,7 +225,8 @@ mod tests {
             })
         }
 
-        fn estimate_load(&self, _locator: &ImageLocator) -> Option<LoadEstimate> {
+        fn estimate_load(&self, locator: &ImageLocator) -> Option<LoadEstimate> {
+            assert_ne!(locator.as_str(), "no number panics", "a crash in a test");
             self.estimate
         }
 
@@ -312,12 +328,19 @@ mod tests {
     }
 
     #[test]
-    fn one_failed_load_does_not_stop_the_others() {
-        let service = RollService::new(Arc::new(SlowRepository::default()));
-        let locators = ["0", "1", "broken", "3"].map(ImageLocator::new);
-        let results = load_all(&service, &locators);
-        assert!(matches!(results[2], Err(CoreError::NotFound(_))));
-        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 3);
-        assert_eq!(results.len(), 4);
+    fn a_load_that_fails_or_panics_does_not_stop_the_others() {
+        let locators = ["0", "no number panics", "broken", "3"].map(ImageLocator::new);
+        for parallel_imports in [1, 4] {
+            let service =
+                RollService::new(Arc::new(SlowRepository::default())).with_limits(MemoryLimits {
+                    parallel_imports,
+                    ..limits(8_000, 2_000)
+                });
+            let results = load_all(&service, &locators);
+            assert_eq!(results.len(), 4);
+            assert!(matches!(results[1], Err(CoreError::Decode { .. })));
+            assert!(matches!(results[2], Err(CoreError::NotFound(_))));
+            assert!(results[0].is_ok() && results[3].is_ok());
+        }
     }
 }

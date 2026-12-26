@@ -2,11 +2,10 @@
 //! portal on Linux, which shows the file dialog of the desktop.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use stitch_application::SCAN_EXTENSIONS;
 use stitch_domain::SaveFormat;
-use stitch_ui_core::Wake;
+use stitch_ui_core::{Background, News, Wake};
 
 const MACOS: bool = cfg!(target_os = "macos");
 
@@ -26,12 +25,14 @@ pub(crate) enum FileChoice {
     OpenFolder(PathBuf),
     SaveImage(PathBuf),
     SaveFolder(PathBuf),
+    /// The panel crashed.
+    Failed,
 }
 
 /// The panel that is open, if there is one.
 pub(crate) struct FilePanel {
     wake: Wake,
-    answer: Option<Receiver<Option<FileChoice>>>,
+    answer: Option<Background<Option<FileChoice>>>,
     /// A photo to save that waits for other work to end.
     waiting: Option<FileChoice>,
 }
@@ -58,38 +59,31 @@ impl FilePanel {
         file_name: &str,
         window: &eframe::Frame,
     ) {
-        let (sender, answer) = mpsc::channel();
-        self.answer = Some(answer);
         let mut panel = panel(mode, folder, file_name);
         if !MACOS {
             panel = panel.set_parent(window);
         }
-        let wake = self.wake.clone();
-        let ask = move || {
-            let _ = sender.send(choose(mode, panel));
-            wake();
-        };
         if MACOS {
-            ask();
+            self.waiting = choose(mode, panel);
+            (self.wake)();
         } else {
-            std::thread::spawn(ask);
+            let ask = move |_: &(dyn Fn(()) + Send + Sync)| choose(mode, panel);
+            self.answer = Some(Background::start("the file dialog", &self.wake, ask));
         }
     }
 
-    /// The choice, once the user made one. A photo to save comes only when
-    /// it `can_export`; until then the panel counts as open.
+    /// The choice, once the user made one. A photo to save and a crash, whose
+    /// message would end the work that runs, come only when no work runs:
+    /// then it `can_export`. Until then the panel counts as open.
     pub(crate) fn poll(&mut self, can_export: bool) -> Option<FileChoice> {
-        if let Some(answer) = &self.answer {
-            match answer.try_recv() {
-                Err(TryRecvError::Empty) => return None,
-                answer => {
-                    self.answer = None;
-                    self.waiting = answer.ok().flatten();
-                }
-            }
+        match Background::poll(&mut self.answer) {
+            Some(News::Done(choice)) => self.waiting = choice,
+            Some(News::Crashed) => self.waiting = Some(FileChoice::Failed),
+            Some(News::Progress(())) | None => {}
         }
-        self.waiting
-            .take_if(|choice| can_export || !matches!(choice, FileChoice::SaveImage(_)))
+        self.waiting.take_if(|choice| {
+            can_export || !matches!(choice, FileChoice::SaveImage(_) | FileChoice::Failed)
+        })
     }
 }
 
@@ -153,35 +147,57 @@ fn choose(mode: FilePanelMode, panel: rfd::FileDialog) -> Option<FileChoice> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
 
     use super::*;
 
     #[test]
     fn a_panel_is_open_until_its_answer_is_taken() {
         let mut panel = FilePanel::new(Arc::new(|| {}));
-        let mut answer = |answer: Option<Option<FileChoice>>, can_export| {
-            let (sender, receiver) = mpsc::channel();
-            panel.answer = Some(receiver);
+        let wake: Wake = Arc::new(|| {});
+        // `None` is a dialog that crashes.
+        let answer = |panel: &mut FilePanel, answer: Option<Option<FileChoice>>, can_export| {
+            let (user, dialog) = mpsc::channel::<()>();
+            panel.answer = Some(Background::start("a test", &wake, move |_| {
+                let _ = dialog.recv();
+                answer.expect("a crash in a test")
+            }));
             assert_eq!(panel.poll(can_export), None);
             assert!(panel.is_open());
-            if let Some(answer) = answer {
-                sender.send(answer).unwrap();
+            drop(user);
+            while panel.answer.is_some() && panel.waiting.is_none() {
+                if let Some(choice) = panel.poll(can_export) {
+                    return (Some(choice), panel.is_open());
+                }
+                std::thread::yield_now();
             }
-            drop(sender);
-            (panel.poll(can_export), panel.is_open())
+            (None, panel.is_open())
         };
         let folder = FileChoice::OpenFolder("/roll".into());
         let photo = FileChoice::SaveImage("/scan.jpg".into());
         assert_eq!(
-            answer(Some(Some(folder.clone())), false),
+            answer(&mut panel, Some(Some(folder.clone())), false),
             (Some(folder), false)
         );
-        assert_eq!(answer(Some(None), true), (None, false), "canceled");
-        assert_eq!(answer(None, true), (None, false), "the thread ended");
-        assert_eq!(answer(Some(Some(photo.clone())), false), (None, true));
-        assert_eq!(panel.poll(true), Some(photo), "after the other work");
-        assert!(!panel.is_open());
+        assert_eq!(
+            answer(&mut panel, Some(None), true),
+            (None, false),
+            "canceled"
+        );
+        assert_eq!(
+            answer(&mut panel, None, true),
+            (Some(FileChoice::Failed), false)
+        );
+        for (crashes, late) in [(false, photo), (true, FileChoice::Failed)] {
+            let given = (!crashes).then(|| Some(late.clone()));
+            assert_eq!(
+                answer(&mut panel, given, false),
+                (None, true),
+                "other work runs"
+            );
+            assert_eq!(panel.poll(true), Some(late));
+            assert!(!panel.is_open());
+        }
     }
 
     #[test]

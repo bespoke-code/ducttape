@@ -22,7 +22,8 @@ use stitch_domain::{
 };
 
 use crate::agent_door::{AgentDoor, Answer, Call, SharedConfig, SheetJob, ViewJob};
-use crate::jobs::{Jobs, Polled, Wake};
+use crate::background::Wake;
+use crate::jobs::{Jobs, Polled};
 use crate::view::WorkbenchStatus;
 use crate::workbench::{plural, Workbench};
 
