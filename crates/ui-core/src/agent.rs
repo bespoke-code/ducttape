@@ -16,9 +16,9 @@ use stitch_application::{
     RollReply, RollRequest, RollState, ViewRequest, Work,
 };
 use stitch_domain::{
-    CoreError, CropChange, CropSelection, EditChange, EditSettings, ImageId, MetadataChange,
-    PanoramaId, PhotoEncoder, RgbaImage, RollItem, SaveFormat, SaveOptions, DEFAULT_JPEG_QUALITY,
-    JPEG_QUALITIES, MIN_CROP_SIZE,
+    CoreError, Crop, CropChange, EditChange, EditSettings, ImageId, MetadataChange, PanoramaId,
+    PhotoEncoder, RollItem, SaveFormat, SaveOptions, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
+    MIN_CROP_SIZE,
 };
 
 use crate::agent_door::{AgentDoor, Answer, Call, SharedConfig, SheetJob, ViewJob};
@@ -531,22 +531,17 @@ impl Desk<'_> {
             }
             let size = self.workbench.photo_size(*item);
             match crop {
-                CropChange::Keep if settings.same_orientation(&old) => {}
-                CropChange::Keep => {
-                    settings.crop = size.and_then(|size| old.crop_oriented_like(&settings, size));
-                }
+                CropChange::Keep => {}
                 CropChange::Remove => settings.crop = None,
                 CropChange::To(selection) => {
                     selection.checked()?;
-                    let crop = size.and_then(|(width, height)| {
-                        let rotation = settings.rotation;
-                        selection.to_crop(RgbaImage::rotated_dimensions(width, height, rotation))
-                    });
-                    settings.crop = Some(crop.ok_or_else(|| {
-                        Refusal::Invalid(format!(
+                    let crop = Crop::new(selection, settings.orientation());
+                    if !size.is_some_and(|size| crop.is_usable(size)) {
+                        return Err(Refusal::Invalid(format!(
                             "A side of the crop is shorter than {MIN_CROP_SIZE} pixels."
-                        ))
-                    })?);
+                        )));
+                    }
+                    settings.crop = Some(crop);
                 }
             }
             changed.push(settings);
@@ -554,11 +549,7 @@ impl Desk<'_> {
         let mut adjusted = Vec::with_capacity(items.len());
         for ((photo, item), settings) in photos.iter().zip(&items).zip(changed) {
             let before = self.edits(*item);
-            self.workbench.update_photo_edits(*item, settings.clone());
-            // A new rotation turns the old crop, so a new one comes after it.
-            if let CropChange::To(_) = crop {
-                self.workbench.update_photo_edits(*item, settings);
-            }
+            self.workbench.update_photo_edits(*item, settings);
             adjusted.push(Adjusted {
                 photo: *photo,
                 before,
@@ -648,8 +639,8 @@ impl Desk<'_> {
         let settings = self.workbench.photo_edits(item);
         let crop = settings
             .crop
-            .zip(self.workbench.photo_oriented_size(item))
-            .map(|(crop, size)| CropSelection::of_crop(crop, size));
+            .zip(self.workbench.photo_size(item))
+            .map(|(crop, size)| crop.selection(size, settings.orientation()));
         PhotoEdits { settings, crop }
     }
 
@@ -766,7 +757,7 @@ mod tests {
 
     use stitch_application::StitchState;
     use stitch_application::{ContactSheet, PhotoView, RollApi, RollService};
-    use stitch_domain::CoreResult;
+    use stitch_domain::{CoreResult, CropSelection, RgbaImage};
 
     use super::*;
     use crate::fixtures::*;
@@ -1089,7 +1080,10 @@ mod tests {
         };
         for expected in [bottom, HALF] {
             window.adjust(turn.clone(), CropChange::Keep).unwrap();
-            assert_eq!(crop(&mut window), Some(expected));
+            let crop = crop(&mut window).unwrap();
+            let edges = |crop: CropSelection| [crop.left, crop.top, crop.right, crop.bottom];
+            let mut pairs = edges(crop).into_iter().zip(edges(expected));
+            assert!(pairs.all(|(a, b)| (a - b).abs() < 1e-6), "{crop:?}");
         }
         let settings = window.state(LOOK).frames[0].edits.settings.clone();
         assert_eq!(settings.rotation, 180.0);
@@ -1476,7 +1470,7 @@ mod tests {
         assert!(window.repo.saved.lock().unwrap().is_empty());
         assert!(window.workbench.is_cropping());
 
-        window.workbench.finish_crop(None);
+        window.workbench.leave_crop();
         window.state(export_to("/exports"));
         assert_eq!(window.repo.saved.lock().unwrap().len(), 2);
     }

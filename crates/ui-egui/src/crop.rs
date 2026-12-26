@@ -151,7 +151,7 @@ impl DucttapeApp {
     /// Opens crop mode, or closes it without its selection.
     pub(crate) fn toggle_crop(&mut self) {
         if self.workbench.is_cropping() {
-            self.workbench.finish_crop(None);
+            self.workbench.leave_crop();
         } else {
             self.workbench.begin_crop();
         }
@@ -179,9 +179,9 @@ impl DucttapeApp {
                     self.workbench
                         .update_current_edits(orientation::turned(edits, turn));
                 }
-                if let Some((flip, size)) = flip_buttons(ui).zip(self.workbench.oriented_size()) {
+                if let Some(flip) = flip_buttons(ui) {
                     let mut edits = self.workbench.current_edits();
-                    edits.toggle_flip(flip, size);
+                    edits.toggle_flip(flip);
                     self.workbench.update_current_edits(edits);
                 }
             });
@@ -195,7 +195,7 @@ impl DucttapeApp {
             }
             let done = prominent("Done");
             if ui.add(done).clicked() {
-                self.workbench.finish_crop(self.workbench.crop_selection());
+                self.workbench.finish_crop();
             }
         })
         .response

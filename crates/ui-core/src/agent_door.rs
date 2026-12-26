@@ -169,7 +169,7 @@ impl ViewJob {
                 .preview(self.preview_size.of(self.scan.longest_side()))?,
         };
         let scale = f64::from(source.width()) / f64::from(self.scan.width().max(1));
-        let settings = self.settings.scaled(scale);
+        let settings = self.settings;
         let mut prepared = settings.prepared(&source).into_owned();
         if let Some(region) = self.region {
             let part = region.to_part((prepared.width(), prepared.height()));

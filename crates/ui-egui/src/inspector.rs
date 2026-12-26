@@ -292,8 +292,8 @@ impl DucttapeApp {
                 }
             });
             form_row(ui, "Flip", |ui| {
-                if let Some((flip, size)) = flip_buttons(ui).zip(self.workbench.oriented_size()) {
-                    edits.toggle_flip(flip, size);
+                if let Some(flip) = flip_buttons(ui) {
+                    edits.toggle_flip(flip);
                     changed = true;
                 }
             });

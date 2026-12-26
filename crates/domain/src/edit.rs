@@ -193,6 +193,58 @@ fn spread_interval(histogram: &mut [f32; 256], low: f32, high: f32, weight: f32)
     }
 }
 
+/// How a photo lies: first the rotation, then the flips.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Orientation {
+    /// Clockwise rotation in degrees.
+    pub rotation: f32,
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
+}
+
+/// The part of a photo that stays, as the user drew it. It remembers how the
+/// photo lay then, so it keeps its content when the photo turns or mirrors,
+/// and many small turns do not wear it down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crop {
+    selection: CropSelection,
+    drawn: Orientation,
+}
+
+impl Crop {
+    /// The part that `selection` shows of a photo that lies as in `drawn`.
+    pub fn new(selection: CropSelection, drawn: Orientation) -> Self {
+        Self { selection, drawn }
+    }
+
+    /// True when both sides have at least [`MIN_CROP_SIZE`] pixels.
+    /// `photo_size` is always the size before any rotation.
+    pub fn is_usable(self, photo_size: (u32, u32)) -> bool {
+        self.selection
+            .to_crop(rotated_size(photo_size, self.drawn))
+            .is_some()
+    }
+
+    /// The crop in the photo as it lies now. It shrinks where it would leave
+    /// the turned photo.
+    pub fn selection(self, photo_size: (u32, u32), now: Orientation) -> CropSelection {
+        self.selection.oriented_like(photo_size, self.drawn, now)
+    }
+
+    /// The pixels of the photo as it lies now, at least one.
+    pub fn rect(self, photo_size: (u32, u32), now: Orientation) -> CropRect {
+        let selection = self.selection(photo_size, now);
+        let size = rotated_size(photo_size, now);
+        selection
+            .to_crop(size)
+            .unwrap_or_else(|| selection.to_part(size))
+    }
+}
+
+fn rotated_size((width, height): (u32, u32), now: Orientation) -> (u32, u32) {
+    RgbaImage::rotated_dimensions(width, height, now.rotation)
+}
+
 /// Integer crop rectangle in source-image coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CropRect {
@@ -200,21 +252,6 @@ pub struct CropRect {
     pub y: u32,
     pub width: u32,
     pub height: u32,
-}
-
-impl CropRect {
-    pub fn clamped(self, image_width: u32, image_height: u32) -> Option<Self> {
-        let x = self.x.min(image_width.saturating_sub(1));
-        let y = self.y.min(image_height.saturating_sub(1));
-        let width = self.width.min(image_width - x);
-        let height = self.height.min(image_height - y);
-        (width > 0 && height > 0).then_some(Self {
-            x,
-            y,
-            width,
-            height,
-        })
-    }
 }
 
 /// A crop as the user draws it: each edge is a fraction of the rotated
@@ -238,18 +275,6 @@ impl CropSelection {
         right: 1.0,
         bottom: 1.0,
     };
-
-    /// The selection of `crop` in a rotated photo of `size` pixels.
-    pub fn of_crop(crop: CropRect, (width, height): (u32, u32)) -> Self {
-        let width = width.max(1) as f32;
-        let height = height.max(1) as f32;
-        Self {
-            left: crop.x as f32 / width,
-            top: crop.y as f32 / height,
-            right: (crop.x + crop.width) as f32 / width,
-            bottom: (crop.y + crop.height) as f32 / height,
-        }
-    }
 
     /// An error unless the edges lie in the photo and in the right order.
     pub fn checked(self) -> CoreResult<Self> {
@@ -319,7 +344,7 @@ impl CropSelection {
 
     /// The selection after the photo gets the flips of `edits`, or loses
     /// them.
-    fn flipped_like(mut self, edits: &EditSettings) -> Self {
+    fn flipped_like(mut self, edits: Orientation) -> Self {
         if edits.flip_horizontal {
             self = self.flipped(Flip::Horizontal);
         }
@@ -332,12 +357,15 @@ impl CropSelection {
     /// The selection after the photo changes from the rotation and flips of
     /// `before` to those of `after`, so that it keeps its content.
     /// `photo_size` is the size before any rotation.
-    pub fn oriented_like(
+    fn oriented_like(
         self,
         photo_size: (u32, u32),
-        before: &EditSettings,
-        after: &EditSettings,
+        before: Orientation,
+        after: Orientation,
     ) -> Self {
+        if before == after {
+            return self;
+        }
         let mut selection = self.flipped_like(before);
         if before.rotation != after.rotation {
             selection = selection.turned(photo_size, before.rotation, after.rotation);
@@ -554,7 +582,7 @@ pub struct EditSettings {
     pub contrast: f32,
     pub levels: Levels,
     pub curves: Curves,
-    pub crop: Option<CropRect>,
+    pub crop: Option<Crop>,
     /// Clockwise rotation in degrees, applied first.
     pub rotation: f32,
     /// Mirrors the rotated photo left to right.
@@ -611,9 +639,21 @@ impl EditSettings {
 
     /// True when both settings give the same rotation and flips.
     pub fn same_orientation(&self, other: &Self) -> bool {
-        self.rotation.to_bits() == other.rotation.to_bits()
-            && self.flip_horizontal == other.flip_horizontal
-            && self.flip_vertical == other.flip_vertical
+        self.orientation() == other.orientation()
+    }
+
+    pub fn orientation(&self) -> Orientation {
+        Orientation {
+            rotation: self.rotation,
+            flip_horizontal: self.flip_horizontal,
+            flip_vertical: self.flip_vertical,
+        }
+    }
+
+    /// The pixels of the crop in the rotated and flipped photo. `photo_size`
+    /// is the size before any rotation.
+    pub fn crop_rect(&self, photo_size: (u32, u32)) -> Option<CropRect> {
+        Some(self.crop?.rect(photo_size, self.orientation()))
     }
 
     /// True when both settings give the same tone and color adjustments.
@@ -630,26 +670,6 @@ impl EditSettings {
             flip_vertical: other.flip_vertical,
             ..self
         }
-    }
-
-    /// The crop of these settings moved to the rotation and flips of `other`,
-    /// so that it keeps its content. It shrinks where it would leave the
-    /// turned photo, but is never lost. `photo_size` is the size before any
-    /// rotation.
-    pub fn crop_oriented_like(
-        &self,
-        other: &Self,
-        photo_size @ (width, height): (u32, u32),
-    ) -> Option<CropRect> {
-        let size = |edits: &Self| RgbaImage::rotated_dimensions(width, height, edits.rotation);
-        let (before, after) = (size(self), size(other));
-        let crop = self.crop?.clamped(before.0, before.1)?;
-        let selection = CropSelection::of_crop(crop, before).oriented_like(photo_size, self, other);
-        Some(
-            selection
-                .to_crop(after)
-                .unwrap_or_else(|| selection.to_part(after)),
-        )
     }
 
     /// True when exactly one flip is on. Then the viewer sees the rotation
@@ -677,41 +697,11 @@ impl EditSettings {
         };
     }
 
-    /// Mirrors the photo as the viewer sees it. The crop mirrors with it, so
-    /// it keeps the same content. `oriented_size` is the photo size after the
-    /// rotation.
-    pub fn toggle_flip(&mut self, flip: Flip, (width, height): (u32, u32)) {
-        let crop = self.crop.and_then(|crop| crop.clamped(width, height));
+    /// Mirrors the photo as the viewer sees it.
+    pub fn toggle_flip(&mut self, flip: Flip) {
         match flip {
-            Flip::Horizontal => {
-                self.flip_horizontal = !self.flip_horizontal;
-                self.crop = crop.map(|crop| CropRect {
-                    x: width - crop.x - crop.width,
-                    ..crop
-                });
-            }
-            Flip::Vertical => {
-                self.flip_vertical = !self.flip_vertical;
-                self.crop = crop.map(|crop| CropRect {
-                    y: height - crop.y - crop.height,
-                    ..crop
-                });
-            }
-        }
-    }
-
-    /// The same edits for a copy of the image scaled by `factor`, such as a
-    /// preview. Only the crop is in pixels and changes.
-    pub fn scaled(&self, factor: f64) -> Self {
-        let scale = |value: u32| (f64::from(value) * factor).round() as u32;
-        Self {
-            crop: self.crop.map(|crop| CropRect {
-                x: scale(crop.x),
-                y: scale(crop.y),
-                width: scale(crop.width).max(1),
-                height: scale(crop.height).max(1),
-            }),
-            ..self.clone()
+            Flip::Horizontal => self.flip_horizontal = !self.flip_horizontal,
+            Flip::Vertical => self.flip_vertical = !self.flip_vertical,
         }
     }
 
@@ -787,7 +777,7 @@ impl EditSettings {
     pub fn prepared<'a>(&self, image: &'a RgbaImage) -> Cow<'a, RgbaImage> {
         let rotated = self.rotated(image);
         let (width, height) = (rotated.width(), rotated.height());
-        let Some(crop) = self.crop.and_then(|crop| crop.clamped(width, height)) else {
+        let Some(crop) = self.crop_rect((image.width(), image.height())) else {
             return match rotated {
                 Cow::Borrowed(image) => self.oriented(image),
                 Cow::Owned(mut image) => {
@@ -1465,16 +1455,39 @@ mod tests {
         );
     }
 
+    fn lying(rotation: f32, flip_horizontal: bool, flip_vertical: bool) -> Orientation {
+        Orientation {
+            rotation,
+            flip_horizontal,
+            flip_vertical,
+        }
+    }
+
+    /// A crop to the pixels `[x, y, width, height]` of a photo that lies as
+    /// in `drawn`.
+    fn crop_of(
+        [x, y, width, height]: [u32; 4],
+        photo_size: (u32, u32),
+        drawn: Orientation,
+    ) -> Crop {
+        let (across, down) = rotated_size(photo_size, drawn);
+        let part = |pixels: u32, side: u32| pixels as f32 / side as f32;
+        Crop::new(
+            CropSelection {
+                left: part(x, across),
+                top: part(y, down),
+                right: part(x + width, across),
+                bottom: part(y + height, down),
+            },
+            drawn,
+        )
+    }
+
     #[test]
     fn crop_limits_the_output() {
         let image = RgbaImage::from_fn(10, 10, |_, _| [10, 20, 30, 255]);
         let settings = EditSettings {
-            crop: Some(CropRect {
-                x: 2,
-                y: 3,
-                width: 4,
-                height: 5,
-            }),
+            crop: Some(crop_of([2, 3, 4, 5], (10, 10), Orientation::default())),
             ..EditSettings::default()
         };
         let developed = settings.develop(&image);
@@ -1492,12 +1505,7 @@ mod tests {
         });
         let settings = EditSettings {
             rotation: 90.0,
-            crop: Some(CropRect {
-                x: 0,
-                y: 1,
-                width: 1,
-                height: 1,
-            }),
+            crop: Some(crop_of([0, 1, 1, 1], (2, 1), lying(90.0, false, false))),
             ..EditSettings::default()
         };
         let developed = settings.develop(&image);
@@ -1552,12 +1560,7 @@ mod tests {
             rotation: 90.0,
             flip_horizontal: true,
             flip_vertical: true,
-            crop: Some(CropRect {
-                x: 0,
-                y: 0,
-                width: 2,
-                height: 2,
-            }),
+            crop: Some(crop_of([0, 0, 2, 2], (3, 2), lying(90.0, true, true))),
             invert: true,
             ..EditSettings::default()
         };
@@ -1571,21 +1574,16 @@ mod tests {
         let frame = RgbaImage::from_fn(40, 30, |x, y| [x as u8, y as u8, 0, 255]);
         let mut settings = EditSettings {
             rotation: 90.0,
-            crop: Some(CropRect {
-                x: 2,
-                y: 5,
-                width: 10,
-                height: 8,
-            }),
+            crop: Some(crop_of([2, 5, 10, 8], (40, 30), lying(90.0, false, false))),
             ..EditSettings::default()
         };
         let mut expected = settings.develop(&frame);
-        settings.toggle_flip(Flip::Horizontal, (30, 40));
-        assert_eq!(settings.crop.unwrap().x, 18);
+        settings.toggle_flip(Flip::Horizontal);
+        assert_eq!(settings.crop_rect((40, 30)).unwrap().x, 18);
         expected.flip_horizontal();
         assert_eq!(settings.develop(&frame), expected);
-        settings.toggle_flip(Flip::Vertical, (30, 40));
-        assert_eq!(settings.crop.unwrap().y, 27);
+        settings.toggle_flip(Flip::Vertical);
+        assert_eq!(settings.crop_rect((40, 30)).unwrap().y, 27);
         expected.flip_vertical();
         assert_eq!(settings.develop(&frame), expected);
         assert!(!EditSettings::default().same_orientation(&settings));
@@ -1611,12 +1609,7 @@ mod tests {
             ..EditSettings::default()
         };
         let cropped = EditSettings {
-            crop: Some(CropRect {
-                x: 2,
-                y: 5,
-                width: 10,
-                height: 9,
-            }),
+            crop: Some(crop_of([2, 5, 10, 9], (40, 30), lying(90.0, true, false))),
             ..orientation(90.0, true, false)
         };
         for rotation in [0.0, 90.0, 180.0, 270.0] {
@@ -1624,34 +1617,53 @@ mod tests {
                 [(false, false), (true, false), (false, true), (true, true)]
             {
                 let mut turned = orientation(rotation, horizontal, vertical);
-                turned.crop = cropped.crop_oriented_like(&turned, (40, 30));
+                turned.crop = cropped.crop;
                 assert_eq!(colors(&turned), colors(&cropped), "{turned:?}");
             }
         }
-        let uncropped = EditSettings::default();
-        assert_eq!(uncropped.crop_oriented_like(&cropped, (40, 30)), None);
     }
 
     #[test]
     fn a_small_crop_survives_a_turn() {
         // Smaller than a crop the user can draw.
-        let corner = EditSettings {
-            crop: Some(CropRect {
-                x: 0,
-                y: 0,
-                width: 4,
-                height: 4,
-            }),
-            ..EditSettings::default()
-        };
-        let turned = EditSettings {
-            rotation: 30.0,
-            ..EditSettings::default()
-        };
-        let crop = corner.crop_oriented_like(&turned, (40, 30)).unwrap();
+        let corner = crop_of([0, 0, 4, 4], (40, 30), Orientation::default());
+        assert!(!corner.is_usable((40, 30)));
+        let crop = corner.rect((40, 30), lying(30.0, false, false));
         assert!(
             (1..=5).contains(&crop.width) && (1..=5).contains(&crop.height),
             "{crop:?}"
+        );
+    }
+
+    #[test]
+    fn a_crop_turns_from_where_it_was_drawn() {
+        // As wide as the photo, so every small turn makes it smaller.
+        let crop = crop_of([0, 0, 2400, 2000], (3000, 2000), Orientation::default());
+        let drawn = crop.rect((3000, 2000), Orientation::default());
+        let turned = crop.rect((3000, 2000), lying(5.0, false, false));
+        assert!(turned.width < drawn.width, "{turned:?}");
+        for degrees in [180.0, 0.0] {
+            let back = crop.rect((3000, 2000), lying(degrees, false, false));
+            assert_eq!((back.width, back.height), (2400, 2000));
+        }
+    }
+
+    #[test]
+    fn a_crop_keeps_the_same_part_of_a_preview() {
+        let crop = crop_of(
+            [1000, 500, 1500, 1000],
+            (3000, 2000),
+            lying(0.0, true, false),
+        );
+        let preview = crop.rect((300, 200), lying(0.0, false, true));
+        assert_eq!(
+            preview,
+            CropRect {
+                x: 50,
+                y: 50,
+                width: 150,
+                height: 100,
+            }
         );
     }
 
@@ -1664,12 +1676,7 @@ mod tests {
             ..EditSettings::default()
         };
         let geometry = EditSettings {
-            crop: Some(CropRect {
-                x: 1,
-                y: 2,
-                width: 30,
-                height: 20,
-            }),
+            crop: Some(crop_of([1, 2, 30, 20], (10, 10), Orientation::default())),
             rotation: 90.0,
             flip_horizontal: true,
             flip_vertical: true,
@@ -1688,11 +1695,11 @@ mod tests {
             ..EditSettings::default()
         };
         assert_eq!(settings.view_rotation(), 10.0);
-        settings.toggle_flip(Flip::Horizontal, (10, 10));
+        settings.toggle_flip(Flip::Horizontal);
         assert_eq!(settings.view_rotation(), 350.0);
         settings.set_view_rotation(5.0);
         assert_eq!(settings.rotation, 355.0);
-        settings.toggle_flip(Flip::Vertical, (10, 10));
+        settings.toggle_flip(Flip::Vertical);
         assert_eq!(settings.view_rotation(), 355.0);
         assert!(settings.same_tones(&EditSettings::default()));
         assert!(!settings.orientation_is_identity());
@@ -2133,8 +2140,7 @@ mod crop_selection_tests {
             width: 400,
             height: 300,
         };
-        let part = CropSelection::of_crop(crop, (1000, 600));
-        assert_near(part, selection(0.1, 0.083333336, 0.5, 0.5833333));
+        let part = selection(0.1, 0.083333336, 0.5, 0.5833333);
         assert_eq!(part.to_crop((1000, 600)), Some(crop));
         assert_eq!(
             selection(0.1, 0.2, 0.4, 0.9).to_crop((1001, 333)),
@@ -2144,18 +2150,6 @@ mod crop_selection_tests {
                 width: 300,
                 height: 233,
             })
-        );
-        assert_near(
-            CropSelection::of_crop(
-                CropRect {
-                    x: 0,
-                    y: 0,
-                    width: 3,
-                    height: 3,
-                },
-                (0, 0),
-            ),
-            selection(0.0, 0.0, 3.0, 3.0),
         );
     }
 

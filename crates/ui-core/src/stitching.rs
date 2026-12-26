@@ -567,12 +567,11 @@ mod tests {
             id,
             EditSettings {
                 invert: true,
-                crop: Some(stitch_domain::CropRect {
-                    x: 1,
-                    y: 1,
-                    width: 4,
-                    height: 4,
-                }),
+                crop: Some(crop_of(
+                    [1, 1, 4, 4],
+                    (8, 8),
+                    stitch_domain::Orientation::default(),
+                )),
                 ..EditSettings::default()
             },
         );
@@ -588,12 +587,11 @@ mod tests {
 
         workbench.update_current_edits(EditSettings {
             invert: true,
-            crop: Some(stitch_domain::CropRect {
-                x: 2,
-                y: 2,
-                width: 4,
-                height: 4,
-            }),
+            crop: Some(crop_of(
+                [2, 2, 4, 4],
+                (8, 8),
+                stitch_domain::Orientation::default(),
+            )),
             ..EditSettings::default()
         });
         stitch(&mut workbench, result(8, 8));
@@ -892,12 +890,11 @@ mod tests {
         // The crop does not fit the panorama with one more frame.
         let cropped = EditSettings {
             exposure: 0.5,
-            crop: Some(stitch_domain::CropRect {
-                x: 1,
-                y: 1,
-                width: 4,
-                height: 4,
-            }),
+            crop: Some(crop_of(
+                [1, 1, 4, 4],
+                (8, 8),
+                stitch_domain::Orientation::default(),
+            )),
             ..EditSettings::default()
         };
         workbench.update_photo_edits(id, cropped);

@@ -104,9 +104,8 @@ mod tests {
         let repo = repo_with(1);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 1);
-        let closings: [fn(&mut Workbench); 2] = [Workbench::cancel_crop, |workbench| {
-            workbench.finish_crop(None)
-        }];
+        let closings: [fn(&mut Workbench); 2] =
+            [Workbench::cancel_crop, |workbench| workbench.leave_crop()];
         for close in closings {
             workbench.begin_crop();
             turn_to(&mut workbench, 90.0);
