@@ -10,7 +10,6 @@ use stitch_domain::{CoreError, CoreResult};
 /// Bundle identifier of the macOS app, also the settings folder name there.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const BUNDLE_ID: &str = "com.bespoke-code.ducttape";
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) const APP_NAME: &str = "ducttape";
 
 /// The folder that the platform gives to the settings of this app.

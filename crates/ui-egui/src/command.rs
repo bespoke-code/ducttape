@@ -35,10 +35,11 @@ pub(crate) enum Command {
     ZoomIn,
     ZoomOut,
     ZoomToFit,
+    ReportProblem,
 }
 
 impl Command {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::NewRoll,
         Self::AddImages,
         Self::OpenFolder,
@@ -62,6 +63,7 @@ impl Command {
         Self::ZoomIn,
         Self::ZoomOut,
         Self::ZoomToFit,
+        Self::ReportProblem,
     ];
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -90,6 +92,7 @@ impl Command {
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
             Self::ZoomToFit => "zoom-to-fit",
+            Self::ReportProblem => "report-problem",
         }
     }
 
@@ -125,6 +128,7 @@ impl Command {
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::ZoomToFit => "Zoom to Fit",
+            Self::ReportProblem => "Report a Problem…",
         }
     }
 
@@ -156,7 +160,7 @@ impl Command {
             Self::ZoomIn => (plain, Key::Equals),
             Self::ZoomOut => (plain, Key::Minus),
             Self::ZoomToFit => (plain, Key::Num9),
-            Self::ShowOriginal | Self::ShowPanorama => return None,
+            Self::ShowOriginal | Self::ShowPanorama | Self::ReportProblem => return None,
         })
     }
 
@@ -241,7 +245,8 @@ impl DucttapeApp {
             | Command::ZoomOut
             | Command::ZoomToFit
             | Command::ToggleSidebar
-            | Command::ToggleInspector => true,
+            | Command::ToggleInspector
+            | Command::ReportProblem => true,
             Command::Undo => self.history_is_free() && workbench.can_undo(),
             Command::Redo => self.history_is_free() && workbench.can_redo(),
             Command::NewPanorama => workbench.can_group(&self.sidebar.selection),
@@ -330,6 +335,7 @@ impl DucttapeApp {
                 self.preview.zoom = 1.0;
                 self.preview.pan = egui::Vec2::ZERO;
             }
+            Command::ReportProblem => (self.report_problem)(),
         }
     }
 

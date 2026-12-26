@@ -3,6 +3,7 @@
 //! an agent to the window that is open.
 
 mod mcp;
+mod problem_report;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -16,7 +17,10 @@ use stitch_imaging::{
     physical_memory, release_free_memory, BilinearCompositor, CacheDir, FileImageRepository,
     JpegPictures,
 };
-use stitch_storage::{this_program, AgentSocket, ConfigFile, PanoramaFiles, SystemFonts};
+use stitch_storage::{
+    open_page, system_name, this_program, AgentSocket, ConfigFile, LogFile, PanoramaFiles,
+    SystemFonts,
+};
 use stitch_ui_core::{agent_channel, AgentSetup, Wake};
 use stitch_ui_egui::{DucttapeApp, Fonts, Services, Settings};
 use stitch_vision::{PatchAligner, RansacHomographyEstimator, RatioMatcher, SiftExtractor};
@@ -48,16 +52,44 @@ fn in_app_bundle(program: &Path) -> bool {
         .is_some_and(|folder| folder.ends_with("Contents/MacOS"))
 }
 
-fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+/// What the log has: all of ducttape and the graphics card, and only the
+/// warnings of other libraries. Some of them write about the user.
+const LOG_FILTER: &str = "warn,ducttape=info,stitch=info,egui_wgpu=info";
 
+/// Logs to `file` too, and what made the app or one of its workers panic. An
+/// agent starts `ducttape mcp` often, so that has no file.
+fn start_log(file: Option<LogFile>) {
+    let defaults = env_logger::Env::default().default_filter_or(LOG_FILTER);
+    let mut log = env_logger::Builder::from_env(defaults);
+    if let Some(file) = file {
+        log.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    log.init();
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        log::error!("{panic}");
+        print(panic);
+    }));
+}
+
+fn main() -> ExitCode {
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let agent_socket = AgentSocket::locate();
     if let [first, rest @ ..] = arguments.as_slice() {
         if first == "mcp" {
+            start_log(None);
             return mcp::run(rest, agent_socket);
         }
     }
+    let log_file = LogFile::create();
+    let no_log = log_file.as_ref().err().map(ToString::to_string);
+    start_log(log_file.ok());
+    if let Some(error) = no_log {
+        log::warn!("cannot write a log file: {error}");
+    }
+    let system = system_name();
+    log::info!("ducttape {} on {system}", env!("CARGO_PKG_VERSION"));
+    let report_form = problem_report::address(&system);
     let initial_paths: Vec<std::path::PathBuf> = arguments.into_iter().map(Into::into).collect();
 
     // Held until the app exits; dropping it removes the cache directory.
@@ -181,6 +213,7 @@ fn main() -> ExitCode {
                     roll: roll_service,
                     stitch: stitch_service,
                     home: std::env::home_dir(),
+                    report_problem: Arc::new(move || open_page(&report_form)),
                     release_memory: Arc::new(release_free_memory),
                     agent,
                     agent_setup,

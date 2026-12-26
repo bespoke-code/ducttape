@@ -34,6 +34,8 @@ pub struct Services {
     pub stitch: StitchService,
     /// The home folder of the user.
     pub home: Option<PathBuf>,
+    /// Opens the form for a report of a problem.
+    pub report_problem: Wake,
     /// Gives freed image memory back to the system. Runs on the UI thread.
     pub release_memory: Wake,
     pub agent: Agent,
@@ -46,6 +48,7 @@ pub struct DucttapeApp {
     pub(crate) jobs: Jobs,
     pub(crate) agent: Agent,
     pub(crate) agent_setup: AgentSetup,
+    pub(crate) report_problem: Wake,
     pub(crate) file_panel: FilePanel,
     requested_panel: Option<FilePanelMode>,
     /// The photo that the save panel is open for.
@@ -299,6 +302,7 @@ impl DucttapeApp {
             roll,
             stitch,
             home,
+            report_problem,
             release_memory,
             agent,
             agent_setup,
@@ -328,6 +332,7 @@ impl DucttapeApp {
             jobs,
             agent,
             agent_setup,
+            report_problem,
             file_panel: FilePanel::new(wake),
             requested_panel: None,
             photo_to_export: None,

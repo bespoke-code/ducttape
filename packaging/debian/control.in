@@ -4,7 +4,7 @@ Section: graphics
 Priority: optional
 Architecture: @ARCH@
 Maintainer: Andrej Georgievski <6819247+bespoke-code@users.noreply.github.com>
-Depends: libc6 (>= @LIBC@), libgcc-s1, libx11-6, libxcursor1, libxrandr2, libxi6, libxinerama1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libvulkan1, libfontconfig1, libdbus-1-3, xdg-desktop-portal, xdg-desktop-portal-gtk
+Depends: libc6 (>= @LIBC@), libgcc-s1, libx11-6, libxcursor1, libxrandr2, libxi6, libxinerama1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libvulkan1, libfontconfig1, libdbus-1-3, xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-utils
 Recommends: mesa-vulkan-drivers, libgl1-mesa-dri
 Description: Stitch and invert film scans
  ducttape turns overlapping digital-camera scans of film negatives
