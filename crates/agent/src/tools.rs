@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
+use stitch_application::orientation::MAX_STRAIGHTENING;
 use stitch_application::{Rendition, RollRequest, ViewRequest};
 use stitch_domain::{
     ChannelLevelsChange, CropChange, CurvesChange, EditChange, MetadataChange, SaveFormat,
@@ -32,6 +33,9 @@ Crop the film border first, because it changes the tone range.
 points on the diagonal. The gamma of the levels also lifts the shadows, which looks like haze.
 - Photos that are upside down need rotate_right: 2. If text in a photo reads mirrored, the film \
 was scanned from the wrong side: use one flip.
+- Scans and stitched panoramas are often tilted by a few degrees. Before you crop, always look at \
+the uncropped photo for tilt, and use straighten in adjust. Do not cut a bigger border away to hide \
+a tilt, because that loses picture. Straighten first, view the uncropped photo again, then crop.
 - Stitching joins whole scans. Film borders that overlap the next frame can show as dark lines in \
 the panorama. These tools cannot remove them, so tell the user.
 - The film base and the arrangement of frames by hand are for the user. If a panorama does not \
@@ -215,7 +219,20 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "rotate_right": turns("clockwise"),
                 "flip_horizontal": flag("true mirrors the photo left to right, false shows it without this flip. true twice is still one flip."),
                 "flip_vertical": flag("true mirrors the photo top to bottom, false shows it without this flip. true twice is still one flip."),
-                "crop": area("The part to keep, in shares of the uncropped photo from 0 to 1, after rotation and flips. Replaces the crop."),
+                "straighten": number(&format!(
+                    "Fine rotation in degrees, {}, in steps as small as 0.1. More than 0 turns the \
+                     photo clockwise in the crop, as it shows after turns and flips. That is the \
+                     same as a crop rectangle turned counterclockwise. Use it for each photo whose \
+                     film frame, or horizon if the frame does not show, is not level. To find the \
+                     angle, measure an edge of the film frame in the uncropped picture, in pixels: \
+                     if its right end is d lower than its left end over a width of w, give \
+                     -57.3 * d / w. If the right end is higher, the value is more than 0. The value \
+                     replaces the straighten that the edits show, so add the angle that you still \
+                     measure to it. 0 undoes it. A crop turns with the photo and can get smaller. \
+                     Without a crop, the photo gets empty corners, so give a crop inside them.",
+                    span(&(-MAX_STRAIGHTENING..=MAX_STRAIGHTENING))
+                )),
+                "crop": area("The part to keep, in shares of the uncropped photo from 0 to 1, after rotation, flips and straighten. Straighten a tilted photo first. Replaces the crop."),
                 "remove_crop": flag("Shows the whole photo again."),
             }),
             &["photos"],
@@ -340,6 +357,7 @@ pub(crate) fn request(tool: &str, arguments: Value) -> Parsed<RollRequest> {
         "adjust" => RollRequest::Adjust {
             photos: given.photos("photos")?,
             change: edit_change(&mut given)?,
+            straightening: given.number("straighten")?,
             crop: match (given.area("crop")?, given.flag("remove_crop")?) {
                 (Some(_), Some(true)) => {
                     return Err("give crop or remove_crop, not both".to_owned())
@@ -479,6 +497,7 @@ mod tests {
             "rotate_left": 1,
             "flip_horizontal": true,
             "flip_vertical": false,
+            "straighten": -1.5,
             "levels": {"blue": {"black": 0.5}},
             "curves": {"red": [], "gray": [[0, 0.25], [1, 1]]},
             "crop": {"left": 0, "top": 0.25, "right": 1, "bottom": 0.75},
@@ -508,6 +527,7 @@ mod tests {
             Ok(RollRequest::Adjust {
                 photos: vec![PhotoRef::Frame(3), PhotoRef::Panorama(7)],
                 change,
+                straightening: Some(-1.5),
                 crop: CropChange::To(CropSelection {
                     left: 0.0,
                     top: 0.25,
@@ -545,6 +565,10 @@ mod tests {
             (
                 "adjust",
                 json!({"photos": [{"frame": 1}], "rotate_right": 0.5}),
+            ),
+            (
+                "adjust",
+                json!({"photos": [{"frame": 1}], "straighten": "1.5"}),
             ),
             (
                 "adjust",

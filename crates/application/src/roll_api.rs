@@ -72,6 +72,9 @@ pub enum RollRequest {
     Adjust {
         photos: Vec<PhotoRef>,
         change: EditChange,
+        /// Degrees clockwise from the nearest quarter turn, as the viewer
+        /// sees the photo after the turns and flips of `change`.
+        straightening: Option<f32>,
         crop: CropChange,
     },
     Describe {
