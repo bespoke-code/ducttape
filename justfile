@@ -162,7 +162,7 @@ run:
 # Full release pipeline: deterministic checks and host installers.
 release: fmt-check lint test package
 
-# Create the installers and archives for the host in dist/.
+# Create the installers for the host in dist/.
 package:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -191,8 +191,7 @@ package:
             exit 1
             ;;
     esac
-    just package-portable
-    rm -rf dist/deb dist/arch dist/portable dist/macos
+    rm -rf dist/deb dist/arch dist/macos
     just checksums
 
 # The desktop shows `ducttape`; the other appearances sit next to it under
@@ -263,7 +262,7 @@ package-arch:
     ( cd "$work" && PKGEXT=.pkg.tar.xz makepkg --force --nodeps --noconfirm )
     cp "$work"/ducttape-${version}-1-${arch}.pkg.tar.* dist/
 
-# Build a macOS application bundle, installer package, disk image and zip archive.
+# Build a macOS application bundle, installer package and disk image.
 package-macos:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -298,28 +297,6 @@ package-macos:
     cp -R "$app" "$staging/"
     ln -s /Applications "$staging/Applications"
     hdiutil create -volname "ducttape" -srcfolder "$staging" -ov -format UDZO "dist/ducttape-${version}-macos-${arch}.dmg"
-    ditto -c -k --keepParent "$app" "dist/ducttape-${version}-macos-${arch}.zip"
-
-# Build a portable archive with the raw binary.
-package-portable:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    umask 022
-    just build
-    version="{{ version }}"
-    case "$(uname -s)" in
-        Darwin) os="macos" ;;
-        Linux) os="linux" ;;
-        *) os="$(uname -s | tr '[:upper:]' '[:lower:]')" ;;
-    esac
-    arch="$(uname -m)"
-    name="ducttape-${version}-${os}-${arch}"
-    stage="dist/portable/$name"
-    rm -rf "$stage"
-    mkdir -p "$stage"
-    cp target/release/ducttape "$stage/"
-    cp README.md LICENSE.md "$stage/"
-    tar -C "$stage" -czf "dist/$name.tar.gz" .
 
 # Write SHA256SUMS for every release artifact in dist/.
 checksums:
@@ -469,8 +446,8 @@ uninstall prefix="":
 
 # Remove generated release artifacts. Other files in dist/ stay.
 clean-dist:
-    rm -rf dist/deb dist/arch dist/portable dist/macos
-    rm -f dist/ducttape-*.{pkg,dmg,zip,tar.gz} dist/ducttape-*.pkg.tar.* dist/ducttape_*.deb dist/SHA256SUMS
+    rm -rf dist/deb dist/arch dist/macos
+    rm -f dist/ducttape-*.{pkg,dmg} dist/ducttape-*.pkg.tar.* dist/ducttape_*.deb dist/SHA256SUMS
     rmdir dist 2>/dev/null || true
 
 # Full local pipeline.
