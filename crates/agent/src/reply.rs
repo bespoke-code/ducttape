@@ -1,6 +1,7 @@
 //! What an agent reads back: a [`RollReply`] as the content of a tool result.
 
 use serde_json::{json, Map, Value};
+use stitch_application::orientation::straightening;
 use stitch_application::{
     Adjusted, FrameState, PanoramaState, PhotoEdits, PhotoRef, PhotoView, Picture, Refusal,
     RollReply, RollState, StitchState, Work,
@@ -159,7 +160,8 @@ fn photo_ref(photo: PhotoRef) -> Value {
 }
 
 /// The edits under the names that `adjust` takes. Only `rotation` differs: it
-/// is the sum of all turns, in degrees clockwise as the viewer sees it.
+/// is the sum of all turns and of `straighten`, in degrees clockwise as the
+/// viewer sees it.
 fn edits(edits: &PhotoEdits) -> Value {
     let settings = &edits.settings;
     let levels = &settings.levels;
@@ -181,6 +183,7 @@ fn edits(edits: &PhotoEdits) -> Value {
             "gray": curve(&settings.curves.gray),
         },
         "rotation": rounded(settings.view_rotation()),
+        "straighten": rounded(straightening(settings) as f32),
         "flip_horizontal": settings.flip_horizontal,
         "flip_vertical": settings.flip_vertical,
         "crop": edits.crop.map(area),
@@ -294,7 +297,7 @@ mod tests {
                 settings: EditSettings {
                     invert,
                     exposure: if invert { 0.1 } else { 0.0 },
-                    rotation: if invert { 180.0 } else { 0.0 },
+                    rotation: if invert { 178.5 } else { 0.0 },
                     flip_horizontal: invert,
                     ..EditSettings::default()
                 },
@@ -326,7 +329,8 @@ mod tests {
             json!({"frame": 1, "file": "1.tif", "size": [60, 40]})
         );
         assert_eq!(value["frames"][1]["edits"]["exposure"], json!(0.1));
-        assert_eq!(value["frames"][1]["edits"]["rotation"], json!(180.0));
+        assert_eq!(value["frames"][1]["edits"]["rotation"], json!(181.5));
+        assert_eq!(value["frames"][1]["edits"]["straighten"], json!(1.5));
         assert_eq!(value["frames"][1]["edits"]["flip_horizontal"], json!(true));
         assert_eq!(value["frames"][1]["edits"]["flip_vertical"], json!(false));
         assert_eq!(value["panoramas"][0]["state"], "failed");

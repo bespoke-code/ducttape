@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use stitch_application::orientation::{straightened, MAX_STRAIGHTENING};
 use stitch_application::{
     Adjusted, AgentConfig, FrameState, PanoramaState, PhotoEdits, PhotoRef, Refusal, Rendition,
     RollReply, RollRequest, RollState, ViewRequest, Work,
@@ -255,8 +256,9 @@ impl Desk<'_> {
             RollRequest::Adjust {
                 photos,
                 change,
+                straightening,
                 crop,
-            } => return self.adjust(&photos, &change, crop),
+            } => return self.adjust(&photos, &change, straightening, crop),
             RollRequest::Describe { photos, change } => self.describe(&photos, &change)?,
             // Everything below changes the roll itself.
             _ if self.agent.question.is_some() || !self.jobs.is_idle(self.workbench) => {
@@ -513,13 +515,23 @@ impl Desk<'_> {
         &mut self,
         photos: &[PhotoRef],
         change: &EditChange,
+        straightening: Option<f32>,
         crop: CropChange,
     ) -> Result<Answer, Refusal> {
+        let most = MAX_STRAIGHTENING as f32;
+        if let Some(degrees) = straightening.filter(|degrees| !(-most..=most).contains(degrees)) {
+            return Err(Refusal::Invalid(format!(
+                "straighten {degrees} is not between -{most} and {most}."
+            )));
+        }
         let items = self.photos(photos)?;
         let mut changed = Vec::with_capacity(items.len());
         for item in &items {
             let old = self.workbench.photo_edits(*item);
             let mut settings = change.apply(&old)?;
+            if let Some(degrees) = straightening {
+                settings = straightened(settings, f64::from(degrees));
+            }
             let size = self.workbench.photo_size(*item);
             match crop {
                 CropChange::Keep if settings.same_orientation(&old) => {}
@@ -886,6 +898,21 @@ mod tests {
             self.call(RollRequest::Adjust {
                 photos: vec![PhotoRef::Frame(1), PhotoRef::Frame(2)],
                 change,
+                straightening: None,
+                crop,
+            })
+        }
+
+        fn straighten(
+            &mut self,
+            degrees: f32,
+            change: EditChange,
+            crop: CropChange,
+        ) -> Result<RollReply, Refusal> {
+            self.call(RollRequest::Adjust {
+                photos: vec![PhotoRef::Frame(1), PhotoRef::Frame(2)],
+                change,
+                straightening: Some(degrees),
                 crop,
             })
         }
@@ -1089,6 +1116,66 @@ mod tests {
         window.adjust(turn, CropChange::To(HALF)).unwrap();
         // The scan is 40×30, so 30×40 after the turn.
         assert_eq!(window.view(view(PhotoRef::Frame(1))).size, (15, 40));
+    }
+
+    #[test]
+    fn straightening_is_measured_from_the_turned_and_flipped_photo() {
+        let mut window = window(2);
+        let turn = EditChange {
+            quarter_turns: 2,
+            flip_horizontal: Some(true),
+            ..EditChange::default()
+        };
+        let rotation = |window: &mut Window| {
+            let state = window.state(LOOK);
+            state.frames[0].edits.settings.view_rotation()
+        };
+        window.straighten(1.5, turn, CropChange::Keep).unwrap();
+        assert_eq!(rotation(&mut window), 181.5);
+        // The same angle again does not add up, and 0 undoes it.
+        for (degrees, expected) in [(1.5, 181.5), (-2.0, 178.0), (0.0, 180.0)] {
+            window
+                .straighten(degrees, EditChange::default(), CropChange::Keep)
+                .unwrap();
+            assert_eq!(rotation(&mut window), expected);
+        }
+    }
+
+    #[test]
+    fn straightening_turns_the_crop_that_is_there_and_takes_a_new_one() {
+        let mut window = window(2);
+        let crop = |window: &mut Window| window.state(LOOK).frames[0].edits.crop;
+        window
+            .adjust(EditChange::default(), CropChange::To(HALF))
+            .unwrap();
+        window
+            .straighten(5.0, EditChange::default(), CropChange::Keep)
+            .unwrap();
+        let turned = crop(&mut window).unwrap();
+        assert!(turned.left > 0.0 && turned.top > 0.0, "{turned:?}");
+
+        window
+            .straighten(-5.0, EditChange::default(), CropChange::To(HALF))
+            .unwrap();
+        let (width, height) = RgbaImage::rotated_dimensions(40, 30, -5.0);
+        let size = window.view(view(PhotoRef::Frame(1))).size;
+        assert_eq!(size.1, height);
+        assert!(size.0.abs_diff(width / 2) <= 1, "{size:?}");
+    }
+
+    #[test]
+    fn straightening_past_its_range_changes_no_photo() {
+        let mut window = window(2);
+        for degrees in [45.0, -45.0, f32::NAN] {
+            let reply = window.straighten(degrees, EditChange::default(), CropChange::Keep);
+            assert!(matches!(reply, Err(Refusal::Invalid(_))), "{degrees}");
+        }
+        assert_eq!(window.state(LOOK).frames[0].edits, PhotoEdits::default());
+        let most = MAX_STRAIGHTENING as f32;
+        for degrees in [most, -most] {
+            let reply = window.straighten(degrees, EditChange::default(), CropChange::Keep);
+            assert!(reply.is_ok(), "{degrees}");
+        }
     }
 
     #[test]
