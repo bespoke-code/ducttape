@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use stitch_domain::{
-    fit_preview, sample_color, CropRect, EditSettings, Histogram, PreviewSize, RgbaImage, RollItem,
+    fit_preview, sample_color, Crop, EditSettings, Histogram, PreviewSize, RgbaImage, RollItem,
     Scan, TonePoint,
 };
 
@@ -56,7 +56,7 @@ struct PreparedPreviewCache {
     source: Arc<RgbaImage>,
     /// The edits that made `image`. Only rotation and flips count.
     orientation: EditSettings,
-    crop: Option<CropRect>,
+    crop: Option<Crop>,
     image: Arc<RgbaImage>,
 }
 
@@ -104,21 +104,6 @@ impl Workbench {
     pub fn suggest_film_base(&self, photo: RollItem) -> Option<[u8; 3]> {
         let preview = self.unedited_preview(photo)?;
         Some(stitch_domain::suggest_film_base(&preview.image))
-    }
-
-    /// Full pixel size of a photo after the rotation, the space its crop is
-    /// in.
-    pub fn photo_oriented_size(&self, photo: RollItem) -> Option<(u32, u32)> {
-        let (width, height) = self.unedited_photo(photo)?.photo_size;
-        Some(RgbaImage::rotated_dimensions(
-            width,
-            height,
-            self.photo_edits(photo).rotation,
-        ))
-    }
-
-    pub fn oriented_size(&self) -> Option<(u32, u32)> {
-        self.photo_oriented_size(self.shown_photo()?)
     }
 
     /// The photo as the preview shows it, only without the crop, downscaled
@@ -215,14 +200,6 @@ impl Workbench {
         self.document.picture(photo).map(|(scan, _)| scan)
     }
 
-    /// The unedited image of the shown photo and the current edits in
-    /// its pixels, which can be fewer than the photo has.
-    pub(crate) fn unedited_with_edits(&self) -> Option<(UneditedImage, EditSettings)> {
-        let unedited = self.unedited_image()?;
-        let scale = f64::from(unedited.image.width()) / f64::from(unedited.photo_size.0.max(1));
-        Some((unedited, self.current_edits().scaled(scale)))
-    }
-
     /// The photo on the canvas when its preview is not in memory: the photo,
     /// its scan and the preview size to decode. The canvas shows the
     /// thumbnail until [`Self::preview_ready`].
@@ -294,16 +271,15 @@ impl Workbench {
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             return None;
         }
-        let (unedited, edits) = self.unedited_with_edits()?;
+        let (unedited, edits) = (self.unedited_image()?, self.current_edits());
         let image = if self.show_edits {
             shared_oriented(&edits, &unedited.image)
         } else {
-            unedited.image
+            unedited.image.clone()
         };
         let crop = edits
-            .crop
-            .filter(|_| self.show_edits)
-            .and_then(|crop| crop.clamped(image.width(), image.height()));
+            .crop_rect((unedited.image.width(), unedited.image.height()))
+            .filter(|_| self.show_edits);
         let (left, top, width, height) = match crop {
             Some(crop) => (crop.x, crop.y, crop.width, crop.height),
             None => (0, 0, image.width(), image.height()),
@@ -314,7 +290,7 @@ impl Workbench {
     }
 
     pub fn preview(&self) -> Option<PreviewInfo> {
-        let (unedited, settings) = self.unedited_with_edits()?;
+        let (unedited, settings) = (self.unedited_image()?, self.current_edits());
         let size = self.edited_size(unedited.photo_size);
         let label = unedited.label;
         let image = if self.show_edits && !settings.is_identity() {
@@ -348,16 +324,12 @@ impl Workbench {
 
     /// Size of the photo the preview shows: the full image after rotation
     /// and crop, or untouched when the edits are hidden.
-    pub(crate) fn edited_size(&self, (width, height): (u32, u32)) -> (u32, u32) {
-        if !self.show_edits {
-            return (width, height);
+    pub(crate) fn edited_size(&self, photo_size: (u32, u32)) -> (u32, u32) {
+        if self.show_edits {
+            self.current_edits().edited_size(photo_size)
+        } else {
+            photo_size
         }
-        let edits = self.current_edits();
-        let (width, height) = RgbaImage::rotated_dimensions(width, height, edits.rotation);
-        edits
-            .crop
-            .and_then(|crop| crop.clamped(width, height))
-            .map_or((width, height), |crop| (crop.width, crop.height))
     }
 
     /// Rotation, flips, crop and fitting are expensive but do not change while a tone
@@ -400,7 +372,7 @@ impl Workbench {
                 return Some(histogram.clone());
             }
         }
-        let (unedited, settings) = self.unedited_with_edits()?;
+        let (unedited, settings) = (self.unedited_image()?, self.current_edits());
         let histogram = if self.show_edits && !settings.is_identity() {
             settings.histogram(&self.prepared_preview(&unedited.image, &settings))
         } else {
@@ -426,7 +398,7 @@ mod tests {
 
     use stitch_application::RollService;
     use stitch_domain::{
-        CropRect, EditSettings, ImageId, ImageLocator, PhotoMetadata, RgbaImage, StitchResult,
+        EditSettings, ImageId, ImageLocator, Orientation, PhotoMetadata, RgbaImage, StitchResult,
         TonePoint,
     };
 
@@ -446,22 +418,17 @@ mod tests {
             exposure: 0.5,
             rotation: 90.0,
             flip_horizontal: true,
-            crop: Some(CropRect {
-                x: 4,
-                y: 6,
-                width: 30,
-                height: 40,
-            }),
+            crop: Some(crop_of(
+                [4, 6, 30, 40],
+                (120, 80),
+                Orientation {
+                    rotation: 90.0,
+                    flip_horizontal: true,
+                    flip_vertical: false,
+                },
+            )),
             ..EditSettings::default()
         };
-        // A new rotation drops the crop, so the rotation goes first.
-        workbench.update_photo_edits(
-            id,
-            EditSettings {
-                rotation: 90.0,
-                ..EditSettings::default()
-            },
-        );
         workbench.update_photo_edits(id, edits.clone());
         assert_eq!(workbench.photo_edits(id), edits);
 
@@ -494,12 +461,7 @@ mod tests {
         workbench.update_photo_edits(id, edits.clone());
         let first = workbench.crop_preview().unwrap().image;
 
-        edits.crop = Some(CropRect {
-            x: 10,
-            y: 10,
-            width: 40,
-            height: 30,
-        });
+        edits.crop = Some(crop_of([10, 10, 40, 30], (90, 60), edits.orientation()));
         workbench.update_photo_edits(id, edits.clone());
         assert!(Arc::ptr_eq(
             &first,
@@ -543,12 +505,14 @@ mod tests {
             id,
             EditSettings {
                 rotation: 90.0,
-                crop: Some(CropRect {
-                    x: 10,
-                    y: 10,
-                    width: 50,
-                    height: 50,
-                }),
+                crop: Some(crop_of(
+                    [10, 10, 50, 50],
+                    (400, 200),
+                    Orientation {
+                        rotation: 90.0,
+                        ..Orientation::default()
+                    },
+                )),
                 exposure: 1.0,
                 ..EditSettings::default()
             },
@@ -590,12 +554,7 @@ mod tests {
         workbench.update_photo_edits(
             id,
             EditSettings {
-                crop: Some(CropRect {
-                    x: 60,
-                    y: 0,
-                    width: 40,
-                    height: 50,
-                }),
+                crop: Some(crop_of([60, 0, 40, 50], (100, 50), Orientation::default())),
                 ..EditSettings::default()
             },
         );
@@ -630,12 +589,11 @@ mod tests {
             }
         }));
         let id = workbench.shown_frame().unwrap();
-        let crop = CropRect {
-            x: width / 2 + 200,
-            y: 0,
-            width: 1000,
-            height: 40,
-        };
+        let crop = crop_of(
+            [width / 2 + 200, 0, 1000, 40],
+            (width, 40),
+            Orientation::default(),
+        );
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -912,12 +870,7 @@ mod tests {
         workbench.update_photo_edits(
             ids[1],
             EditSettings {
-                crop: Some(CropRect {
-                    x: 0,
-                    y: 0,
-                    width: 10,
-                    height: 5,
-                }),
+                crop: Some(crop_of([0, 0, 10, 5], (40, 30), rotated.orientation())),
                 ..rotated
             },
         );

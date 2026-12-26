@@ -87,12 +87,11 @@ mod tests {
         workbench.update_current_edits(EditSettings {
             invert: true,
             film_base: Some([190, 140, 100]),
-            crop: Some(stitch_domain::CropRect {
-                x: 1,
-                y: 1,
-                width: 4,
-                height: 4,
-            }),
+            crop: Some(crop_of(
+                [1, 1, 4, 4],
+                (8, 8),
+                stitch_domain::Orientation::default(),
+            )),
             ..EditSettings::default()
         });
         workbench.update_current_metadata(PhotoMetadata {

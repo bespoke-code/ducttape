@@ -9,8 +9,9 @@ use stitch_application::{
 };
 use stitch_domain::edit::Flip;
 use stitch_domain::{
-    CoreError, CoreResult, ImageId, ImageLocator, ImageRepository, LoadedImage, PanoramaId,
-    PhotoMetadata, PreviewSize, RgbaImage, RollList, SaveOptions, Scan, StitchResult,
+    CoreError, CoreResult, Crop, CropSelection, ImageId, ImageLocator, ImageRepository,
+    LoadedImage, Orientation, PanoramaId, PhotoMetadata, PreviewSize, RgbaImage, RollItem,
+    RollList, SaveOptions, Scan, StitchResult,
 };
 use stitch_testkit::{
     InMemoryCompositor, InMemoryFeatureExtractor, InMemoryHomographyEstimator, InMemoryMatcher,
@@ -295,6 +296,36 @@ pub(crate) fn small_panorama() -> StitchResult {
     }
 }
 
+/// A crop to the pixels `[x, y, width, height]` of a photo that lies as in
+/// `drawn`. `photo_size` is the size before the rotation.
+pub(crate) fn crop_of(
+    [x, y, width, height]: [u32; 4],
+    photo_size: (u32, u32),
+    drawn: Orientation,
+) -> Crop {
+    let (across, down) = RgbaImage::rotated_dimensions(photo_size.0, photo_size.1, drawn.rotation);
+    let part = |pixels: u32, side: u32| pixels as f32 / side as f32;
+    let selection = CropSelection {
+        left: part(x, across),
+        top: part(y, down),
+        right: part(x + width, across),
+        bottom: part(y + height, down),
+    };
+    Crop::new(selection, drawn)
+}
+
+/// The pixels `[x, y, width, height]` that the crop of a photo keeps.
+pub(crate) fn cropped_pixels(workbench: &Workbench, photo: RollItem) -> Option<[u32; 4]> {
+    let size = workbench.photo_size(photo)?;
+    let crop = workbench.photo_edits(photo).crop_rect(size)?;
+    Some([crop.x, crop.y, crop.width, crop.height])
+}
+
+/// The pixels that the crop of the shown photo keeps.
+pub(crate) fn shown_crop(workbench: &Workbench) -> Option<[u32; 4]> {
+    cropped_pixels(workbench, workbench.shown_photo()?)
+}
+
 /// The unedited preview of the photo on the canvas.
 pub(crate) fn shown_unedited(workbench: &Workbench) -> Option<PreviewInfo> {
     workbench.unedited_preview(workbench.shown_photo()?)
@@ -340,9 +371,7 @@ pub(crate) fn turn_to(workbench: &mut Workbench, degrees: f32) {
 
 /// Mirrors the shown photo, if there is one.
 pub(crate) fn flip(workbench: &mut Workbench, flip: Flip) {
-    if let Some(size) = workbench.oriented_size() {
-        let mut edits = workbench.current_edits();
-        edits.toggle_flip(flip, size);
-        workbench.update_current_edits(edits);
-    }
+    let mut edits = workbench.current_edits();
+    edits.toggle_flip(flip);
+    workbench.update_current_edits(edits);
 }

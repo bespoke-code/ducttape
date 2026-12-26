@@ -96,7 +96,7 @@ pub struct EditChange {
 }
 
 impl EditChange {
-    /// The crop stays in the pixels of the old rotation and flips.
+    /// The crop keeps its content when the photo turns or mirrors.
     pub fn apply(&self, edits: &EditSettings) -> CoreResult<EditSettings> {
         let mut changed = edits.clone();
         changed.invert = self.invert.unwrap_or(edits.invert);
