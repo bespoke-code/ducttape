@@ -10,7 +10,7 @@ use stitch_domain::{
 };
 
 use crate::running::Running;
-use crate::view::{PreviewTarget, StitchState, WorkbenchStatus};
+use crate::view::{StitchState, WorkbenchStatus};
 use crate::workbench::Workbench;
 
 /// An immutable job handed to a background worker.
@@ -152,21 +152,9 @@ impl Workbench {
         }
     }
 
-    /// Frames the stitch commands work on: the active panorama, or the whole
-    /// roll while it has no panorama.
-    pub(crate) fn stitch_frames(&self) -> Vec<ImageId> {
-        match self.active.and_then(|id| self.roll.panorama(id)) {
-            Some(panorama) => panorama.frames().to_vec(),
-            None if self.roll.panoramas().is_empty() && self.roll.len() >= 2 => {
-                self.roll.images().iter().map(|image| image.id).collect()
-            }
-            None => Vec::new(),
-        }
-    }
-
     /// Rough placements of the stitch frames, relative to their first frame.
     pub fn manual_placements(&self) -> HashMap<ImageId, Homography> {
-        self.stitch_frames()
+        self.arrange_frames()
             .iter()
             .skip(1)
             .filter_map(|id| Some((*id, *self.manual.get(id)?)))
@@ -190,7 +178,7 @@ impl Workbench {
     /// Stores a rough placement of a stitch frame other than the first.
     /// Non-finite transforms are ignored.
     pub fn set_manual_placement(&mut self, id: ImageId, homography: Homography) {
-        let frames = self.stitch_frames();
+        let frames = self.arrange_frames();
         if frames.first() == Some(&id) || !frames.contains(&id) || !homography.is_finite() {
             return;
         }
@@ -199,13 +187,13 @@ impl Workbench {
 
     /// Forgets the rough placements of the stitch frames.
     pub fn clear_manual_placements(&mut self) {
-        for id in self.stitch_frames() {
+        for id in self.arrange_frames() {
             self.manual.remove(&id);
         }
     }
 
     pub fn can_stitch(&self) -> bool {
-        !self.stitch_frames().is_empty() && !self.is_busy()
+        self.arrange_frames().len() >= 2 && !self.is_busy()
     }
 
     pub fn update_options(&mut self, options: StitchOptions) {
@@ -219,8 +207,8 @@ impl Workbench {
             dropped |= stitch.result.is_some();
             stitch.invalidate();
         }
-        if dropped && self.preview_target == PreviewTarget::Stitched {
-            self.preview_selection();
+        if dropped {
+            self.bump_revision();
         }
         self.set_status(WorkbenchStatus::Ready(
             "Settings changed. Stitch again to apply them.".to_owned(),
@@ -234,7 +222,7 @@ impl Workbench {
             return Err(CoreError::EmptyRoll);
         }
         self.ensure_idle()?;
-        let id = match self.active.filter(|id| self.roll.panorama(*id).is_some()) {
+        let id = match self.active_panorama() {
             Some(id) => id,
             None if self.roll.panoramas().is_empty() => {
                 let frames: Vec<ImageId> = self.roll.images().iter().map(|i| i.id).collect();
@@ -317,9 +305,8 @@ impl Workbench {
         stitch.state = StitchState::Stitched;
         self.unreadable_previews
             .retain(|(item, _)| *item != RollItem::Panorama(id));
-        if !self.canvas_held && (self.active.is_none() || self.active == Some(id)) {
-            self.active = Some(id);
-            self.preview_target = PreviewTarget::Stitched;
+        if !self.canvas_held && self.active_panorama() == Some(id) {
+            self.shown = Some(id.into());
         }
         self.bump_revision();
         self.set_status(WorkbenchStatus::Ready(if by_hand {
@@ -358,10 +345,10 @@ impl Workbench {
         }));
     }
 
-    /// Frames shown in Rough Arrange: the active panorama, or the whole roll
-    /// while it has no panorama.
+    /// Frames that Stitch and Rough Arrange work on: the active panorama, or
+    /// the whole roll while it has no panorama.
     pub fn arrange_frames(&self) -> Vec<ImageId> {
-        match self.active {
+        match self.active_panorama() {
             Some(id) => self
                 .roll
                 .panorama(id)
@@ -607,7 +594,7 @@ mod tests {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -829,7 +816,7 @@ mod tests {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         workbench.update_photo_edits(
             id,
             EditSettings {
@@ -861,8 +848,14 @@ mod tests {
         assert_eq!(workbench.arrange_frames(), ids);
         let id = workbench.group_frames(&[ids[3], ids[1]]).unwrap();
         assert_eq!(workbench.arrange_frames(), [ids[1], ids[3]]);
-        workbench.select_image(ids[0]).unwrap();
+        workbench.select_image(ids[1]).unwrap();
         assert_eq!(workbench.active_panorama(), Some(id));
+        // No command works on a panorama that the user does not look at.
+        workbench.select_image(ids[0]).unwrap();
+        assert_eq!(workbench.active_panorama(), None);
+        assert!(workbench.arrange_frames().is_empty());
+        assert!(!workbench.can_stitch());
+        assert_eq!(workbench.removal_targets(&[]), [ids[0]]);
         workbench.ungroup(id).unwrap();
         assert_eq!(workbench.arrange_frames(), ids);
     }

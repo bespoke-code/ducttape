@@ -21,7 +21,7 @@ impl Workbench {
     }
 
     pub fn can_export_photo(&self) -> bool {
-        self.can_export() && self.has_preview() && !self.is_cropping()
+        self.has_preview() && !self.is_busy() && !self.is_cropping()
     }
 
     /// True when `frames` can become a new panorama.
@@ -158,6 +158,8 @@ mod tests {
         assert!(!workbench.can_stitch_all());
         assert!(!workbench.can_arrange());
         assert!(!workbench.can_remove(&ids));
+        // The user can go on with a frame.
+        workbench.select_image(frame_ids(&workbench)[0]).unwrap();
         assert!(workbench.can_edit());
     }
 }

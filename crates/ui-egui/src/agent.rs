@@ -4,7 +4,7 @@
 use eframe::egui;
 use egui::RichText;
 use stitch_domain::ImageId;
-use stitch_ui_core::{Activity, AgentNews, Polled, PreviewTarget, Question, SetupState};
+use stitch_ui_core::{Activity, AgentNews, Polled, Question, SetupState};
 
 use crate::app::DucttapeApp;
 use crate::export_sheet::ReplaceAlert;
@@ -32,16 +32,10 @@ impl DucttapeApp {
             || self.file_panel.is_open()
             || ctx.input(|input| input.pointer.any_down())
             || ctx.egui_wants_keyboard_input();
-        let shown = self.workbench.preview_target();
         let arranged = self.arranged();
         let news = self
             .agent
             .serve(&mut self.workbench, &mut self.jobs, user_works);
-        let now = self.workbench.preview_target();
-        if now != shown && now == PreviewTarget::Stitched {
-            // The sidebar marks the panorama only without selected frames.
-            self.sidebar.selection.clear();
-        }
         self.follow_news(news, &arranged);
     }
 

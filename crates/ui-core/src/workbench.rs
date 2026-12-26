@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use stitch_application::AppConfig;
 use stitch_domain::{
-    CoreError, CoreResult, Histogram, Homography, ImageId, PanoramaId, PreviewSize, RgbaImage,
-    Roll, RollItem, StitchOptions,
+    CoreError, CoreResult, Histogram, Homography, ImageId, Panorama, PanoramaId, PreviewSize,
+    RgbaImage, Roll, RollItem, StitchOptions,
 };
 
 use crate::edits::CropSession;
@@ -17,22 +17,21 @@ use crate::photo::Photo;
 use crate::previews::{CropPreviewCache, PreparedPreviewCache, PreviewCache};
 use crate::running::Running;
 use crate::stitching::{Stitch, StitchedPanorama};
-use crate::view::{FrameRow, PanoramaRow, PreviewTarget, RollView, WorkbenchStatus};
+use crate::view::{FrameRow, PanoramaRow, RollView, WorkbenchStatus};
 
 /// The UI-agnostic application state machine.
 #[derive(Clone, Debug)]
 pub struct Workbench {
     pub(crate) roll: Roll,
     pub(crate) options: StitchOptions,
-    pub(crate) selected: Option<ImageId>,
-    pub(crate) preview_target: PreviewTarget,
+    /// The photo on the canvas. The commands work on it, or on the panorama
+    /// it belongs to.
+    pub(crate) shown: Option<RollItem>,
     pub(crate) revision: u64,
     pub(crate) status: WorkbenchStatus,
     /// Of every frame, and of each panorama that was stitched or changed.
     pub(crate) photos: HashMap<RollItem, Photo>,
     pub(crate) stitches: HashMap<PanoramaId, Stitch>,
-    /// The panorama the panorama commands and [`PreviewTarget::Stitched`] use.
-    pub(crate) active: Option<PanoramaId>,
     /// The canvas stays on its photo while an agent works on others.
     pub(crate) canvas_held: bool,
     pub(crate) running: Option<Running>,
@@ -82,13 +81,11 @@ impl Workbench {
         Self {
             roll: Roll::new(),
             options: StitchOptions::default(),
-            selected: None,
-            preview_target: PreviewTarget::Stitched,
+            shown: None,
             revision: 0,
             status: WorkbenchStatus::Empty,
             photos: HashMap::new(),
             stitches: HashMap::new(),
-            active: None,
             canvas_held: false,
             running: None,
             gear: Gear::default(),
@@ -121,15 +118,20 @@ impl Workbench {
 
     /// The stitched result of the active panorama.
     pub fn result(&self) -> Option<&StitchedPanorama> {
-        self.active.and_then(|id| self.panorama_result(id))
+        self.panorama_result(self.active_panorama()?)
     }
 
-    pub fn selected(&self) -> Option<ImageId> {
-        self.selected
+    /// The photo on the canvas.
+    pub fn shown_photo(&self) -> Option<RollItem> {
+        self.shown
     }
 
-    pub fn preview_target(&self) -> PreviewTarget {
-        self.preview_target
+    /// The frame on the canvas, if it shows one.
+    pub fn shown_frame(&self) -> Option<ImageId> {
+        match self.shown? {
+            RollItem::Panorama(_) => None,
+            RollItem::Single(id) => Some(id),
+        }
     }
 
     pub fn roll_name(&self) -> &str {
@@ -193,17 +195,21 @@ impl Workbench {
         })
     }
 
+    /// The panorama on the canvas, or the one of the frame there. The
+    /// panorama commands work on it.
     pub fn active_panorama(&self) -> Option<PanoramaId> {
-        self.active
+        match self.shown? {
+            RollItem::Panorama(id) => Some(id),
+            RollItem::Single(id) => self.roll.panorama_of(id),
+        }
     }
 
-    /// Makes a panorama active and shows its stitched result.
+    /// Shows a panorama, stitched or not.
     pub fn select_panorama(&mut self, id: PanoramaId) -> CoreResult<()> {
         if self.roll.panorama(id).is_none() {
             return Err(CoreError::UnknownPanorama(id.0));
         }
-        self.active = Some(id);
-        self.preview_target = PreviewTarget::Stitched;
+        self.shown = Some(id.into());
         self.bump_revision();
         Ok(())
     }
@@ -218,35 +224,33 @@ impl Workbench {
         self.canvas_held
     }
 
-    /// Groups frames into a new panorama and makes it active. While the
-    /// canvas is held, the panorama of the photo on it stays active.
+    /// Groups frames into a new panorama and shows it, unless the canvas is
+    /// held.
     pub fn group_frames(&mut self, frames: &[ImageId]) -> CoreResult<PanoramaId> {
         self.ensure_idle()?;
-        let references = self.references();
+        let before = self.roll.clone();
         let (id, changed) = self.roll.list_mut().group(frames)?;
-        self.after_roll_change(&references, &changed);
+        self.after_roll_change(&before, &changed);
         if !self.canvas_held {
-            self.active = Some(id);
-        } else if let PreviewTarget::Image(shown) = self.preview_target {
-            self.active = self.roll.panorama_of(shown).or(self.active);
+            self.select_panorama(id)?;
         }
         Ok(id)
     }
 
     pub fn add_to_panorama(&mut self, frames: &[ImageId], target: PanoramaId) -> CoreResult<()> {
         self.ensure_idle()?;
-        let references = self.references();
+        let before = self.roll.clone();
         let changed = self.roll.list_mut().add_to_panorama(frames, target)?;
-        self.after_roll_change(&references, &changed);
+        self.after_roll_change(&before, &changed);
         Ok(())
     }
 
     /// Takes frames out of their panoramas.
     pub fn make_single(&mut self, frames: &[ImageId]) -> CoreResult<()> {
         self.ensure_idle()?;
-        let references = self.references();
+        let before = self.roll.clone();
         let changed = self.roll.list_mut().make_single(frames)?;
-        self.after_roll_change(&references, &changed);
+        self.after_roll_change(&before, &changed);
         Ok(())
     }
 
@@ -262,22 +266,22 @@ impl Workbench {
     /// photos.
     pub fn move_singles(&mut self, frames: &[ImageId], before: Option<RollItem>) -> CoreResult<()> {
         self.ensure_idle()?;
-        let references = self.references();
+        let old = self.roll.clone();
         let changed = self.roll.list_mut().move_singles(frames, before)?;
         if changed.is_empty() {
             // Only the order is new, so the canvas stays as it is.
             self.bump_revision();
         } else {
-            self.after_roll_change(&references, &changed);
+            self.after_roll_change(&old, &changed);
         }
         Ok(())
     }
 
     pub fn ungroup(&mut self, id: PanoramaId) -> CoreResult<()> {
         self.ensure_idle()?;
-        let references = self.references();
+        let before = self.roll.clone();
         self.roll.list_mut().ungroup(id)?;
-        self.after_roll_change(&references, &[id]);
+        self.after_roll_change(&before, &[id]);
         Ok(())
     }
 
@@ -306,17 +310,11 @@ impl Workbench {
 
     pub fn remove_image(&mut self, id: ImageId) -> CoreResult<()> {
         self.ensure_idle()?;
-        let references = self.references();
+        let before = self.roll.clone();
         let owner = self.roll.panorama_of(id);
         self.roll.remove(id)?;
         self.manual.remove(&id);
-        self.after_roll_change(&references, owner.as_slice());
-        if self.selected == Some(id) {
-            self.selected = self.roll.images().first().map(|image| image.id);
-        }
-        if self.preview_target == PreviewTarget::Image(id) {
-            self.preview_selection();
-        }
+        self.after_roll_change(&before, owner.as_slice());
         if self.roll.is_empty() {
             self.set_status(WorkbenchStatus::Empty);
         } else {
@@ -325,18 +323,20 @@ impl Workbench {
         Ok(())
     }
 
-    /// The frames a Remove command acts on: the selected frames, else those
-    /// of the active panorama, else the frame on the canvas.
+    /// The frames a Remove command acts on: the selected frames, else the
+    /// frame or those of the panorama on the canvas.
     pub fn removal_targets(&self, selection: &[ImageId]) -> Vec<ImageId> {
         if !selection.is_empty() {
             return selection.to_vec();
         }
-        if let Some(panorama) = self.active.and_then(|id| self.roll.panorama(id)) {
-            return panorama.frames().to_vec();
-        }
-        match self.preview_target {
-            PreviewTarget::Image(id) => vec![id],
-            PreviewTarget::Stitched => Vec::new(),
+        match self.shown {
+            Some(RollItem::Panorama(id)) => self
+                .roll
+                .panorama(id)
+                .map(|panorama| panorama.frames().to_vec())
+                .unwrap_or_default(),
+            Some(RollItem::Single(id)) => vec![id],
+            None => Vec::new(),
         }
     }
 
@@ -404,39 +404,31 @@ impl Workbench {
             return;
         }
         self.roll.clear();
-        self.selected = None;
+        self.shown = None;
         self.photos.clear();
         self.manual.clear();
         self.crop_session = None;
         self.stitches.clear();
-        self.active = None;
-        self.preview_target = PreviewTarget::Stitched;
         self.bump_revision();
         self.set_status(WorkbenchStatus::Empty);
     }
 
-    /// Shows a frame and makes its panorama active.
+    /// Shows a frame.
     pub fn select_image(&mut self, id: ImageId) -> CoreResult<()> {
         if self.roll.get(id).is_none() {
             return Err(CoreError::UnknownImage(id.0));
         }
-        self.selected = Some(id);
-        self.preview_target = PreviewTarget::Image(id);
-        if let Some(panorama) = self.roll.panorama_of(id) {
-            self.active = Some(panorama);
-        }
+        self.shown = Some(id.into());
         self.bump_revision();
         Ok(())
     }
 
     /// Shows the stitched result of the active panorama.
     pub fn show_stitched(&mut self) -> CoreResult<()> {
-        if self.result().is_none() {
-            return Err(CoreError::NoStitchResult);
+        match self.active_panorama() {
+            Some(id) if self.result().is_some() => self.select_panorama(id),
+            _ => Err(CoreError::NoStitchResult),
         }
-        self.preview_target = PreviewTarget::Stitched;
-        self.bump_revision();
-        Ok(())
     }
 
     pub fn acknowledge_error(&mut self) {
@@ -467,37 +459,11 @@ impl Workbench {
         }
     }
 
-    /// The frame a rough placement is relative to: the first frame of the
-    /// panorama, or of the roll while it has no panorama.
-    pub(crate) fn reference_of(&self, frame: ImageId) -> Option<ImageId> {
-        match self.roll.panorama_of(frame) {
-            Some(id) => self
-                .roll
-                .panorama(id)
-                .and_then(|panorama| panorama.frames().first().copied()),
-            None if self.roll.panoramas().is_empty() => {
-                self.roll.images().first().map(|image| image.id)
-            }
-            None => None,
-        }
-    }
-
-    pub(crate) fn references(&self) -> HashMap<ImageId, ImageId> {
-        self.roll
-            .images()
-            .iter()
-            .filter_map(|image| Some((image.id, self.reference_of(image.id)?)))
-            .collect()
-    }
-
     /// Drops the stitched results of the panoramas the roll reports as
     /// changed, what belongs to photos that are gone and the rough placements
-    /// whose reference frame changed.
-    pub(crate) fn after_roll_change(
-        &mut self,
-        before: &HashMap<ImageId, ImageId>,
-        changed: &[PanoramaId],
-    ) {
+    /// whose reference frame changed. When the shown photo is gone, a frame
+    /// of that panorama shows, or the first of the roll.
+    pub(crate) fn after_roll_change(&mut self, before: &Roll, changed: &[PanoramaId]) {
         for id in changed {
             if let Some(stitch) = self.stitches.get_mut(id) {
                 stitch.invalidate();
@@ -506,35 +472,23 @@ impl Workbench {
         let roll = &self.roll;
         self.photos.retain(|photo, _| roll.has(*photo));
         self.stitches.retain(|id, _| roll.panorama(*id).is_some());
-        let after = self.references();
+        let (before_references, after) = (references(before), references(roll));
         self.manual.retain(|frame, _| {
             after
                 .get(frame)
-                .is_some_and(|r| before.get(frame) == Some(r))
+                .is_some_and(|r| before_references.get(frame) == Some(r))
         });
-        if self
-            .active
-            .is_some_and(|id| self.roll.panorama(id).is_none())
-        {
-            self.active = None;
+        if let Some(gone) = self.shown.filter(|photo| !roll.has(*photo)) {
+            let former = match gone {
+                RollItem::Panorama(id) => before.panorama(id).map(Panorama::frames),
+                RollItem::Single(_) => None,
+            };
+            let mut left = former.unwrap_or_default().iter().copied();
+            self.shown = left
+                .find(|id| roll.get(*id).is_some())
+                .or_else(|| roll.images().first().map(|image| image.id))
+                .map(RollItem::Single);
         }
-        let shown_changed = self.active.is_none_or(|id| changed.contains(&id));
-        if self.preview_target == PreviewTarget::Stitched
-            && self.result().is_none()
-            && (shown_changed || !self.canvas_held)
-        {
-            self.preview_selection();
-        } else {
-            self.bump_revision();
-        }
-    }
-
-    /// Shows the selected frame, or the panorama when nothing is selected.
-    pub(crate) fn preview_selection(&mut self) {
-        self.preview_target = self
-            .selected
-            .map(PreviewTarget::Image)
-            .unwrap_or(PreviewTarget::Stitched);
         self.bump_revision();
     }
 
@@ -545,6 +499,20 @@ impl Workbench {
     pub(crate) fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+/// The frame that the rough placement of each frame is relative to: the first
+/// frame of its panorama, or of the roll while it has no panorama.
+pub(crate) fn references(roll: &Roll) -> HashMap<ImageId, ImageId> {
+    let panoramas = roll.panoramas().iter().map(|it| it.frames().to_vec());
+    let mut groups: Vec<Vec<ImageId>> = panoramas.collect();
+    if groups.is_empty() {
+        groups.push(roll.images().iter().map(|image| image.id).collect());
+    }
+    groups
+        .iter()
+        .flat_map(|frames| frames.iter().map(|id| (*id, frames[0])))
+        .collect()
 }
 
 pub(crate) fn plural(count: usize) -> &'static str {
@@ -596,25 +564,24 @@ mod tests {
         let ids = frame_ids(&workbench);
         workbench.group_frames(&ids[..3]).unwrap();
         let second = workbench.group_frames(&ids[3..5]).unwrap();
-        let shown = |workbench: &Workbench| workbench.preview_target();
+        let shown = |workbench: &Workbench| workbench.shown_photo();
 
         // Singles: the next one, and at the end the one before.
         workbench.remove_frames(&ids[6..7]).unwrap();
-        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[7]));
+        assert_eq!(shown(&workbench), Some(ids[7].into()));
         workbench.remove_frames(&ids[8..9]).unwrap();
-        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[7]));
+        assert_eq!(shown(&workbench), Some(ids[7].into()));
 
         // In a panorama: a frame of it, also when it dissolves.
         workbench.remove_frames(&ids[2..3]).unwrap();
-        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[1]));
+        assert_eq!(shown(&workbench), Some(ids[1].into()));
         workbench.remove_frames(&ids[1..2]).unwrap();
-        assert_eq!(shown(&workbench), PreviewTarget::Image(ids[0]));
+        assert_eq!(shown(&workbench), Some(ids[0].into()));
         assert_eq!(workbench.roll().panoramas().len(), 1);
 
         // The last single leaves the panorama, then nothing is left.
         workbench.remove_frames(&[ids[0], ids[5], ids[7]]).unwrap();
-        assert_eq!(shown(&workbench), PreviewTarget::Stitched);
-        assert_eq!(workbench.active_panorama(), Some(second));
+        assert_eq!(shown(&workbench), Some(second.into()));
         workbench.remove_frames(&ids[3..5]).unwrap();
         assert!(workbench.roll().is_empty());
         assert!(workbench.removal_targets(&[]).is_empty());
@@ -629,10 +596,9 @@ mod tests {
         workbench.group_frames(&ids[..2]).unwrap();
         let second = workbench.group_frames(&ids[2..4]).unwrap();
         workbench.remove_frames(&ids[..2]).unwrap();
-        assert_eq!(workbench.active_panorama(), Some(second));
-        assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
+        assert_eq!(workbench.shown_photo(), Some(second.into()));
         workbench.remove_frames(&ids[2..4]).unwrap();
-        assert_eq!(workbench.preview_target(), PreviewTarget::Image(ids[4]));
+        assert_eq!(workbench.shown_photo(), Some(ids[4].into()));
     }
 
     #[test]
@@ -727,10 +693,10 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 3);
         assert_eq!(workbench.roll().len(), 3);
-        assert_eq!(workbench.preview_target(), PreviewTarget::Image(ImageId(1)));
+        assert_eq!(workbench.shown_photo(), Some(ImageId(1).into()));
         let id = workbench.roll().images()[2].id;
         workbench.select_image(id).unwrap();
-        assert_eq!(workbench.preview_target(), PreviewTarget::Image(id));
+        assert_eq!(workbench.shown_photo(), Some(id.into()));
         workbench.remove_image(id).unwrap();
         assert_eq!(workbench.roll().len(), 2);
         assert!(workbench.preview().is_some());
@@ -868,7 +834,7 @@ mod tests {
         let repo = repo_with(MAX_PANORAMA_FRAMES);
         let mut workbench = Workbench::new();
         assert!(!workbench.can_stitch());
-        assert!(!workbench.can_export());
+        assert!(!workbench.can_export_photo());
         assert!(!workbench.has_preview());
 
         add(&mut workbench, &repo, 1);
@@ -876,7 +842,7 @@ mod tests {
             !workbench.can_stitch(),
             "one frame is a photo, not a panorama"
         );
-        assert!(workbench.can_export());
+        assert!(workbench.can_export_photo());
         assert!(workbench.has_preview());
         assert_eq!(
             workbench.begin_stitch().unwrap_err(),
@@ -890,7 +856,7 @@ mod tests {
         assert!(workbench.can_stitch());
         workbench.begin_stitch().unwrap();
         assert!(!workbench.can_stitch());
-        assert!(!workbench.can_export());
+        assert!(!workbench.can_export_photo());
         workbench.finish_stitch(small_panorama());
 
         let rest: Vec<String> = (2..MAX_PANORAMA_FRAMES)

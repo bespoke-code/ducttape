@@ -6,7 +6,7 @@ use stitch_domain::{
 };
 
 use crate::photo::Photo;
-use crate::workbench::{plural, Workbench};
+use crate::workbench::{plural, references, Workbench};
 
 /// A frame, its reference frame and its rough placement relative to it.
 type RoughMatch = (ImageId, ImageId, Homography);
@@ -160,7 +160,7 @@ impl Workbench {
     /// Crop mode keeps those of the opening rotation and puts them back when
     /// the frame returns to it.
     fn turn_placements(&mut self, id: ImageId, before: f32, after: f32) {
-        let references = self.references();
+        let references = references(&self.roll);
         let stale: Vec<RoughMatch> = self
             .manual
             .extract_if(|frame, _| *frame == id || references.get(frame) == Some(&id))
@@ -1119,7 +1119,9 @@ mod tests {
         let (mut workbench, photos) = roll_with_panorama();
         crop_mode_on(&mut workbench, photos[1]);
         turn_to(&mut workbench, 45.0);
-        workbench.ungroup(workbench.active.unwrap()).unwrap();
+        workbench
+            .ungroup(workbench.active_panorama().unwrap())
+            .unwrap();
         let shown = workbench.current_edits();
         assert!(workbench.follow_crop());
         assert!(workbench.is_cropping());

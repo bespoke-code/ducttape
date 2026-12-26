@@ -13,7 +13,7 @@ use stitch_domain::{Homography, ImageId, PanoramaId, Roll, RollItem};
 use crate::metadata::Gear;
 use crate::photo::Photo;
 use crate::stitching::Stitch;
-use crate::view::{PreviewTarget, WorkbenchStatus};
+use crate::view::WorkbenchStatus;
 use crate::workbench::Workbench;
 
 #[derive(Clone, Debug)]
@@ -21,7 +21,7 @@ pub(crate) struct History {
     /// The roll after the last finished change.
     settled: Snapshot,
     /// What the user looks at now, for the next change.
-    looking: View,
+    looking: Option<RollItem>,
     /// The roll with what the work in the background did since `settled`.
     worked: Option<Snapshot>,
     undo: VecDeque<Snapshot>,
@@ -39,26 +39,14 @@ struct Snapshot {
     /// Fills in the frames that are added next.
     gear: Gear,
     /// What the user looked at after the change that led here. Redo shows it.
-    arrived: View,
+    arrived: Option<RollItem>,
     /// What the user looked at before the next change. Undo shows it.
-    left: View,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct View {
-    selected: Option<ImageId>,
-    active: Option<PanoramaId>,
-    preview_target: PreviewTarget,
+    left: Option<RollItem>,
 }
 
 impl History {
     /// The history of an empty roll.
     pub(crate) fn new(steps: usize) -> Self {
-        let looking = View {
-            selected: None,
-            active: None,
-            preview_target: PreviewTarget::Stitched,
-        };
         Self {
             settled: Snapshot {
                 roll: Roll::new(),
@@ -66,10 +54,10 @@ impl History {
                 stitches: HashMap::new(),
                 manual: HashMap::new(),
                 gear: Gear::default(),
-                arrived: looking,
-                left: looking,
+                arrived: None,
+                left: None,
             },
-            looking,
+            looking: None,
             steps,
             worked: None,
             undo: VecDeque::new(),
@@ -80,7 +68,7 @@ impl History {
     fn push(&mut self, now: Snapshot) {
         let mut before = std::mem::replace(&mut self.settled, now);
         // A frame that joined the roll meanwhile cannot show without it.
-        before.left = if before.has(self.looking) {
+        before.left = if self.looking.is_none_or(|photo| before.roll.has(photo)) {
             self.looking
         } else {
             before.arrived
@@ -94,18 +82,6 @@ impl History {
 }
 
 impl Snapshot {
-    fn has(&self, view: View) -> bool {
-        let frame = |id| self.roll.get(id).is_some();
-        view.selected.is_none_or(frame)
-            && view
-                .active
-                .is_none_or(|id| self.roll.panorama(id).is_some())
-            && match view.preview_target {
-                PreviewTarget::Image(id) => frame(id),
-                PreviewTarget::Stitched => true,
-            }
-    }
-
     fn same_stitches(&self, other: &HashMap<PanoramaId, Stitch>) -> bool {
         self.stitches
             .keys()
@@ -157,12 +133,12 @@ impl Workbench {
         let same = self.is_same(last);
         let edited = !same && self.is_edited(last);
         if same && (working || history.worked.is_none()) {
-            self.history.looking = self.view();
+            self.history.looking = self.shown;
             return false;
         }
         if working && !edited {
             self.history.worked = Some(self.snapshot());
-            self.history.looking = self.view();
+            self.history.looking = self.shown;
             return false;
         }
         if edited {
@@ -176,7 +152,7 @@ impl Workbench {
         if !self.is_same(&self.history.settled) {
             self.history.push(self.snapshot());
         }
-        self.history.looking = self.view();
+        self.history.looking = self.shown;
         true
     }
 
@@ -259,14 +235,6 @@ impl Workbench {
         state
     }
 
-    fn view(&self) -> View {
-        View {
-            selected: self.selected,
-            active: self.active,
-            preview_target: self.preview_target,
-        }
-    }
-
     fn snapshot(&self) -> Snapshot {
         let mut stitches = self.stitches.clone();
         // No worker comes back for a panorama of an earlier state.
@@ -277,12 +245,12 @@ impl Workbench {
             stitches,
             manual: self.manual.clone(),
             gear: self.gear.clone(),
-            arrived: self.view(),
-            left: self.view(),
+            arrived: self.shown,
+            left: self.shown,
         }
     }
 
-    fn show_settled(&mut self, view: View, message: &str) {
+    fn show_settled(&mut self, shown: Option<RollItem>, message: &str) {
         let Snapshot {
             roll,
             photos,
@@ -296,10 +264,8 @@ impl Workbench {
         self.stitches = stitches;
         self.manual = manual;
         self.gear = gear;
-        self.history.looking = view;
-        self.selected = view.selected;
-        self.active = view.active;
-        self.preview_target = view.preview_target;
+        self.history.looking = shown;
+        self.shown = shown;
         self.bump_revision();
         self.set_status(if self.roll.is_empty() {
             WorkbenchStatus::Empty
@@ -355,8 +321,7 @@ mod tests {
         assert_eq!(frame_ids(&workbench), ids);
         assert_eq!(workbench.photo_edits(ids[1]).exposure, 0.5);
         assert_eq!(workbench.current_edits().exposure, 1.0);
-        assert_eq!(workbench.preview_target(), PreviewTarget::Stitched);
-        assert_eq!(workbench.active_panorama(), Some(panorama));
+        assert_eq!(workbench.shown_photo(), Some(panorama.into()));
         assert_eq!(thumbnail(&workbench), result);
 
         workbench.redo();
@@ -413,7 +378,7 @@ mod tests {
         workbench.settle();
         workbench.undo();
         assert_eq!(workbench.photo_edits(ids[4]).exposure, 0.0);
-        assert_eq!(workbench.preview_target(), PreviewTarget::Image(ids[4]));
+        assert_eq!(workbench.shown_photo(), Some(ids[4].into()));
         assert_eq!(frame_ids(&workbench), ids);
     }
 
@@ -491,7 +456,7 @@ mod tests {
     #[test]
     fn undo_and_redo_show_the_photo_that_changes() {
         let (mut workbench, ids, _) = roll();
-        let edited = PreviewTarget::Image(ids[4]);
+        let edited = Some(RollItem::Single(ids[4]));
         workbench.select_image(ids[4]).unwrap();
         workbench.settle();
         workbench.update_current_edits(exposed(1.0));
@@ -500,16 +465,16 @@ mod tests {
             workbench.select_image(ids[3]).unwrap();
             workbench.settle();
             workbench.undo();
-            assert_eq!(workbench.preview_target(), edited);
+            assert_eq!(workbench.shown_photo(), edited);
             workbench.select_image(ids[3]).unwrap();
             workbench.settle();
             workbench.redo();
-            assert_eq!(workbench.preview_target(), edited);
+            assert_eq!(workbench.shown_photo(), edited);
         }
         workbench.remove_frames(&ids[4..]).unwrap();
         workbench.undo();
         workbench.redo();
-        assert_eq!(workbench.preview_target(), PreviewTarget::Image(ids[3]));
+        assert_eq!(workbench.shown_photo(), Some(ids[3].into()));
     }
 
     #[test]
@@ -639,10 +604,10 @@ mod tests {
         assert_eq!(workbench.roll().len(), 8);
         workbench.undo();
         assert_eq!(frame_ids(&workbench), ids);
-        let shown = match workbench.preview_target() {
-            PreviewTarget::Image(id) => ids.contains(&id),
-            PreviewTarget::Stitched => true,
-        };
-        assert!(shown, "the canvas shows a photo that is still there");
+        let shown = workbench.shown_photo().unwrap();
+        assert!(
+            workbench.roll().has(shown),
+            "the canvas shows a photo that is still there"
+        );
     }
 }

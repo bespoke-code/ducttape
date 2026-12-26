@@ -182,7 +182,7 @@ mod tests {
         let repo = repo_with(2);
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
-        let id = workbench.selected().unwrap();
+        let id = workbench.shown_frame().unwrap();
         let metadata = PhotoMetadata {
             camera: "Nikon FM2".to_owned(),
             film: "Kodak Portra 400".to_owned(),

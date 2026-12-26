@@ -3,7 +3,7 @@
 use eframe::egui;
 use stitch_domain::{CropHandle, ImageId, RgbaImage};
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{PreviewTarget, StitchState};
+use stitch_ui_core::{RollItem, StitchState};
 
 use crate::app::DucttapeApp;
 use crate::command::Command;
@@ -19,7 +19,7 @@ use crate::widgets::prominent;
 pub(crate) struct PreviewState {
     pub(crate) zoom: f32,
     pub(crate) pan: egui::Vec2,
-    pub(crate) key: Option<(PreviewTarget, u32, u32)>,
+    pub(crate) key: Option<(Option<RollItem>, u32, u32)>,
 }
 
 impl Default for PreviewState {
@@ -171,10 +171,8 @@ impl DucttapeApp {
     pub(crate) fn stage(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
         let selection = self.sidebar.selection.clone();
         let multiple = selection.len() > 1;
-        let panorama = match self.workbench.preview_target() {
-            PreviewTarget::Stitched if self.workbench.result().is_none() => {
-                self.workbench.active_panorama()
-            }
+        let panorama = match self.workbench.shown_photo() {
+            Some(RollItem::Panorama(id)) if self.workbench.result().is_none() => Some(id),
             _ => None,
         };
         if !multiple && panorama.is_none() {
@@ -329,7 +327,7 @@ impl DucttapeApp {
 
         let image_size = egui::vec2(preview.image.width() as f32, preview.image.height() as f32);
         let key = (
-            self.workbench.preview_target(),
+            self.workbench.shown_photo(),
             preview.image.width(),
             preview.image.height(),
         );

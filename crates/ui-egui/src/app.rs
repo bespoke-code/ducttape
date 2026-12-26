@@ -10,7 +10,7 @@ use stitch_application::{RollService, StitchService};
 use stitch_domain::{ImageId, SaveFormat, SaveOptions, SourceImage, StitchOptions, ToneChannel};
 use stitch_renderer_wgpu::PreviewRenderer;
 use stitch_ui_core::{
-    Agent, AgentSetup, DropEffect, Jobs, PreviewTarget, RollItem, Wake, Workbench, WorkbenchStatus,
+    Agent, AgentSetup, DropEffect, Jobs, RollItem, Wake, Workbench, WorkbenchStatus,
 };
 
 use crate::arrange::ArrangeState;
@@ -259,8 +259,7 @@ impl eframe::App for DucttapeApp {
                 .size_range(220.0..=380.0)
                 .show(ui, |ui| {
                     let view = self.workbench.roll_view();
-                    let active = self.workbench.active_panorama();
-                    let shown = self.shown_frame();
+                    let shown = self.workbench.shown_photo();
                     let busy = self.workbench.is_busy();
                     let mut thumbnails = std::mem::take(&mut self.thumbnails);
                     let roll = self.workbench.roll();
@@ -273,9 +272,7 @@ impl eframe::App for DucttapeApp {
                         thumbnails.insert(id, texture.clone());
                         Some(texture)
                     };
-                    let actions = self
-                        .sidebar
-                        .show(ui, &view, active, shown, busy, &mut thumbnail);
+                    let actions = self.sidebar.show(ui, &view, shown, busy, &mut thumbnail);
                     self.thumbnails = thumbnails;
                     self.handle_sidebar(&ctx, actions);
                 });
@@ -439,19 +436,12 @@ impl DucttapeApp {
     /// Frames a Remove command acts on: what the sidebar highlights, or the
     /// photo on the canvas while the sidebar is hidden.
     pub(crate) fn removal_targets(&self) -> Vec<ImageId> {
-        if self.show_sidebar {
-            self.workbench.removal_targets(&self.sidebar.selection)
+        let selection: &[ImageId] = if self.show_sidebar {
+            &self.sidebar.selection
         } else {
-            self.workbench
-                .removal_targets(self.shown_frame().as_slice())
-        }
-    }
-
-    fn shown_frame(&self) -> Option<ImageId> {
-        match self.workbench.preview_target() {
-            PreviewTarget::Image(id) => Some(id),
-            PreviewTarget::Stitched => None,
-        }
+            &[]
+        };
+        self.workbench.removal_targets(selection)
     }
 
     /// Opens the Open or Save panel of the system at the end of this frame.
@@ -496,7 +486,7 @@ impl DucttapeApp {
     pub(crate) fn follow_roll(&mut self) {
         let roll = self.workbench.roll();
         self.thumbnails.retain(|id, _| roll.get(*id).is_some());
-        self.sidebar.select(self.shown_frame());
+        self.sidebar.select(self.workbench.shown_frame());
         self.picker = None;
         self.close_arrange();
     }
@@ -515,11 +505,7 @@ impl DucttapeApp {
 
     pub(crate) fn group(&mut self, frames: Vec<ImageId>) {
         match self.workbench.group_frames(&frames) {
-            Ok(id) => {
-                self.sidebar.selection.clear();
-                let _ = self.workbench.select_panorama(id);
-                self.close_arrange();
-            }
+            Ok(_) => self.close_arrange(),
             Err(error) => self.workbench.notify(error.to_string()),
         }
     }
@@ -573,7 +559,6 @@ impl DucttapeApp {
                 SidebarAction::Drop(target, dragged) => {
                     self.workbench.drop_on(target, &dragged).map(|effect| {
                         if let Some(DropEffect::NewPanorama(_)) = effect {
-                            self.sidebar.selection.clear();
                             self.close_arrange();
                         }
                     })

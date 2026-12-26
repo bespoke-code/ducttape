@@ -8,7 +8,7 @@ use stitch_domain::{
 };
 
 use crate::running::Running;
-use crate::view::{ExportEntry, PreviewTarget};
+use crate::view::ExportEntry;
 use crate::workbench::{PhotoVersion, Workbench};
 
 /// Photos to write, with their edits and metadata as they were when the
@@ -187,10 +187,6 @@ impl Workbench {
         }
     }
 
-    pub fn can_export(&self) -> bool {
-        !self.is_busy() && (self.result().is_some() || self.selected.is_some())
-    }
-
     /// The export of one photo with its edits to one file.
     pub fn photo_export(
         &self,
@@ -244,16 +240,9 @@ impl Workbench {
     /// roll export, or the name of the first roll item.
     pub fn default_photo_name(&self, extension: &str) -> String {
         let fallback = || format!("{}.{extension}", file_stem(1, None));
-        let item = match self.preview_target {
-            PreviewTarget::Image(id) => RollItem::Single(id),
-            PreviewTarget::Stitched => match self.active {
-                Some(id) => RollItem::Panorama(id),
-                None => return fallback(),
-            },
-        };
         self.export_plan(extension)
             .into_iter()
-            .find(|entry| entry.item == item)
+            .find(|entry| Some(entry.item) == self.shown)
             .map_or_else(fallback, |entry| entry.file_name)
     }
 
@@ -470,7 +459,7 @@ mod tests {
         let mut workbench = Workbench::new();
         add(&mut workbench, &repo, 2);
         workbench.update_photo_edits(
-            workbench.selected().unwrap(),
+            workbench.shown_frame().unwrap(),
             EditSettings {
                 invert: true,
                 ..EditSettings::default()
