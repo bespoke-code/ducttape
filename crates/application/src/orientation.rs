@@ -2,7 +2,7 @@
 //!
 //! Every function takes the edits of a photo and returns the new ones.
 
-use stitch_domain::{normalized_rotation, EditSettings};
+use stitch_domain::{nearest_quarter_turn, normalized_rotation, EditSettings};
 
 /// Largest straightening to each side, in degrees. At 45 the nearest quarter
 /// turn would be the next one.
@@ -34,19 +34,15 @@ pub fn turned(mut edits: EditSettings, turn: Turn) -> EditSettings {
 
 /// Clockwise degrees from the nearest quarter turn.
 pub fn straightening(edits: &EditSettings) -> f64 {
-    f64::from(edits.view_rotation() - nearest_quarter(edits))
+    f64::from(edits.view_rotation() - nearest_quarter_turn(edits.view_rotation()))
 }
 
 /// Turns the photo to `degrees` from its nearest quarter turn, up to
 /// [`MAX_STRAIGHTENING`].
 pub fn straightened(mut edits: EditSettings, degrees: f64) -> EditSettings {
     let degrees = degrees.clamp(-MAX_STRAIGHTENING, MAX_STRAIGHTENING);
-    edits.set_view_rotation(nearest_quarter(&edits) + degrees as f32);
+    edits.set_view_rotation(nearest_quarter_turn(edits.view_rotation()) + degrees as f32);
     edits
-}
-
-fn nearest_quarter(edits: &EditSettings) -> f32 {
-    (edits.view_rotation() / 90.0).round() * 90.0
 }
 
 #[cfg(test)]

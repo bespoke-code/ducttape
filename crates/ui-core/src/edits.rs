@@ -1,7 +1,8 @@
 //! Edits of frames and panoramas.
 
 use stitch_domain::{
-    Crop, CropDrag, CropHandle, CropSelection, EditSettings, Homography, ImageId, RollItem,
+    nearest_quarter_turn, normalized_rotation, Crop, CropDrag, CropHandle, CropSelection,
+    EditSettings, Homography, ImageId, Orientation, RollItem,
 };
 
 use crate::document::references;
@@ -18,7 +19,8 @@ pub(crate) struct CropSession {
     /// The edits when crop mode opened.
     opened: EditSettings,
     selection: Option<Crop>,
-    drag: Option<CropDrag>,
+    /// The drag that goes on, and the selection before it.
+    drag: Option<(CropDrag, Option<Crop>)>,
     /// Rough placements that fit only the opening rotation.
     placements: Vec<RoughMatch>,
 }
@@ -67,7 +69,12 @@ impl Workbench {
                 session.drag = None;
             }
             if before.rotation != settings.rotation {
-                let whole = Crop::new(CropSelection::FULL, before);
+                // Level, because a straightened photo has the empty corners.
+                let level = Orientation {
+                    rotation: normalized_rotation(nearest_quarter_turn(before.rotation)),
+                    ..before
+                };
+                let whole = Crop::new(CropSelection::FULL, level);
                 session.selection.get_or_insert(whole);
             }
         }
@@ -264,25 +271,27 @@ impl Workbench {
     pub fn begin_crop_drag(&mut self, handle: CropHandle, anchor: (f32, f32)) {
         let origin = self.crop_selection();
         if let Some(session) = &mut self.crop_session {
-            session.drag = Some(CropDrag {
+            let drag = CropDrag {
                 handle,
                 origin,
                 anchor,
-            });
+            };
+            session.drag = Some((drag, session.selection));
         }
     }
 
     /// Moves the drag to `pointer`. See [`CropDrag::selection_at`].
     pub fn drag_crop(&mut self, pointer: (f32, f32), smallest: (f32, f32)) {
         let now = self.current_edits().orientation();
-        let selected = self.crop_selection();
         if let Some(session) = &mut self.crop_session {
-            if let Some(drag) = session.drag {
+            if let Some((drag, before)) = session.drag {
                 let selection = drag.selection_at(pointer, smallest);
                 // A click does not count as a new drawing.
-                if selection != selected {
-                    session.selection = selection.map(|selection| Crop::new(selection, now));
-                }
+                session.selection = if pointer == drag.anchor || selection == drag.origin {
+                    before
+                } else {
+                    selection.map(|selection| Crop::new(selection, now))
+                };
             }
         }
     }
@@ -814,6 +823,50 @@ mod tests {
             assert_eq!(crops[0], [0, y, 2000, 2400]);
             assert_eq!(crops[1], [600, 0, 2400, 2000]);
             assert_eq!(crops[3], LARGE_CROP);
+        }
+    }
+
+    #[test]
+    fn a_turn_without_a_selection_leaves_no_empty_corners() {
+        let turns: [fn(&mut Workbench); 2] = [
+            |workbench| turn_to(workbench, 6.0),
+            |workbench| turn_to(workbench, 95.0),
+        ];
+        for turn in turns {
+            let frame = RgbaImage::from_fn(600, 400, |_, _| [90, 90, 90, 255]);
+            let (mut workbench, _) = workbench_with_frame("scan.png", frame);
+            turn_to(&mut workbench, 5.0);
+            workbench.begin_crop();
+            turn(&mut workbench);
+            turn_to(&mut workbench, 5.0);
+            workbench.finish_crop();
+            let image = workbench.preview().unwrap().image;
+            let pixels = image.pixels().as_chunks::<4>().0;
+            let empty = pixels.iter().filter(|pixel| pixel[3] == 0).count();
+            assert!(empty < 20, "{empty} empty pixels");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_straightened_photo_keeps_the_drawn_crop() {
+        let clicks = [
+            (CropHandle::Move, (0.41, 0.53)),
+            (CropHandle::Move, (0.37, 0.41)),
+            (CropHandle::East, (0.79, 0.5)),
+            (CropHandle::New, (0.95, 0.5)),
+        ];
+        for (handle, point) in clicks {
+            let mut workbench = crop_mode_on_a_large_photo(false);
+            turn_to(&mut workbench, 5.0);
+            workbench.begin_crop_drag(handle, point);
+            // Away and back.
+            for pointer in [point, (0.6, 0.6), point] {
+                workbench.drag_crop(pointer, SMALLEST);
+            }
+            workbench.end_crop_drag();
+            turn_to(&mut workbench, 0.0);
+            workbench.finish_crop();
+            assert_eq!(shown_crop(&workbench), Some(LARGE_CROP), "{handle:?}");
         }
     }
 

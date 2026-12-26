@@ -1103,6 +1103,32 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_gets_the_size_that_the_window_shows() {
+        let mut window = window(0);
+        let scan = RgbaImage::from_fn(6000, 4000, |_, _| [9, 9, 9, 255]);
+        (window.workbench, _) = workbench_with_frame("scan.png", scan);
+        for crop in [
+            CropChange::Keep,
+            CropChange::To(CropSelection {
+                left: 0.1111,
+                top: 0.0777,
+                right: 0.6888,
+                bottom: 0.8777,
+            }),
+        ] {
+            let request = RollRequest::Adjust {
+                photos: vec![PhotoRef::Frame(1)],
+                change: EditChange::default(),
+                straightening: None,
+                crop,
+            };
+            window.call(request).unwrap();
+            let shown = window.workbench.preview().unwrap().size;
+            assert_eq!(window.view(view(PhotoRef::Frame(1))).size, shown);
+        }
+    }
+
+    #[test]
     fn straightening_is_measured_from_the_turned_and_flipped_photo() {
         let mut window = window(2);
         let turn = EditChange {

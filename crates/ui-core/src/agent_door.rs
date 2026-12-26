@@ -168,15 +168,16 @@ impl ViewJob {
                 .scan
                 .preview(self.preview_size.of(self.scan.longest_side()))?,
         };
-        let scale = f64::from(source.width()) / f64::from(self.scan.width().max(1));
         let settings = self.settings;
         let mut prepared = settings.prepared(&source).into_owned();
-        if let Some(region) = self.region {
-            let part = region.to_part((prepared.width(), prepared.height()));
-            prepared = prepared.cropped(part.x, part.y, part.width, part.height);
-        }
-        let full = |side: u32| (f64::from(side) / scale).round() as u32;
-        let size = (full(prepared.width()), full(prepared.height()));
+        let size = match self.region {
+            Some(region) => {
+                let part = region.to_part((prepared.width(), prepared.height()));
+                prepared = prepared.cropped(part.x, part.y, part.width, part.height);
+                (part.width, part.height)
+            }
+            None => settings.edited_size((self.scan.width(), self.scan.height())),
+        };
         let fitted = fit_preview(&Arc::new(prepared), config.picture_size);
         let picture = settings.develop_tone(&fitted);
         Ok(PhotoView {

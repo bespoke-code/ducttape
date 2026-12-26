@@ -324,15 +324,12 @@ impl Workbench {
 
     /// Size of the photo the preview shows: the full image after rotation
     /// and crop, or untouched when the edits are hidden.
-    pub(crate) fn edited_size(&self, (width, height): (u32, u32)) -> (u32, u32) {
-        if !self.show_edits {
-            return (width, height);
+    pub(crate) fn edited_size(&self, photo_size: (u32, u32)) -> (u32, u32) {
+        if self.show_edits {
+            self.current_edits().edited_size(photo_size)
+        } else {
+            photo_size
         }
-        let edits = self.current_edits();
-        edits.crop_rect((width, height)).map_or_else(
-            || RgbaImage::rotated_dimensions(width, height, edits.rotation),
-            |crop| (crop.width, crop.height),
-        )
     }
 
     /// Rotation, flips, crop and fitting are expensive but do not change while a tone

@@ -398,7 +398,7 @@ impl CropSelection {
             (self.right - self.left) * old_canvas.0,
             (self.bottom - self.top) * old_canvas.1,
         );
-        if ((after - before) / 90.0).round().rem_euclid(2.0) == 1.0 {
+        if (nearest_quarter_turn(after) - nearest_quarter_turn(before)).rem_euclid(180.0) == 90.0 {
             size = (size.1, size.0);
         }
 
@@ -539,6 +539,11 @@ impl CropDrag {
     }
 }
 
+/// The quarter turn that a photo is straightened from, in degrees.
+pub fn nearest_quarter_turn(degrees: f32) -> f32 {
+    (degrees / 90.0).round() * 90.0
+}
+
 /// Normalizes a clockwise angle into `0..360`.
 pub fn normalized_rotation(degrees: f32) -> f32 {
     if !degrees.is_finite() {
@@ -654,6 +659,15 @@ impl EditSettings {
     /// is the size before any rotation.
     pub fn crop_rect(&self, photo_size: (u32, u32)) -> Option<CropRect> {
         Some(self.crop?.rect(photo_size, self.orientation()))
+    }
+
+    /// The size of a photo after rotation and crop. `photo_size` is the size
+    /// before them.
+    pub fn edited_size(&self, photo_size: (u32, u32)) -> (u32, u32) {
+        self.crop_rect(photo_size).map_or_else(
+            || rotated_size(photo_size, self.orientation()),
+            |crop| (crop.width, crop.height),
+        )
     }
 
     /// True when both settings give the same tone and color adjustments.
@@ -1645,6 +1659,22 @@ mod tests {
         for degrees in [180.0, 0.0] {
             let back = crop.rect((3000, 2000), lying(degrees, false, false));
             assert_eq!((back.width, back.height), (2400, 2000));
+        }
+    }
+
+    #[test]
+    fn a_crop_stays_wide_until_the_next_quarter_turn() {
+        // Straightening goes up to 44.9 degrees to each side.
+        let sides = |drawn: f32, now: f32| {
+            let crop = crop_of([200, 180, 200, 50], (600, 400), lying(drawn, false, false));
+            let rect = crop.rect((600, 400), lying(now, false, false));
+            (rect.width, rect.height)
+        };
+        for (drawn, now) in [(335.0, 21.0), (355.0, 41.0), (40.0, 320.0), (315.1, 44.9)] {
+            let (width, height) = sides(drawn, now);
+            assert!(width > height, "{drawn} to {now}: {width}x{height}");
+            let (width, height) = sides(drawn, now + 90.0);
+            assert!(width < height, "{drawn} to {now} + 90: {width}x{height}");
         }
     }
 
