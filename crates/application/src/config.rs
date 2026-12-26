@@ -26,6 +26,8 @@ const MEBIBYTE: u64 = 1 << 20;
 pub struct AppConfig {
     pub memory: MemoryConfig,
     pub preview: PreviewSize,
+    /// Longest side of the photo in the crop tool, in pixels.
+    pub crop_preview_size: u32,
     pub scan: ScanConfig,
     /// Changes that Undo can take back.
     pub history_steps: usize,
@@ -198,6 +200,7 @@ impl AppConfig {
             min: 0,
             max: 0,
         },
+        crop_preview_size: 0,
         scan: ScanConfig {
             max_size: None,
             thumbnail_size: 0,
@@ -318,6 +321,7 @@ impl AppConfig {
         let Self {
             memory,
             preview,
+            crop_preview_size,
             scan,
             history_steps,
             stitching,
@@ -344,6 +348,7 @@ impl AppConfig {
             "preview_size_percent" => preview.percent = number(value, 1..=100)?,
             "preview_min_size" => preview.min = number(value, 1..)?,
             "preview_max_size" => preview.max = number(value, 1..)?,
+            "preview_crop_size" => *crop_preview_size = number(value, 1..)?,
             "scan_max_size" => {
                 scan.max_size = if value.eq_ignore_ascii_case(NONE) {
                     None
@@ -451,6 +456,79 @@ mod tests {
         assert!(config.preview.min <= config.preview.max);
         assert!(config.agents.sheet_cell_gap < config.agents.sheet_cell_size);
         assert!(config.memory.limit_choices.is_sorted());
+    }
+
+    /// A value that is not in the file stays zero. The patterns name every
+    /// field, so a new one does not compile until this test covers it.
+    #[test]
+    fn the_file_sets_every_value() {
+        let AppConfig {
+            memory:
+                MemoryConfig {
+                    limit: _,
+                    limit_choices,
+                    automatic_percent,
+                    automatic_max,
+                    automatic_unknown,
+                    preview_share,
+                },
+            preview: PreviewSize { percent, min, max },
+            crop_preview_size,
+            scan:
+                ScanConfig {
+                    max_size,
+                    thumbnail_size,
+                },
+            history_steps,
+            stitching: StitchingConfig { film_alignment },
+            agents:
+                AgentConfig {
+                    allowed,
+                    follow: _,
+                    picture_size,
+                    picture_quality,
+                    sheet_frames,
+                    sheet_columns,
+                    sheet_cell_size,
+                    sheet_cell_gap,
+                    histogram_steps,
+                    work_time,
+                    answer_time,
+                    active_time,
+                    recent_actions,
+                },
+        } = AppConfig::default();
+        assert!(film_alignment && allowed);
+        assert!(max_size.is_some());
+        assert!(!limit_choices.is_empty());
+        for size in [
+            min,
+            max,
+            crop_preview_size,
+            thumbnail_size,
+            picture_size,
+            sheet_cell_size,
+            sheet_cell_gap,
+        ] {
+            assert_ne!(size, 0);
+        }
+        for share in [automatic_percent, preview_share, percent, picture_quality] {
+            assert_ne!(share, 0);
+        }
+        for count in [
+            history_steps,
+            sheet_frames,
+            sheet_columns,
+            histogram_steps,
+            recent_actions,
+        ] {
+            assert_ne!(count, 0);
+        }
+        assert_ne!(automatic_max, 0);
+        assert_ne!(automatic_unknown, 0);
+        for time in [work_time, answer_time, active_time] {
+            assert!(!time.is_zero());
+        }
     }
 
     #[test]

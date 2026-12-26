@@ -57,13 +57,16 @@ fn main() {
     }
     // Held until the probe ends; dropping it removes the cache directory.
     let cache = CacheDir::create().expect("cache directory");
-    let roll_service = RollService::new(Arc::new(FileImageRepository::default()))
-        .with_limits(
-            config
-                .memory
-                .limits(config.memory.automatic(physical_memory())),
-        )
-        .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
+    let roll_service = RollService::new(Arc::new(FileImageRepository {
+        max_dimension: config.scan.max_size,
+        thumbnail_size: config.scan.thumbnail_size,
+    }))
+    .with_limits(
+        config
+            .memory
+            .limits(config.memory.automatic(physical_memory())),
+    )
+    .with_panorama_store(Arc::new(PanoramaFiles::in_folder(cache.path())));
     let stitch_service = stitcher();
     let mut workbench = Workbench::new();
     let limits = roll_service.limits();

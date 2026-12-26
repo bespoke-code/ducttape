@@ -28,11 +28,12 @@ pub(crate) struct PreparedPreviewCache {
     pub(crate) image: Arc<RgbaImage>,
 }
 
-/// The crop viewport image in its two steps, so a crop drag reuses all of
+/// The crop viewport image in its three steps, so a crop drag reuses all of
 /// them and a tone change develops only the last one.
 #[derive(Clone, Debug)]
 pub(crate) struct CropPreviewCache {
     pub(crate) source: Arc<RgbaImage>,
+    pub(crate) fitted: Arc<RgbaImage>,
     /// The edits that made `oriented`. Only rotation and flips count.
     pub(crate) orientation: EditSettings,
     pub(crate) oriented: Arc<RgbaImage>,
@@ -106,9 +107,13 @@ impl Workbench {
         let reusable = cache
             .take()
             .filter(|cache| Arc::ptr_eq(&cache.source, &unedited));
+        let fitted = reusable.as_ref().map_or_else(
+            || fit_preview(&unedited, self.crop_preview_size),
+            |cache| cache.fitted.clone(),
+        );
         let oriented = match &reusable {
             Some(cache) if cache.orientation.same_orientation(&edits) => cache.oriented.clone(),
-            _ => shared_oriented(&edits, &unedited),
+            _ => shared_oriented(&edits, &fitted),
         };
         let developed = reusable
             .as_ref()
@@ -127,6 +132,7 @@ impl Workbench {
         });
         *cache = Some(CropPreviewCache {
             source: unedited,
+            fitted,
             orientation: edits.clone(),
             oriented,
             tones,
@@ -763,6 +769,36 @@ mod tests {
         assert!(
             best < FRAME_BUDGET,
             "crop preview took {best:?}, above the {FRAME_BUDGET:?} frame budget"
+        );
+    }
+
+    #[test]
+    #[ignore = "performance test; run with `just perf`"]
+    fn straightening_a_large_photo_stays_smooth() {
+        let mut workbench = workbench_with(patterned_image(12_000, 8000));
+        let id = workbench.selected().unwrap();
+        let mut straighten = |rotation: f32| {
+            workbench.update_edits(
+                id,
+                EditSettings {
+                    rotation,
+                    ..EditSettings::default()
+                },
+            );
+            let start = Instant::now();
+            black_box(workbench.crop_preview());
+            start.elapsed()
+        };
+        straighten(1.0);
+        let best = (0..6)
+            .map(|step| straighten(1.1 + step as f32 * 0.1))
+            .min()
+            .unwrap_or_default();
+        // The photo turns again on each step, which takes longer than a frame.
+        let budget = FRAME_BUDGET * 2;
+        assert!(
+            best < budget,
+            "a step of the straighten slider took {best:?}, above {budget:?}"
         );
     }
 

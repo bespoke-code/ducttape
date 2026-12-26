@@ -48,6 +48,8 @@ pub struct Workbench {
     pub(crate) histogram_cache: RefCell<Option<(u64, Histogram)>>,
     /// Longest side of the image shown on the canvas.
     pub(crate) preview_size: PreviewSize,
+    /// Longest side of the photo in the crop tool.
+    pub(crate) crop_preview_size: u32,
     /// Photos and preview sizes a worker could not decode.
     pub(crate) unreadable_previews: std::collections::HashSet<(RollItem, u32)>,
 }
@@ -85,6 +87,7 @@ impl Workbench {
             crop_preview_cache: RefCell::new(None),
             histogram_cache: RefCell::new(None),
             preview_size: config.preview,
+            crop_preview_size: config.crop_preview_size,
             unreadable_previews: std::collections::HashSet::new(),
         }
     }
