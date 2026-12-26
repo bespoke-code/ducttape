@@ -25,5 +25,14 @@ muda = { version = "0.21", default-features = false }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSToolbar", "NSWindow"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication"] }
+winit = { version = "0.30", default-features = false }
+
+# AppKit works only on the main thread, which the test harness does not use.
+[[test]]
+name = "quit"
+harness = false
+
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"

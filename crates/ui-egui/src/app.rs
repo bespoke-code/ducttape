@@ -96,6 +96,24 @@ pub struct DucttapeApp {
     pub(crate) full_screen: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum QuitStep {
+    Nothing,
+    Ask,
+    Close,
+}
+
+/// `closes`: the window is about to close. `held_back`: macOS wanted to quit
+/// the app. It does not try again, so the app closes the window when the last
+/// photo was exported meanwhile.
+fn quit_step(must_ask: bool, closes: bool, held_back: bool) -> QuitStep {
+    match (must_ask, closes || held_back) {
+        (true, true) => QuitStep::Ask,
+        (false, true) if held_back => QuitStep::Close,
+        _ => QuitStep::Nothing,
+    }
+}
+
 impl eframe::App for DucttapeApp {
     fn on_exit(&mut self) {
         self.jobs.finish_export();
@@ -296,6 +314,7 @@ impl eframe::App for DucttapeApp {
             // that just ended becomes a step in the next frame.
             ctx.request_repaint();
         }
+        self.update_quit_guard();
         self.open_requested_panel(frame);
     }
 }
@@ -371,6 +390,8 @@ impl DucttapeApp {
         let workbench = Workbench::new();
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
+        #[cfg(target_os = "macos")]
+        native::guard_termination(wake.clone());
         let mut jobs = Jobs::new(roll, stitch, wake.clone(), release_memory);
         jobs.add(pending_paths);
         let export_sheet = ExportSheet::new(home);
@@ -704,13 +725,32 @@ impl DucttapeApp {
     /// Keeps the window open when it would close with work that is not
     /// exported, and asks first.
     fn guard_quit(&mut self, ctx: &egui::Context) {
+        self.update_quit_guard();
+        #[cfg(target_os = "macos")]
+        let held_back = native::take_quit_request();
+        #[cfg(not(target_os = "macos"))]
+        let held_back = false;
         let closes = ctx.input(|input| input.viewport().close_requested());
-        if closes && !self.quit_agreed && self.workbench.unexported_photos() > 0 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.quit_alert = true;
+        match quit_step(self.must_ask_to_quit(), closes, held_back) {
+            QuitStep::Nothing => {}
+            QuitStep::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            QuitStep::Ask => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.quit_alert = true;
+            }
         }
+    }
+
+    fn must_ask_to_quit(&self) -> bool {
+        !self.quit_agreed && self.workbench.unexported_photos() > 0
+    }
+
+    /// macOS decides about a quit from the Dock between two frames.
+    fn update_quit_guard(&self) {
+        #[cfg(target_os = "macos")]
+        native::ask_before_quit(self.must_ask_to_quit());
     }
 
     fn quit_alert(&mut self, ctx: &egui::Context) {
@@ -758,6 +798,18 @@ impl DucttapeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_asks_only_when_there_is_something_to_lose() {
+        let steps = |must_ask| {
+            [(false, false), (true, false), (false, true), (true, true)]
+                .map(|(closes, held_back)| quit_step(must_ask, closes, held_back))
+        };
+        use QuitStep::{Ask, Close, Nothing};
+        assert_eq!(steps(true), [Nothing, Ask, Ask, Ask]);
+        // A quit that macOS held back does not get lost.
+        assert_eq!(steps(false), [Nothing, Nothing, Close, Close]);
+    }
 
     /// Whether a control can move, in a frame with each list of events.
     fn moves(frames: Vec<Vec<egui::Event>>) -> Vec<bool> {
