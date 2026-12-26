@@ -17,6 +17,7 @@ use stitch_testkit::{
     InMemoryOverlapAligner,
 };
 
+use crate::previews::Previews;
 use crate::*;
 
 /// A stitcher that finds no matches in flat frames.
@@ -48,14 +49,12 @@ pub(crate) fn stitch_now(workbench: &mut Workbench, service: &RollService) -> Co
 impl Workbench {
     /// Makes previews with the longest side `size`, whatever the photo.
     pub(crate) fn set_preview_size(&mut self, size: u32) {
-        self.preview_size = PreviewSize {
+        let size = PreviewSize {
             percent: 100,
             min: size,
             max: size,
         };
-        self.preview_cache.replace(None);
-        self.prepared_preview_cache.replace(None);
-        self.crop_preview_cache.replace(None);
+        self.previews = Previews::new(size, self.previews.crop_size);
         self.revision += 1;
     }
 

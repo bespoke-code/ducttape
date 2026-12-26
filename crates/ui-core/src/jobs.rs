@@ -20,8 +20,9 @@ use stitch_domain::{
 
 use crate::background::{Background, News, Wake};
 use crate::export::ExportJob;
+use crate::photo::StitchedPanorama;
 use crate::running::Running;
-use crate::stitching::{StitchJob, StitchedPanorama};
+use crate::stitching::StitchJob;
 use crate::view::StitchState;
 use crate::workbench::{plural, PhotoVersion, Workbench};
 
@@ -1179,7 +1180,7 @@ mod tests {
             worker: crash(),
         });
         rig.poll_until(|rig| rig.jobs.preview_decode.is_none());
-        assert!(rig.workbench.unreadable_previews.contains(&(item, 7)));
+        assert!(rig.workbench.previews.unreadable.contains(&(item, 7)));
     }
 
     #[test]

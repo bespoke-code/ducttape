@@ -78,7 +78,8 @@ impl ExportJob {
 impl Workbench {
     /// The files of the roll export, in list order.
     pub fn export_plan(&self, extension: &str) -> Vec<ExportEntry> {
-        self.roll
+        self.document
+            .roll
             .file_names(extension)
             .into_iter()
             .map(|(item, file_name)| {
@@ -88,7 +89,10 @@ impl Workbench {
                     }
                     RollItem::Single(id) => (
                         true,
-                        format!("Frame {}", self.roll.frame_number(id).unwrap_or_default()),
+                        format!(
+                            "Frame {}",
+                            self.document.roll.frame_number(id).unwrap_or_default()
+                        ),
                     ),
                 };
                 ExportEntry {
@@ -109,11 +113,11 @@ impl Workbench {
         extension: &str,
         options: SaveOptions,
     ) -> CoreResult<ExportJob> {
-        if self.roll.is_empty() {
+        if self.document.roll.is_empty() {
             return Err(CoreError::EmptyRoll);
         }
         let mut files = Vec::new();
-        for (item, name) in self.roll.file_names(extension) {
+        for (item, name) in self.document.roll.file_names(extension) {
             let (Some(scan), Some(version)) = (self.scan_of(item), self.version(item)) else {
                 continue;
             };
@@ -145,9 +149,9 @@ impl Workbench {
     /// The photo as an export would write it now. `None` for a panorama that
     /// is not stitched.
     fn version(&self, photo: RollItem) -> Option<PhotoVersion> {
-        let (_, thumbnail) = self.picture(photo)?;
+        let (_, thumbnail) = self.document.picture(photo)?;
         Some(PhotoVersion {
-            photo: self.photo(photo),
+            photo: self.document.photo(photo),
             thumbnail: thumbnail.clone(),
         })
     }
@@ -167,7 +171,8 @@ impl Workbench {
     /// How many photos no file shows as they are now: with new edits or
     /// metadata, or panoramas that were grouped or stitched since the export.
     pub fn unexported_photos(&self) -> usize {
-        self.roll
+        self.document
+            .roll
             .list()
             .items()
             .into_iter()
@@ -226,6 +231,7 @@ impl Workbench {
     pub(crate) fn ensure_not_source(&self, locator: &ImageLocator) -> CoreResult<()> {
         let target = comparable_path(locator.as_str());
         if self
+            .document
             .roll
             .images()
             .iter()
@@ -248,7 +254,8 @@ impl Workbench {
 
     /// The folder an export starts in: the folder of the first scan.
     pub fn default_export_folder(&self) -> Option<PathBuf> {
-        self.roll
+        self.document
+            .roll
             .images()
             .first()
             .and_then(|image| Path::new(image.locator.as_str()).parent())
@@ -258,7 +265,7 @@ impl Workbench {
     /// The folder a roll export writes to: one named after the roll in
     /// `parent`.
     pub fn export_folder(&self, parent: &Path) -> PathBuf {
-        parent.join(self.roll.folder_name())
+        parent.join(self.document.roll.folder_name())
     }
 }
 

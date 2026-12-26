@@ -7,7 +7,7 @@ use crate::workbench::Workbench;
 
 impl Workbench {
     pub fn can_start_new_roll(&self) -> bool {
-        !self.roll.is_empty() && !self.is_busy()
+        !self.document.roll.is_empty() && !self.is_busy()
     }
 
     pub fn can_add_scans(&self) -> bool {
@@ -17,7 +17,7 @@ impl Workbench {
     /// Crop mode blocks every export: its turns, flips and selection are not
     /// confirmed yet.
     pub fn can_export_roll(&self) -> bool {
-        !self.roll.is_empty() && !self.is_busy() && !self.is_cropping()
+        !self.document.roll.is_empty() && !self.is_busy() && !self.is_cropping()
     }
 
     pub fn can_export_photo(&self) -> bool {

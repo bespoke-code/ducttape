@@ -607,7 +607,7 @@ impl Desk<'_> {
             scan,
             settings,
             region: request.region,
-            preview_size: self.workbench.preview_size,
+            preview_size: self.workbench.previews.size,
             edits,
         })))
     }
@@ -866,7 +866,7 @@ mod tests {
             let frames = panorama.frames().to_vec();
             for frame in frames.into_iter().skip(1) {
                 let right = stitch_domain::Homography::translation(30.0, 0.0);
-                self.workbench.manual.insert(frame, right);
+                self.workbench.document.manual.insert(frame, right);
             }
             let state = self.state(RollRequest::Stitch {
                 panoramas: vec![id],
