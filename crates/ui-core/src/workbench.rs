@@ -8,8 +8,8 @@ use stitch_domain::{
     CoreError, CoreResult, ImageId, Panorama, PanoramaId, RgbaImage, Roll, RollItem, StitchOptions,
 };
 
+use crate::crop::CropSession;
 use crate::document::Document;
-use crate::edits::CropSession;
 use crate::history::History;
 use crate::photo::{Photo, StitchedPanorama};
 use crate::previews::Previews;
