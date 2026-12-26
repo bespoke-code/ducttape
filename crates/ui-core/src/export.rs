@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn roll_export_writes_only_ready_entries_at_default_quality() {
+    fn roll_export_writes_only_ready_entries_at_the_chosen_quality() {
         let repo = repo_with(5);
         let workbench = roll_with_named_panorama(&repo);
         let service = RollService::new(repo.clone());
@@ -337,7 +337,7 @@ mod tests {
                 &service,
                 Path::new("Roll 12"),
                 "jpg",
-                &SaveOptions::default(),
+                &SaveOptions { jpeg_quality: 88 },
             )
             .unwrap();
         assert_eq!(written, 2);
@@ -349,8 +349,8 @@ mod tests {
         assert_eq!(
             qualities,
             [
-                ("Roll 12/FSC_001_Lake_at_Dusk.jpg", 95),
-                ("Roll 12/FSC_003.jpg", 95),
+                ("Roll 12/FSC_001_Lake_at_Dusk.jpg", 88),
+                ("Roll 12/FSC_003.jpg", 88),
             ]
         );
         assert!(matches!(
