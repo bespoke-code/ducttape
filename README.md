@@ -175,6 +175,8 @@ ducttape mcp setup
 This adds ducttape's MCP server to each of the two that is installed. If an
 entry exists, the command checks it, and updates it if ducttape moved.
 
+Without the command, as with the `.dmg`, click **Set Up** in **Settings > Agents**.
+
 | Command | What it does |
 | --- | --- |
 | `ducttape mcp setup claude` | Set up only Claude Code. |
