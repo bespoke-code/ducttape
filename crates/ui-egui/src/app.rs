@@ -96,6 +96,24 @@ pub struct DucttapeApp {
     pub(crate) full_screen: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum QuitStep {
+    Nothing,
+    Ask,
+    Close,
+}
+
+/// What to do when the window is about to close, or when macOS wanted to quit
+/// the app and was `held_back`. macOS does not try again, so the app closes
+/// the window when the last photo was exported meanwhile.
+fn quit_step(must_ask: bool, held_back: bool) -> QuitStep {
+    match (must_ask, held_back) {
+        (true, _) => QuitStep::Ask,
+        (false, true) => QuitStep::Close,
+        (false, false) => QuitStep::Nothing,
+    }
+}
+
 impl eframe::App for DucttapeApp {
     fn on_exit(&mut self) {
         self.jobs.finish_export();
@@ -296,6 +314,7 @@ impl eframe::App for DucttapeApp {
             // that just ended becomes a step in the next frame.
             ctx.request_repaint();
         }
+        self.update_quit_guard();
         self.open_requested_panel(frame);
     }
 }
@@ -371,6 +390,8 @@ impl DucttapeApp {
         let workbench = Workbench::new();
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
+        #[cfg(target_os = "macos")]
+        native::guard_termination(wake.clone());
         let mut jobs = Jobs::new(roll, stitch, wake.clone(), release_memory);
         jobs.add(pending_paths);
         let export_sheet = ExportSheet::new(home);
@@ -704,13 +725,35 @@ impl DucttapeApp {
     /// Keeps the window open when it would close with work that is not
     /// exported, and asks first.
     fn guard_quit(&mut self, ctx: &egui::Context) {
+        self.update_quit_guard();
+        #[cfg(target_os = "macos")]
+        let held_back = native::take_quit_request();
+        #[cfg(not(target_os = "macos"))]
+        let held_back = false;
         let closes = ctx.input(|input| input.viewport().close_requested());
-        if closes && !self.quit_agreed && self.workbench.unexported_photos() > 0 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.quit_alert = true;
+        if !closes && !held_back {
+            return;
         }
+        match quit_step(self.must_ask_to_quit(), held_back) {
+            QuitStep::Nothing => {}
+            QuitStep::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            QuitStep::Ask => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.quit_alert = true;
+            }
+        }
+    }
+
+    fn must_ask_to_quit(&self) -> bool {
+        !self.quit_agreed && self.workbench.unexported_photos() > 0
+    }
+
+    /// macOS decides about a quit from the Dock between two frames.
+    fn update_quit_guard(&self) {
+        #[cfg(target_os = "macos")]
+        native::ask_before_quit(self.must_ask_to_quit());
     }
 
     fn quit_alert(&mut self, ctx: &egui::Context) {
@@ -721,6 +764,7 @@ impl DucttapeApp {
         if count == 0 {
             // An export ended meanwhile.
             self.quit_alert = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         let text = format!("You lose the changes to {count} photo{}.", plural(count));
@@ -758,6 +802,15 @@ impl DucttapeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_asks_only_when_there_is_something_to_lose() {
+        for held_back in [false, true] {
+            assert_eq!(quit_step(true, held_back), QuitStep::Ask);
+        }
+        assert_eq!(quit_step(false, false), QuitStep::Nothing);
+        assert_eq!(quit_step(false, true), QuitStep::Close);
+    }
 
     /// Whether a control can move, in a frame with each list of events.
     fn moves(frames: Vec<Vec<egui::Event>>) -> Vec<bool> {

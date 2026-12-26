@@ -2131,6 +2131,7 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -3373,7 +3374,9 @@ dependencies = [
  "stitch-application",
  "stitch-domain",
  "stitch-renderer-wgpu",
+ "stitch-testkit",
  "stitch-ui-core",
+ "winit",
 ]
 
 [[package]]
