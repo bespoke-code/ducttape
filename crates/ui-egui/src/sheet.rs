@@ -3,8 +3,9 @@
 //! sides, and its curve grows with its size.
 
 use egui::{
-    vec2, Align2, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Modal,
-    ModalResponse, RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, Window,
+    vec2, Align, Align2, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Key, Layout,
+    Margin, Modal, ModalResponse, Modifiers, RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2,
+    WidgetInfo, Window,
 };
 
 use crate::style::{self, ACCENT};
@@ -66,6 +67,36 @@ pub(crate) fn default_button(text: &str) -> Button<'_> {
 pub(crate) fn destructive_button(text: &str) -> Button<'_> {
     let red = Color32::from_rgb(255, 59, 48);
     capsule(Button::new(RichText::new(text).color(Color32::WHITE)).fill(red))
+}
+
+/// An alert before the user loses work. `Some(true)` is the button `action`,
+/// `Some(false)` is Cancel.
+pub(crate) fn destructive_alert(
+    ctx: &Context,
+    question: &str,
+    text: &str,
+    action: &str,
+) -> Option<bool> {
+    let response = sheet(ctx, question, ALERT_WIDTH, |ui| {
+        title(ui, question);
+        ui.label(text);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let agreed = ui.add(destructive_button(action)).clicked();
+            let cancel = ui.add(button("Cancel")).clicked();
+            (agreed, cancel)
+        })
+        .inner
+    });
+    let (agreed, mut cancel) = response.inner;
+    if response.is_top_modal {
+        cancel |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    }
+    if agreed {
+        Some(true)
+    } else {
+        cancel.then_some(false)
+    }
 }
 
 /// Large buttons are capsules.

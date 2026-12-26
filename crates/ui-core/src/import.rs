@@ -59,6 +59,7 @@ impl Workbench {
         self.gear.fill(&mut metadata);
         self.edits.insert(id, EditSettings::default());
         self.metadata.insert(id, metadata);
+        self.mark_imported(id);
         self.after_roll_change(&references, &[]);
         if let Some(import) = self.import.as_mut() {
             import.added += 1;

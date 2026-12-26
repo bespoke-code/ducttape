@@ -2,7 +2,7 @@
 //! and Pause, and the alerts for what the user decides.
 
 use eframe::egui;
-use egui::{Align, Key, Layout, Modifiers, RichText};
+use egui::RichText;
 use stitch_domain::ImageId;
 use stitch_ui_core::{Activity, AgentNews, Polled, PreviewTarget, Question, SetupState};
 
@@ -28,6 +28,7 @@ impl DucttapeApp {
             || self.picker.is_some()
             || self.export_sheet.is_open()
             || self.replace_alert.is_some()
+            || self.quit_alert
             || self.dialog.is_open()
             || ctx.input(|input| input.pointer.any_down())
             || ctx.egui_wants_keyboard_input();
@@ -78,7 +79,13 @@ impl DucttapeApp {
     /// The alert for the question of an agent, if there is one.
     pub(crate) fn agent_alert(&mut self, ctx: &egui::Context) {
         let answer = match self.agent.question() {
-            Some(Question::NewRoll) => new_roll_alert(ctx),
+            Some(Question::NewRoll) => sheet::destructive_alert(
+                ctx,
+                "Start a New Roll?",
+                "An agent wants to start a new roll. You lose the panoramas and edits of the open \
+                 roll. The scans stay on disk.",
+                "New Roll",
+            ),
             Some(Question::Replace(files)) => {
                 ReplaceAlert::new(self.workbench.roll_folder_name(), files.clone()).show(ctx)
             }
@@ -165,31 +172,4 @@ fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         ui.add(sheet::button(text).min_size(WIDE_BUTTON))
     })
     .inner
-}
-
-/// `Some(true)` starts the new roll, `Some(false)` keeps the open one.
-fn new_roll_alert(ctx: &egui::Context) -> Option<bool> {
-    let response = sheet::sheet(ctx, "agent-new-roll", sheet::ALERT_WIDTH, |ui| {
-        sheet::title(ui, "Start a New Roll?");
-        ui.label(
-            "An agent wants to start a new roll. You lose the panoramas and edits of the open \
-             roll. The scans stay on disk.",
-        );
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let start = ui.add(sheet::destructive_button("New Roll")).clicked();
-            let cancel = ui.add(sheet::button("Cancel")).clicked();
-            (start, cancel)
-        })
-        .inner
-    });
-    let (start, mut cancel) = response.inner;
-    if response.is_top_modal {
-        cancel |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-    }
-    if start {
-        Some(true)
-    } else {
-        cancel.then_some(false)
-    }
 }
