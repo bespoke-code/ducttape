@@ -95,14 +95,15 @@ Download the package for your system from
 | --- | --- | --- |
 | Ubuntu 24.04+, Debian 13+ | `.deb` | `sudo apt install ./ducttape_*.deb` |
 | Omarchy, Arch | `.pkg.tar.xz` | `sudo pacman -U ./ducttape-*.pkg.tar.xz` |
-| macOS | `.pkg` | Open, then follow the installer |
+| macOS, Apple silicon (M1 or newer) | `.pkg` | Open, then follow the installer |
 
 These packages also install the `ducttape` command. For macOS there is a `.dmg`
 too, without the command: drag the app to Applications.
 
 Apple has not notarized the app, so macOS blocks each version once. Open the
-package, or the app from the `.dmg`, then go to **System Settings > Privacy &
-Security** and click **Open Anyway**.
+package, or the app from the `.dmg`, and click **Done** in the warning, not
+**Move to Trash**. Then go to **System Settings > Privacy & Security**, scroll
+down and click **Open Anyway**, and again in the next warning.
 
 ### Build from source
 
