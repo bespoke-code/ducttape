@@ -1,6 +1,7 @@
 //! Quits ducttape in every way that macOS has, with the real app in a real
 //! AppKit process. Each case runs in a process of its own, because AppKit ends
-//! it. No window shows up, and the apps do not come to the front.
+//! it. No window shows up, and the apps do not come to the front. One case
+//! checks the title bar on the way.
 
 // Each case starts this program again.
 #![allow(clippy::disallowed_types)]
@@ -62,6 +63,9 @@ mod macos {
         Edit,
         /// Changes the photo back while the app draws a frame, the last one.
         Undo,
+        /// Opens and leaves the field for the roll name, which is in the title
+        /// bar. The window must not move while the user selects text there.
+        RenameRoll,
         /// Starts an export that ends with `EndExport`.
         Export,
         EndExport,
@@ -103,6 +107,7 @@ mod macos {
 
     const CASES: &[Case] = &[
         case("quit before the first frame", &[Quit, Ends]),
+        case("the roll name", &[RenameRoll, Quit, Ends]),
         case(
             "nothing to lose after an export",
             &[Edit, Export, EndExport, Quit, Ends],
@@ -383,6 +388,18 @@ mod macos {
             }
         }
 
+        fn click(&mut self, pos: egui::Pos2) {
+            self.draw(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.draw(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+
         /// Lets an agent do something, drawing frames until it is done.
         fn call(&mut self, request: RollRequest) {
             let door = self.door.clone();
@@ -473,6 +490,25 @@ mod macos {
                 Undo => {
                     choose_undo();
                     ducttape.draw(Vec::new());
+                }
+                RenameRoll => {
+                    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+                    let window = app.windows().firstObject().unwrap();
+                    // The buttons have their final place in the second frame.
+                    ducttape.draw(Vec::new());
+                    ducttape.draw(Vec::new());
+                    assert!(window.isMovable());
+                    let name = egui::pos2(140.0, 18.0);
+                    ducttape.click(name);
+                    assert!(!window.isMovable());
+                    ducttape.press(Key::Escape);
+                    assert!(window.isMovable());
+                    ducttape.click(name);
+                    assert!(!window.isMovable());
+                    let canvas = egui::pos2(720.0, 700.0);
+                    ducttape.click(canvas);
+                    ducttape.draw(Vec::new());
+                    assert!(window.isMovable());
                 }
                 Export => {
                     let door = ducttape.door.clone();
