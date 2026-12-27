@@ -633,9 +633,15 @@
   }
 
   .card {
-    border: 1px dashed var(--line);
+    border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 26px;
+    text-decoration: none;
+    transition: border-color 0.15s;
+  }
+
+  .card:hover {
+    border-color: var(--dim);
   }
 
   .card h3 {
@@ -646,18 +652,6 @@
 
   .card p {
     margin: 0;
-  }
-
-  /* Until the first release: faded, but still readable */
-  .soon h2,
-  .soon p,
-  .soon h3,
-  .soon code {
-    color: #857f73;
-  }
-
-  .soon code {
-    background: none;
   }
 
   .source-title {
@@ -727,7 +721,6 @@
   :focus-visible {
     outline: 2px solid var(--amber);
     outline-offset: 3px;
-    border-radius: 6px;
   }
 
   /* Reduced motion */
@@ -872,6 +865,13 @@
         </div>
         <div class="notes">
           <div class="note">
+            <h3>Without the command</h3>
+            <p>
+              The <code>.dmg</code> has only the app. Click <b>Set Up</b> in
+              <b>Settings &gt; Agents</b> instead.
+            </p>
+          </div>
+          <div class="note">
             <h3>The agent does the steps</h3>
             <p>Import → group → stitch → invert and adjust → crop → export.</p>
           </div>
@@ -898,35 +898,31 @@
 
   <section id="start">
     <div class="wrap">
-      <!-- When a release exists: remove "soon" and the label, and make each card a link to it. -->
-      <div class="soon">
-        <div class="head">
-          <div class="edge">Coming soon</div>
-          <h2>Download ducttape.</h2>
-          <p>Ready-made packages for macOS and Linux.</p>
-        </div>
-        <div class="downloads">
-          <div class="card">
-            <h3>macOS</h3>
-            <p>
-              Installer (<code>.pkg</code>) or disk image (<code>.dmg</code>)
-              for Apple silicon (M1 or newer)
-            </p>
-          </div>
-          <div class="card">
-            <h3>Ubuntu and Debian</h3>
-            <p>
-              Package (<code>.deb</code>) for x86-64 and ARM. Needs Ubuntu 24.04
-              or Debian 13, or newer.
-            </p>
-          </div>
-          <div class="card">
-            <h3>Arch and Omarchy</h3>
-            <p>Package (<code>.pkg.tar.xz</code>) for x86-64 and ARM</p>
-          </div>
-        </div>
+      <div class="head">
+        <h2>Download ducttape.</h2>
+        <p>Ready-made packages for macOS and Linux.</p>
       </div>
-      <h3 class="source-title">Until then, build it from source</h3>
+      <div class="downloads">
+        <a class="card" href="https://github.com/bespoke-code/ducttape/releases/latest">
+          <h3>macOS ↗</h3>
+          <p>
+            Installer (<code>.pkg</code>) or disk image (<code>.dmg</code>)
+            for Apple silicon (M1 or newer)
+          </p>
+        </a>
+        <a class="card" href="https://github.com/bespoke-code/ducttape/releases/latest">
+          <h3>Ubuntu and Debian ↗</h3>
+          <p>
+            Package (<code>.deb</code>) for x86-64 and ARM. Needs Ubuntu 24.04
+            or Debian 13, or newer.
+          </p>
+        </a>
+        <a class="card" href="https://github.com/bespoke-code/ducttape/releases/latest">
+          <h3>Arch and Omarchy ↗</h3>
+          <p>Package (<code>.pkg.tar.xz</code>) for x86-64 and ARM</p>
+        </a>
+      </div>
+      <h3 class="source-title">Or build it from source</h3>
       <p class="source-needs">
         You need <a href="https://rustup.rs">Rust</a> 1.95 or newer and
         <a href="https://github.com/casey/just">just</a>. Linux also needs the
