@@ -22,7 +22,9 @@ const MIN_PROGRESS_WIDTH: f32 = 48.0;
 /// Width kept for the Stop button beside the progress bar.
 const STOP_WIDTH: f32 = 48.0;
 /// The roll title keeps this width in the smallest window while work runs.
-const MIN_TITLE_WIDTH: f32 = 80.0;
+const MIN_TITLE_WIDTH: f32 = 64.0;
+/// Width of the center tools, also in crop mode.
+const CENTER_WIDTH: f32 = 430.0;
 /// Widest field for renaming the roll.
 const RENAME_WIDTH: f32 = 400.0;
 
@@ -133,13 +135,8 @@ impl DucttapeApp {
 
         let mut chosen = None;
         let full = ui.max_rect();
-        let center_width = if self.workbench.is_cropping() {
-            420.0
-        } else {
-            430.0
-        };
         let center =
-            egui::Rect::from_center_size(full.center(), egui::vec2(center_width, full.height()));
+            egui::Rect::from_center_size(full.center(), egui::vec2(CENTER_WIDTH, full.height()));
         ui.horizontal_centered(|ui| {
             if cfg!(target_os = "macos") && !self.full_screen {
                 ui.add_space(MACOS_WINDOW_CONTROLS_WIDTH);
@@ -436,9 +433,11 @@ impl DucttapeApp {
             .then_some(Command::Crop)
     }
 
-    /// Rotate and flip the shown photo, also in crop mode.
+    /// Rotate and flip the shown photo, also in crop mode. The original does
+    /// not show a turn, so they are off then.
     pub(crate) fn orientation_buttons(&mut self, ui: &mut egui::Ui) {
-        let enabled = self.workbench.has_preview();
+        let shows_turns = self.workbench.show_edits() || self.workbench.is_cropping();
+        let enabled = self.workbench.has_preview() && shows_turns;
         icons::toolbar_group(ui, |ui| {
             if let Some(turn) = rotate_buttons(ui, enabled) {
                 let edits = self.workbench.current_edits();
@@ -479,8 +478,13 @@ mod tests {
     #[test]
     fn the_title_the_progress_bar_and_stop_fit_beside_the_center_tools() {
         let gap = 8.0;
-        // The free space on macOS in the smallest and in the default window.
-        for free in [173.0, 413.0] {
+        // What macOS has left of the title: window controls and the sidebar
+        // button.
+        let before = 134.0;
+        // The free space in the smallest and in the default window.
+        let [small, large] =
+            [960.0, 1440.0].map(|window| (window - CENTER_WIDTH) / 2.0 - gap - before);
+        for free in [small, large] {
             for stop in [false, true] {
                 let (title, bar) = title_and_progress(free, gap, true, stop);
                 let stop_width = if stop { gap + STOP_WIDTH } else { 0.0 };
@@ -490,8 +494,9 @@ mod tests {
                 assert!(title + bar_width + stop_width <= free);
             }
         }
-        assert_eq!(title_and_progress(413.0, gap, false, false), (413.0, 0.0));
-        assert_eq!(title_and_progress(413.0, gap, true, true).1, PROGRESS_WIDTH);
-        assert_eq!(title_and_progress(173.0, gap, true, true).1, 0.0);
+        assert_eq!(title_and_progress(large, gap, false, false), (large, 0.0));
+        assert_eq!(title_and_progress(large, gap, true, true).1, PROGRESS_WIDTH);
+        assert!(title_and_progress(small, gap, true, false).1 > 0.0);
+        assert_eq!(title_and_progress(small, gap, true, true).1, 0.0);
     }
 }
