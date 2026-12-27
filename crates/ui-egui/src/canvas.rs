@@ -34,6 +34,10 @@ impl Default for PreviewState {
     }
 }
 
+/// How far beside 1 the steps of Zoom In and Zoom Out can end. It is much less
+/// than a slow pinch changes in a frame.
+const ZOOM_ROUNDING: f32 = 1e-5;
+
 /// What the zoom and the position on the canvas are for.
 #[derive(Clone, Copy)]
 struct Shown {
@@ -64,8 +68,7 @@ impl PreviewState {
             before.photo == shown.photo
                 && (before.size == shown.size || before.cropping && shown.cropping)
         });
-        // The steps of Zoom In and Zoom Out can end just beside 1.
-        if !same || (self.zoom - 1.0).abs() < 1e-3 {
+        if !same || (self.zoom - 1.0).abs() < ZOOM_ROUNDING {
             self.zoom = 1.0;
         }
         if !same {
@@ -624,6 +627,11 @@ mod tests {
         // Zoom Out and Zoom In as often is the fitted view again.
         view.zoom = 0.999_999_9;
         assert_eq!(view.show(shown(true, 2060.0, 1500.0)).y, 1500.0);
+
+        // A slow pinch starts with a tiny step.
+        view.zoom = 1.0005;
+        view.show(shown(true, 2060.0, 1500.0));
+        assert_eq!(view.zoom, 1.0005);
 
         // Zoom to Fit fits the photo as it lies now.
         view.zoom = 1.0;
