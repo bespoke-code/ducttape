@@ -3,7 +3,7 @@
 use eframe::egui;
 use stitch_domain::{CropHandle, ImageId, RgbaImage};
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{RollItem, StitchState};
+use stitch_ui_core::{PreviewInfo, RollItem, StitchState};
 
 use crate::app::DucttapeApp;
 use crate::command::Command;
@@ -19,7 +19,8 @@ use crate::widgets::{centered, prominent, secondary};
 pub(crate) struct PreviewState {
     pub(crate) zoom: f32,
     pub(crate) pan: egui::Vec2,
-    pub(crate) key: Option<(Option<RollItem>, u32, u32)>,
+    shown: Option<Shown>,
+    fitted: egui::Vec2,
 }
 
 impl Default for PreviewState {
@@ -27,8 +28,57 @@ impl Default for PreviewState {
         Self {
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
-            key: None,
+            shown: None,
+            fitted: egui::Vec2::ZERO,
         }
+    }
+}
+
+/// How far beside 1 the steps of Zoom In and Zoom Out can end. It is much less
+/// than a slow pinch changes in a frame.
+const ZOOM_ROUNDING: f32 = 1e-5;
+
+/// What the zoom and the position on the canvas are for.
+#[derive(Clone, Copy)]
+struct Shown {
+    photo: Option<RollItem>,
+    size: egui::Vec2,
+    cropping: bool,
+}
+
+impl Shown {
+    /// Measures the photo and not its picture: a sharper picture with more
+    /// pixels takes the place of the first one while the photo is on screen.
+    fn new(photo: Option<RollItem>, preview: &PreviewInfo, cropping: bool) -> Self {
+        Self {
+            photo,
+            size: egui::vec2(preview.size.0 as f32, preview.size.1 as f32),
+            cropping,
+        }
+    }
+}
+
+impl PreviewState {
+    /// Fits another photo, or one with another size, into the canvas. Returns
+    /// the size that a zoom of 1 fits into it. In crop mode the photo gets
+    /// larger with each step of the straighten slider. A zoomed photo keeps
+    /// the fit that it had, so that it only turns.
+    fn show(&mut self, shown: Shown) -> egui::Vec2 {
+        let same = self.shown.is_some_and(|before| {
+            before.photo == shown.photo
+                && (before.size == shown.size || before.cropping && shown.cropping)
+        });
+        if !same || (self.zoom - 1.0).abs() < ZOOM_ROUNDING {
+            self.zoom = 1.0;
+        }
+        if !same {
+            self.pan = egui::Vec2::ZERO;
+        }
+        if self.zoom == 1.0 {
+            self.fitted = shown.size;
+        }
+        self.shown = Some(shown);
+        self.fitted
     }
 }
 
@@ -325,27 +375,19 @@ impl DucttapeApp {
             return;
         };
 
-        let image_size = egui::vec2(preview.image.width() as f32, preview.image.height() as f32);
-        let key = (
-            self.workbench.shown_photo(),
-            preview.image.width(),
-            preview.image.height(),
-        );
-        if self.preview.key != Some(key) {
-            self.preview.key = Some(key);
-            self.preview.zoom = 1.0;
-            self.preview.pan = egui::Vec2::ZERO;
-        }
-
         let available = ui.available_size();
+        let shown = Shown::new(self.workbench.shown_photo(), &preview, cropping);
+        let photo_size = shown.size;
+        let fitted = self.preview.show(shown);
+
         let (response, painter) = ui.allocate_painter(available, egui::Sense::click_and_drag());
         let viewport = response.rect;
 
-        let fit = (viewport.width() / image_size.x)
-            .min(viewport.height() / image_size.y)
-            .max(0.0001);
+        let fit = (viewport.size() / fitted).min_elem().max(0.0001);
         let scale = fit * self.preview.zoom;
-        let display = image_size * scale;
+        // How large the fitted view shows a pixel of the picture.
+        let pixel = fit * photo_size.x / preview.image.width() as f32;
+        let display = photo_size * scale;
         let center = viewport.center() + self.preview.pan;
         let image_rect = egui::Rect::from_center_size(center, display);
 
@@ -422,14 +464,14 @@ impl DucttapeApp {
             if response.double_clicked() && !cropping && self.picker.is_none() {
                 // Like Photos and Preview: double-click toggles between the
                 // fitted view and actual pixels around the clicked point.
-                let actual = (1.0 / fit).max(1.0);
+                let actual = (1.0 / pixel).max(1.0);
                 zoom = if self.preview.zoom < actual * 0.99 {
                     actual
                 } else {
                     1.0
                 };
             }
-            zoom = zoom.clamp(MIN_PREVIEW_ZOOM, (8.0 / fit).max(MAX_PREVIEW_ZOOM));
+            zoom = zoom.clamp(MIN_PREVIEW_ZOOM, (8.0 / pixel).max(MAX_PREVIEW_ZOOM));
             if zoom != self.preview.zoom {
                 let ratio = zoom / self.preview.zoom;
                 let image_center = viewport.center() + self.preview.pan;
@@ -444,7 +486,7 @@ impl DucttapeApp {
             }
         }
         // Keep part of the photo in view, however far it is dragged.
-        let display = image_size * fit * self.preview.zoom;
+        let display = photo_size * fit * self.preview.zoom;
         let limit = (display + viewport.size()) * 0.5 - egui::vec2(48.0, 48.0);
         self.preview.pan = self
             .preview
@@ -469,7 +511,6 @@ impl DucttapeApp {
                 }
             }
         }
-        let photo_size = egui::vec2(preview.size.0 as f32, preview.size.1 as f32);
         self.canvas_overlays(ui, viewport, &preview.label, photo_size);
     }
 
@@ -554,6 +595,95 @@ impl DucttapeApp {
         if let Some(command) = command {
             let ctx = ui.ctx().clone();
             self.run_command(&ctx, command);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(cropping: bool, width: f32, height: f32) -> Shown {
+        Shown {
+            photo: None,
+            size: egui::vec2(width, height),
+            cropping,
+        }
+    }
+
+    #[test]
+    fn a_zoomed_photo_keeps_its_view_while_it_is_straightened() {
+        let mut view = PreviewState::default();
+        let upright = shown(true, 2000.0, 1000.0);
+        view.show(upright);
+        view.zoom = 2.5;
+        view.pan = egui::vec2(120.0, -40.0);
+        // The box around the photo grows with the angle.
+        for (width, height) in [(2017.0, 1035.0), (2060.0, 1500.0), (2121.0, 2121.0)] {
+            assert_eq!(view.show(shown(true, width, height)), upright.size);
+            assert_eq!((view.zoom, view.pan), (2.5, egui::vec2(120.0, -40.0)));
+        }
+
+        // Zoom Out and Zoom In as often is the fitted view again.
+        view.zoom = 0.999_999_9;
+        assert_eq!(view.show(shown(true, 2060.0, 1500.0)).y, 1500.0);
+
+        // A slow pinch starts with a tiny step.
+        view.zoom = 1.0005;
+        view.show(shown(true, 2060.0, 1500.0));
+        assert_eq!(view.zoom, 1.0005);
+
+        // Zoom to Fit fits the photo as it lies now.
+        view.zoom = 1.0;
+        assert_eq!(view.show(shown(true, 2121.0, 2121.0)).y, 2121.0);
+
+        view.zoom = 2.5;
+        let another = Shown {
+            photo: Some(RollItem::Single(ImageId(1))),
+            ..upright
+        };
+        view.show(another);
+        assert_eq!((view.zoom, view.pan), (1.0, egui::Vec2::ZERO));
+
+        // Done shows another part of the photo.
+        view.show(upright);
+        view.zoom = 2.5;
+        view.show(shown(false, 900.0, 700.0));
+        assert_eq!((view.zoom, view.pan), (1.0, egui::Vec2::ZERO));
+    }
+
+    #[test]
+    fn a_fitted_photo_stays_fitted_while_it_is_straightened() {
+        let mut view = PreviewState::default();
+        for (width, height) in [(2000.0, 1000.0), (2060.0, 1500.0)] {
+            assert_eq!(
+                view.show(shown(true, width, height)),
+                egui::vec2(width, height)
+            );
+            assert_eq!(view.zoom, 1.0);
+        }
+    }
+
+    #[test]
+    fn a_zoomed_photo_keeps_its_view_when_a_sharper_picture_arrives() {
+        for cropping in [false, true] {
+            let mut view = PreviewState::default();
+            let views = [320, 2400].map(|width| {
+                let height = width * 2 / 3;
+                let pixels = vec![0; (width * height * 4) as usize];
+                let preview = PreviewInfo {
+                    image: RgbaImage::new(width, height, pixels).unwrap().into(),
+                    label: String::new(),
+                    revision: 0,
+                    size: (3000, 2000),
+                };
+                let fitted = view.show(Shown::new(None, &preview, cropping));
+                if width == 320 {
+                    view.zoom = 3.0;
+                }
+                (fitted, view.zoom)
+            });
+            assert_eq!(views, [(egui::vec2(3000.0, 2000.0), 3.0); 2]);
         }
     }
 }
