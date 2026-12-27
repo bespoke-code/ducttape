@@ -6,9 +6,8 @@ use stitch_application::orientation::{self, MAX_STRAIGHTENING};
 use stitch_domain::{CropHandle, CropSelection};
 
 use crate::app::DucttapeApp;
-use crate::icons;
 use crate::style;
-use crate::widgets::{flip_buttons, prominent, rotate_buttons};
+use crate::widgets::{prominent, secondary};
 
 /// Visual size of the crop handles and the thinnest usable border.
 const CROP_HANDLE_RADIUS: f32 = 7.0;
@@ -173,28 +172,16 @@ impl DucttapeApp {
     /// photo.
     pub(crate) fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
         ui.horizontal_centered(|ui| {
-            icons::toolbar_group(ui, |ui| {
-                if let Some(turn) = rotate_buttons(ui) {
-                    let edits = self.workbench.current_edits();
-                    self.workbench
-                        .update_current_edits(orientation::turned(edits, turn));
-                }
-                if let Some(flip) = flip_buttons(ui) {
-                    let mut edits = self.workbench.current_edits();
-                    edits.toggle_flip(flip);
-                    self.workbench.update_current_edits(edits);
-                }
-            });
+            self.orientation_buttons(ui);
             ui.add_space(8.0);
-            if ui.button("Select All").clicked() {
+            if ui.add(secondary("Select All")).clicked() {
                 self.workbench.select_whole_photo();
             }
             ui.add_space(8.0);
-            if ui.button("Cancel").clicked() {
+            if ui.add(secondary("Cancel")).clicked() {
                 self.workbench.cancel_crop();
             }
-            let done = prominent("Done");
-            if ui.add(done).clicked() {
+            if ui.add(prominent("Done")).clicked() {
                 self.workbench.finish_crop();
             }
         })

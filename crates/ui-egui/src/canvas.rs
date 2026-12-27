@@ -14,7 +14,7 @@ use crate::crop::{
 use crate::icons::{self, Icon};
 use crate::inspector::Picker;
 use crate::style;
-use crate::widgets::prominent;
+use crate::widgets::{centered, prominent, secondary};
 
 pub(crate) struct PreviewState {
     pub(crate) zoom: f32,
@@ -269,11 +269,11 @@ impl DucttapeApp {
                                     "{} frames. The app finds how they fit together.",
                                     row.frames.len()
                                 ));
-                                ui.horizontal(|ui| {
+                                centered(ui, |ui| {
                                     if ui
                                         .add_enabled(
                                             self.can_run(Command::StitchAll),
-                                            egui::Button::new("Stitch All"),
+                                            secondary("Stitch All"),
                                         )
                                         .clicked()
                                     {

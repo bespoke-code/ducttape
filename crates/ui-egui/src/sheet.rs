@@ -8,14 +8,14 @@ use egui::{
     WidgetInfo, Window,
 };
 
-use crate::style::{self, ACCENT};
+use crate::style;
+use crate::widgets::{filled, prominent, secondary, BUTTON_HEIGHT};
 
 /// At least the largest radius, so that text never reaches into a corner.
 const MARGIN: u8 = 20;
 pub(crate) const GROUP_RADIUS: u8 = 8;
 /// Width of an alert with a short text.
 pub(crate) const ALERT_WIDTH: f32 = 288.0;
-const BUTTON_HEIGHT: u8 = 28;
 
 /// Shows `content`, `width` points wide, on a card in the center of the
 /// window.
@@ -56,17 +56,16 @@ pub(crate) fn title(ui: &mut Ui, title: &str) {
 }
 
 pub(crate) fn button(text: &str) -> Button<'_> {
-    capsule(Button::new(text))
+    wide(secondary(text))
 }
 
 /// The button that Return presses.
 pub(crate) fn default_button(text: &str) -> Button<'_> {
-    capsule(Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT))
+    wide(prominent(text))
 }
 
 pub(crate) fn destructive_button(text: &str) -> Button<'_> {
-    let red = Color32::from_rgb(255, 59, 48);
-    capsule(Button::new(RichText::new(text).color(Color32::WHITE)).fill(red))
+    wide(filled(text, Color32::from_rgb(255, 59, 48)))
 }
 
 /// An alert before the user loses work. `Some(true)` is the button `action`,
@@ -99,11 +98,9 @@ pub(crate) fn destructive_alert(
     }
 }
 
-/// Large buttons are capsules.
-fn capsule(button: Button<'_>) -> Button<'_> {
-    button
-        .corner_radius(BUTTON_HEIGHT / 2)
-        .min_size(vec2(84.0, f32::from(BUTTON_HEIGHT)))
+/// Buttons with short titles, such as OK, are as wide as their neighbors.
+fn wide(button: Button<'_>) -> Button<'_> {
+    button.min_size(vec2(84.0, f32::from(BUTTON_HEIGHT)))
 }
 
 /// A movable window that opens in the center. Start its content with

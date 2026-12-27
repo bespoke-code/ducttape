@@ -276,7 +276,7 @@ package-macos:
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp target/release/ducttape "$app/Contents/MacOS/ducttape"
     sed "s|@VERSION@|$version|g" packaging/macos/Info.plist.in > "$app/Contents/Info.plist"
-    cp LICENSE.md packaging/icons/ducttape.icns "$app/Contents/Resources/"
+    cp LICENSE.md packaging/icons/ducttape.icns packaging/macos/Credits.html "$app/Contents/Resources/"
     if [ -n "${CODESIGN_IDENTITY:-}" ]; then
         codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$app"
     else
@@ -336,7 +336,7 @@ install prefix="":
             mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$prefix/bin"
             cp target/release/ducttape "$app/Contents/MacOS/ducttape"
             sed "s|@VERSION@|{{ version }}|g" packaging/macos/Info.plist.in > "$app/Contents/Info.plist"
-            cp LICENSE.md packaging/icons/ducttape.icns "$app/Contents/Resources/"
+            cp LICENSE.md packaging/icons/ducttape.icns packaging/macos/Credits.html "$app/Contents/Resources/"
             codesign --force --sign - "$app"
             ln -sf "$app/Contents/MacOS/ducttape" "$link"
             echo "Installed $app"
