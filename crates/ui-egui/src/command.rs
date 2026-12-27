@@ -6,7 +6,6 @@ use eframe::egui;
 use crate::app::DucttapeApp;
 use crate::file_panel::FilePanelMode;
 use crate::inspector::InspectorTab;
-use crate::sidebar::Sidebar;
 
 /// A user intent shared by the menu bar, keyboard shortcuts, the toolbar and
 /// context menus.
@@ -284,7 +283,7 @@ impl DucttapeApp {
             Command::NewRoll => {
                 self.workbench.clear();
                 self.thumbnails.clear();
-                self.sidebar = Sidebar::new();
+                self.forget_roll();
                 self.close_arrange();
                 self.jobs.cancel_batch();
             }

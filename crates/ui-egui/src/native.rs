@@ -38,6 +38,20 @@ pub(crate) fn show_title_bar_toolbar(visible: bool) {
     }
 }
 
+/// Lets the title bar move the window. AppKit moves it before egui sees a
+/// drag, so a text field in the title bar cannot select text meanwhile.
+pub(crate) fn let_title_bar_move_window(movable: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let windows = NSApplication::sharedApplication(mtm).windows();
+    if let Some(window) = windows.firstObject() {
+        if window.isMovable() != movable {
+            window.setMovable(movable);
+        }
+    }
+}
+
 type ShouldTerminate =
     extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply;
 

@@ -162,6 +162,8 @@ impl DucttapeApp {
                 self.jobs.is_importing(),
             );
             self.roll_title(ui, title_width);
+            #[cfg(target_os = "macos")]
+            native::let_title_bar_move_window(self.roll_title.is_none());
             if let Some(progress) = progress.filter(|_| progress_width > 0.0) {
                 ui.add(egui::ProgressBar::new(progress).desired_width(progress_width));
             }
@@ -286,7 +288,11 @@ impl DucttapeApp {
                             .desired_width(RENAME_WIDTH)
                             .font(egui::TextStyle::Body),
                     );
-                    response.request_focus();
+                    // Only when it opens: a click elsewhere takes the focus and
+                    // ends the editing.
+                    if !response.has_focus() && !response.lost_focus() {
+                        response.request_focus();
+                    }
                     let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
                     if escape || enter || response.lost_focus() {

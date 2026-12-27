@@ -415,6 +415,13 @@ impl DucttapeApp {
         self.close_arrange();
     }
 
+    /// Drops what the user selected and typed for a roll that a new one
+    /// replaces. An open name field would give the old name to the new roll.
+    pub(crate) fn forget_roll(&mut self) {
+        self.sidebar = Sidebar::new();
+        self.roll_title = None;
+    }
+
     /// Makes a finished change one step to undo. A drag, a held arrow key
     /// and typed text are finished only at their end.
     pub(crate) fn settle(&mut self, ctx: &egui::Context) -> bool {
