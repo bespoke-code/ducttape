@@ -134,6 +134,8 @@ impl MenuBar {
                     Some(AboutMetadata {
                         name: Some("ducttape".to_owned()),
                         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                        // Otherwise macOS repeats the version as a build number.
+                        short_version: Some(String::new()),
                         ..Default::default()
                     }),
                 ),

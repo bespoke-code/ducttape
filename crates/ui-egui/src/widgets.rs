@@ -15,11 +15,28 @@ pub(crate) fn plural(count: usize) -> &'static str {
     }
 }
 
+/// Large buttons are capsules of one height, so that they match side by side.
+pub(crate) const BUTTON_HEIGHT: u8 = 28;
+
+/// The large button for what the user most likely wants.
 pub(crate) fn prominent(text: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE))
-        .fill(style::ACCENT)
-        .corner_radius(14)
-        .min_size(egui::vec2(0.0, 28.0))
+    filled(text, style::ACCENT)
+}
+
+/// The large button beside a [`prominent`] one.
+pub(crate) fn secondary(text: &str) -> egui::Button<'_> {
+    capsule(egui::Button::new(text))
+}
+
+/// A large button in a color of its own.
+pub(crate) fn filled(text: &str, color: egui::Color32) -> egui::Button<'_> {
+    capsule(egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE)).fill(color))
+}
+
+fn capsule(button: egui::Button<'_>) -> egui::Button<'_> {
+    button
+        .corner_radius(BUTTON_HEIGHT / 2)
+        .min_size(egui::vec2(0.0, f32::from(BUTTON_HEIGHT)))
 }
 
 /// A separator across the whole panel, `inset` being the margin of the
@@ -261,9 +278,10 @@ pub(crate) fn disclosure(
 }
 
 /// Rotate Left and Rotate Right. Returns the turn of a click.
-pub(crate) fn rotate_buttons(ui: &mut egui::Ui) -> Option<Turn> {
+pub(crate) fn rotate_buttons(ui: &mut egui::Ui, enabled: bool) -> Option<Turn> {
     clicked_button(
         ui,
+        enabled,
         [
             (Icon::RotateLeft, "Rotate Left", Turn::Left),
             (Icon::RotateRight, "Rotate Right", Turn::Right),
@@ -272,9 +290,10 @@ pub(crate) fn rotate_buttons(ui: &mut egui::Ui) -> Option<Turn> {
 }
 
 /// Flip Horizontal and Flip Vertical. Returns the flip of a click.
-pub(crate) fn flip_buttons(ui: &mut egui::Ui) -> Option<Flip> {
+pub(crate) fn flip_buttons(ui: &mut egui::Ui, enabled: bool) -> Option<Flip> {
     clicked_button(
         ui,
+        enabled,
         [
             (Icon::FlipHorizontal, "Flip Horizontal", Flip::Horizontal),
             (Icon::FlipVertical, "Flip Vertical", Flip::Vertical),
@@ -282,10 +301,10 @@ pub(crate) fn flip_buttons(ui: &mut egui::Ui) -> Option<Flip> {
     )
 }
 
-fn clicked_button<T>(ui: &mut egui::Ui, buttons: [(Icon, &str, T); 2]) -> Option<T> {
+fn clicked_button<T>(ui: &mut egui::Ui, enabled: bool, buttons: [(Icon, &str, T); 2]) -> Option<T> {
     let mut clicked = None;
     for (icon, name, action) in buttons {
-        if icons::toolbar_button(ui, icon, false, true, name).clicked() {
+        if icons::toolbar_button(ui, icon, false, enabled, name).clicked() {
             clicked = Some(action);
         }
     }
@@ -298,6 +317,27 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::icons::{toolbar_button, Icon};
+
+    #[test]
+    fn two_large_buttons_in_the_center_match() {
+        let ctx = Context::default();
+        style::apply(&ctx, style::Fonts::default());
+        let mut buttons = [Rect::NOTHING; 2];
+        let mut middle = 0.0;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                middle = ui.max_rect().center().x;
+                centered(ui, |ui| {
+                    buttons = [secondary("Short"), prominent("A longer title")]
+                        .map(|button| ui.add(button).rect);
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let [left, right] = buttons;
+        assert_eq!(left.y_range(), right.y_range());
+        assert!((left.left() + right.right() - 2.0 * middle).abs() <= 1.0);
+    }
 
     /// Shows `add` until its layout is final, then finds the form rows with a
     /// label column of `label_width`: each label with the controls beside it.

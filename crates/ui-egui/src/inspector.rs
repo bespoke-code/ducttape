@@ -14,8 +14,8 @@ use crate::curve_editor::curve_editor;
 use crate::histogram::draw_histogram;
 use crate::icons::{self, Icon};
 use crate::widgets::{
-    centered, disclosure, flip_buttons, form_row, prominent, rotate_buttons, rule, segmented,
-    slider_row,
+    centered, disclosure, flip_buttons, form_row, prominent, rotate_buttons, rule, secondary,
+    segmented, slider_row,
 };
 
 /// What a click in the preview picks.
@@ -286,13 +286,13 @@ impl DucttapeApp {
 
         disclosure(ui, "Geometry", false, |ui| {
             form_row(ui, "Rotate", |ui| {
-                if let Some(turn) = rotate_buttons(ui) {
+                if let Some(turn) = rotate_buttons(ui, true) {
                     edits = orientation::turned(edits.clone(), turn);
                     changed = true;
                 }
             });
             form_row(ui, "Flip", |ui| {
-                if let Some(flip) = flip_buttons(ui) {
+                if let Some(flip) = flip_buttons(ui, true) {
                     edits.toggle_flip(flip);
                     changed = true;
                 }
@@ -419,7 +419,7 @@ impl DucttapeApp {
                     if ui
                         .add_enabled(
                             self.can_run(Command::RoughArrange),
-                            egui::Button::new("Rough Arrange…").min_size(egui::vec2(0.0, 28.0)),
+                            secondary("Rough Arrange…"),
                         )
                         .clicked()
                     {
@@ -443,10 +443,7 @@ impl DucttapeApp {
             });
             ui.add_space(6.0);
             if ui
-                .add_enabled(
-                    self.can_run(Command::StitchAll),
-                    egui::Button::new("Stitch All").min_size(egui::vec2(0.0, 28.0)),
-                )
+                .add_enabled(self.can_run(Command::StitchAll), secondary("Stitch All"))
                 .clicked()
             {
                 command = Some(Command::StitchAll);

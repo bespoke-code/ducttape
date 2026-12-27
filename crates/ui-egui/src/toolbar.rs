@@ -2,6 +2,7 @@
 //! the stitch pull-down button and the tool buttons.
 
 use eframe::egui;
+use stitch_application::orientation;
 use stitch_domain::TonePoint;
 use stitch_ui_core::{Running, WorkbenchStatus};
 
@@ -12,7 +13,7 @@ use crate::inspector::Picker;
 #[cfg(target_os = "macos")]
 use crate::native;
 use crate::style;
-use crate::widgets::{plural, prominent};
+use crate::widgets::{flip_buttons, plural, prominent, rotate_buttons};
 
 /// Widest progress bar beside the roll title.
 const PROGRESS_WIDTH: f32 = 110.0;
@@ -135,7 +136,7 @@ impl DucttapeApp {
         let center_width = if self.workbench.is_cropping() {
             420.0
         } else {
-            330.0
+            430.0
         };
         let center =
             egui::Rect::from_center_size(full.center(), egui::vec2(center_width, full.height()));
@@ -183,6 +184,8 @@ impl DucttapeApp {
                     icons::toolbar_group(ui, |ui| {
                         chosen = chosen.or(self.tool_buttons(ui));
                     });
+                    ui.add_space(6.0);
+                    self.orientation_buttons(ui);
                 })
                 .response
             });
@@ -431,6 +434,23 @@ impl DucttapeApp {
         icons::toolbar_button(ui, Icon::Crop, false, enabled, &self.tooltip(Command::Crop))
             .clicked()
             .then_some(Command::Crop)
+    }
+
+    /// Rotate and flip the shown photo, also in crop mode.
+    pub(crate) fn orientation_buttons(&mut self, ui: &mut egui::Ui) {
+        let enabled = self.workbench.has_preview();
+        icons::toolbar_group(ui, |ui| {
+            if let Some(turn) = rotate_buttons(ui, enabled) {
+                let edits = self.workbench.current_edits();
+                self.workbench
+                    .update_current_edits(orientation::turned(edits, turn));
+            }
+            if let Some(flip) = flip_buttons(ui, enabled) {
+                let mut edits = self.workbench.current_edits();
+                edits.toggle_flip(flip);
+                self.workbench.update_current_edits(edits);
+            }
+        });
     }
 }
 
