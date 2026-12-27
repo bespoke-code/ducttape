@@ -3,7 +3,7 @@
 use eframe::egui;
 use stitch_domain::{CropHandle, ImageId, RgbaImage};
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{RollItem, StitchState};
+use stitch_ui_core::{PreviewInfo, RollItem, StitchState};
 
 use crate::app::DucttapeApp;
 use crate::command::Command;
@@ -42,6 +42,18 @@ struct Shown {
     cropping: bool,
 }
 
+impl Shown {
+    /// Measures the photo and not its picture: a sharper picture with more
+    /// pixels takes the place of the first one while the photo is on screen.
+    fn new(photo: Option<RollItem>, preview: &PreviewInfo, cropping: bool) -> Self {
+        Self {
+            photo,
+            size: egui::vec2(preview.size.0 as f32, preview.size.1 as f32),
+            cropping,
+        }
+    }
+}
+
 impl PreviewState {
     /// Fits another photo, or one with another size, into the canvas. Returns
     /// the size that a zoom of 1 fits into it. In crop mode the photo gets
@@ -52,8 +64,11 @@ impl PreviewState {
             before.photo == shown.photo
                 && (before.size == shown.size || before.cropping && shown.cropping)
         });
-        if !same {
+        // The steps of Zoom In and Zoom Out can end just beside 1.
+        if !same || (self.zoom - 1.0).abs() < 1e-3 {
             self.zoom = 1.0;
+        }
+        if !same {
             self.pan = egui::Vec2::ZERO;
         }
         if self.zoom == 1.0 {
@@ -357,13 +372,9 @@ impl DucttapeApp {
             return;
         };
 
-        let image_size = egui::vec2(preview.image.width() as f32, preview.image.height() as f32);
         let available = ui.available_size();
-        let shown = Shown {
-            photo: self.workbench.shown_photo(),
-            size: image_size,
-            cropping,
-        };
+        let shown = Shown::new(self.workbench.shown_photo(), &preview, cropping);
+        let photo_size = shown.size;
         let fitted = self.preview.show(shown);
 
         let (response, painter) = ui.allocate_painter(available, egui::Sense::click_and_drag());
@@ -371,7 +382,9 @@ impl DucttapeApp {
 
         let fit = (viewport.size() / fitted).min_elem().max(0.0001);
         let scale = fit * self.preview.zoom;
-        let display = image_size * scale;
+        // How large the fitted view shows a pixel of the picture.
+        let pixel = fit * photo_size.x / preview.image.width() as f32;
+        let display = photo_size * scale;
         let center = viewport.center() + self.preview.pan;
         let image_rect = egui::Rect::from_center_size(center, display);
 
@@ -448,14 +461,14 @@ impl DucttapeApp {
             if response.double_clicked() && !cropping && self.picker.is_none() {
                 // Like Photos and Preview: double-click toggles between the
                 // fitted view and actual pixels around the clicked point.
-                let actual = (1.0 / fit).max(1.0);
+                let actual = (1.0 / pixel).max(1.0);
                 zoom = if self.preview.zoom < actual * 0.99 {
                     actual
                 } else {
                     1.0
                 };
             }
-            zoom = zoom.clamp(MIN_PREVIEW_ZOOM, (8.0 / fit).max(MAX_PREVIEW_ZOOM));
+            zoom = zoom.clamp(MIN_PREVIEW_ZOOM, (8.0 / pixel).max(MAX_PREVIEW_ZOOM));
             if zoom != self.preview.zoom {
                 let ratio = zoom / self.preview.zoom;
                 let image_center = viewport.center() + self.preview.pan;
@@ -470,7 +483,7 @@ impl DucttapeApp {
             }
         }
         // Keep part of the photo in view, however far it is dragged.
-        let display = image_size * fit * self.preview.zoom;
+        let display = photo_size * fit * self.preview.zoom;
         let limit = (display + viewport.size()) * 0.5 - egui::vec2(48.0, 48.0);
         self.preview.pan = self
             .preview
@@ -495,7 +508,6 @@ impl DucttapeApp {
                 }
             }
         }
-        let photo_size = egui::vec2(preview.size.0 as f32, preview.size.1 as f32);
         self.canvas_overlays(ui, viewport, &preview.label, photo_size);
     }
 
@@ -609,11 +621,24 @@ mod tests {
             assert_eq!((view.zoom, view.pan), (2.5, egui::vec2(120.0, -40.0)));
         }
 
+        // Zoom Out and Zoom In as often is the fitted view again.
+        view.zoom = 0.999_999_9;
+        assert_eq!(view.show(shown(true, 2060.0, 1500.0)).y, 1500.0);
+
         // Zoom to Fit fits the photo as it lies now.
         view.zoom = 1.0;
         assert_eq!(view.show(shown(true, 2121.0, 2121.0)).y, 2121.0);
 
-        // Done shows another picture.
+        view.zoom = 2.5;
+        let another = Shown {
+            photo: Some(RollItem::Single(ImageId(1))),
+            ..upright
+        };
+        view.show(another);
+        assert_eq!((view.zoom, view.pan), (1.0, egui::Vec2::ZERO));
+
+        // Done shows another part of the photo.
+        view.show(upright);
         view.zoom = 2.5;
         view.show(shown(false, 900.0, 700.0));
         assert_eq!((view.zoom, view.pan), (1.0, egui::Vec2::ZERO));
@@ -628,6 +653,29 @@ mod tests {
                 egui::vec2(width, height)
             );
             assert_eq!(view.zoom, 1.0);
+        }
+    }
+
+    #[test]
+    fn a_zoomed_photo_keeps_its_view_when_a_sharper_picture_arrives() {
+        for cropping in [false, true] {
+            let mut view = PreviewState::default();
+            let views = [320, 2400].map(|width| {
+                let height = width * 2 / 3;
+                let pixels = vec![0; (width * height * 4) as usize];
+                let preview = PreviewInfo {
+                    image: RgbaImage::new(width, height, pixels).unwrap().into(),
+                    label: String::new(),
+                    revision: 0,
+                    size: (3000, 2000),
+                };
+                let fitted = view.show(Shown::new(None, &preview, cropping));
+                if width == 320 {
+                    view.zoom = 3.0;
+                }
+                (fitted, view.zoom)
+            });
+            assert_eq!(views, [(egui::vec2(3000.0, 2000.0), 3.0); 2]);
         }
     }
 }
