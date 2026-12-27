@@ -123,12 +123,13 @@ tag() {
         die "a local tag $1 exists; look at it, then remove it with: git tag -d $1"
     fi
     # The pre-push hook checks only the commit on disk, so the push starts from
-    # a clean checkout of main. The build cache is shared.
+    # a clean checkout of main. It has its own build cache: tests keep the path
+    # of their folder, and would look for this one after it is gone.
     checkout="$(mktemp -d)"
     trap 'git worktree remove --force "$checkout"' EXIT
     git worktree add --quiet --detach "$checkout" "$sha"
     git tag -a "$1" "$sha" -m "ducttape $version"
-    if ! CARGO_TARGET_DIR="$PWD/target" git -C "$checkout" push origin "refs/tags/$1"; then
+    if ! git -C "$checkout" push origin "refs/tags/$1"; then
         git tag -d "$1" >/dev/null
         die "the push failed, so the tag was not created"
     fi

@@ -31,8 +31,7 @@ jobs:
           # Omarchy is based on Arch. Its libraries are newer than Ubuntu's.
           - { title: Omarchy x86-64, runner: ubuntu-24.04, recipe: package-arch }
           - { title: Omarchy ARM, runner: ubuntu-24.04-arm, recipe: package-arch }
-          - { title: macOS Intel, runner: macos-15-intel, recipe: package-macos }
-          - { title: macOS ARM, runner: macos-15, recipe: package-macos }
+          - { title: macOS, runner: macos-15, recipe: package-macos }
     steps:
       - uses: actions/checkout@v7
 
@@ -149,17 +148,17 @@ jobs:
           `aarch64`), then run `sudo pacman -U ./ducttape-*.pkg.tar.xz` in the
           download folder.
 
-          **macOS:** download the `.pkg` (`arm64` for Apple silicon, `x86_64`
-          for Intel) and open it. It installs the app and the `ducttape`
-          command. The `.dmg` has only the app: open it and drag ducttape to
-          Applications.
+          **macOS with Apple silicon (M1 or newer):** download the `.pkg` and
+          open it. It installs the app and the `ducttape` command. The `.dmg`
+          has only the app: open it and drag ducttape to Applications.
 
           Apple has not notarized this app, so macOS blocks each version once.
           To allow it:
 
-          1. Open the `.pkg`, or the app from the `.dmg`, then close the warning.
+          1. Open the `.pkg`, or the app from the `.dmg`. In the warning, click
+             **Done**, not **Move to Trash**.
           2. Open System Settings > Privacy & Security and scroll down.
-          3. Click **Open Anyway**, then confirm.
+          3. Click **Open Anyway**, and again in the next warning.
 
           ## Check a download
 
