@@ -66,6 +66,8 @@ mod macos {
         /// Opens and leaves the field for the roll name, which is in the title
         /// bar. The window must not move while the user selects text there.
         RenameRoll,
+        /// Starts a new roll while that field is open.
+        NewRollDuringRename,
         /// Starts an export that ends with `EndExport`.
         Export,
         EndExport,
@@ -107,7 +109,10 @@ mod macos {
 
     const CASES: &[Case] = &[
         case("quit before the first frame", &[Quit, Ends]),
-        case("the roll name", &[RenameRoll, Quit, Ends]),
+        case(
+            "the roll name",
+            &[Edit, RenameRoll, NewRollDuringRename, Quit, Ends],
+        ),
         case(
             "nothing to lose after an export",
             &[Edit, Export, EndExport, Quit, Ends],
@@ -165,6 +170,8 @@ mod macos {
         },
     ];
 
+    /// Where the toolbar shows the roll name.
+    const ROLL_NAME: egui::Pos2 = egui::pos2(140.0, 18.0);
     /// The app starts without the delegate that it needs.
     const NO_DELEGATE: &str = "no delegate";
 
@@ -436,14 +443,14 @@ mod macos {
         NSRunningApplication::currentApplication().terminate();
     }
 
-    /// Chooses the item in the menu bar with the key Command-Z.
-    fn choose_undo() {
+    /// Chooses the item in the menu bar with the Command key and `key`.
+    fn choose(key: &str) {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         for item in app.mainMenu().unwrap().itemArray() {
             let menu = item.submenu().unwrap();
             for (index, item) in menu.itemArray().iter().enumerate() {
                 let shift = NSEventModifierFlags::Shift;
-                if item.keyEquivalent().to_string() == "z"
+                if item.keyEquivalent().to_string() == key
                     && !item.keyEquivalentModifierMask().contains(shift)
                 {
                     assert!(item.isEnabled());
@@ -451,7 +458,7 @@ mod macos {
                 }
             }
         }
-        panic!("the menu bar has no Undo");
+        panic!("the menu bar has no {key}");
     }
 
     impl Process {
@@ -488,7 +495,7 @@ mod macos {
                     });
                 }
                 Undo => {
-                    choose_undo();
+                    choose("z");
                     ducttape.draw(Vec::new());
                 }
                 RenameRoll => {
@@ -498,17 +505,25 @@ mod macos {
                     ducttape.draw(Vec::new());
                     ducttape.draw(Vec::new());
                     assert!(window.isMovable());
-                    let name = egui::pos2(140.0, 18.0);
-                    ducttape.click(name);
+                    ducttape.click(ROLL_NAME);
                     assert!(!window.isMovable());
                     ducttape.press(Key::Escape);
                     assert!(window.isMovable());
-                    ducttape.click(name);
+                    ducttape.click(ROLL_NAME);
                     assert!(!window.isMovable());
                     let canvas = egui::pos2(720.0, 700.0);
                     ducttape.click(canvas);
                     ducttape.draw(Vec::new());
                     assert!(window.isMovable());
+                }
+                NewRollDuringRename => {
+                    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+                    let window = app.windows().firstObject().unwrap();
+                    ducttape.click(ROLL_NAME);
+                    assert!(!window.isMovable());
+                    choose("n");
+                    ducttape.draw(Vec::new());
+                    assert!(window.isMovable(), "the field is closed");
                 }
                 Export => {
                     let door = ducttape.door.clone();

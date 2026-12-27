@@ -11,7 +11,6 @@ use crate::export_sheet::ReplaceAlert;
 use crate::icons::{self, Icon};
 use crate::settings::{allow_checkbox, SettingsPane};
 use crate::sheet;
-use crate::sidebar::Sidebar;
 use crate::style;
 
 /// Width of the list of actions.
@@ -57,7 +56,7 @@ impl DucttapeApp {
             return;
         }
         if news.new_roll {
-            self.sidebar = Sidebar::new();
+            self.forget_roll();
         }
         let roll = self.workbench.roll();
         self.thumbnails.retain(|id, _| roll.get(*id).is_some());
