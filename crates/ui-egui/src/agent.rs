@@ -64,7 +64,7 @@ impl DucttapeApp {
         if self.arranged() != arranged {
             self.close_arrange();
         }
-        self.follow_crop();
+        self.workbench.follow_crop();
     }
 
     /// The alert for the question of an agent, if there is one.

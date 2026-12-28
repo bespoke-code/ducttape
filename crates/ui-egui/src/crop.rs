@@ -1,13 +1,11 @@
-//! Crop mode: the crop toolbar, the straighten slider and the selection
-//! drawn over the photo.
+//! Crop mode on the canvas: the selection drawn over the photo and the
+//! straighten slider below it.
 
 use eframe::egui;
 use stitch_application::orientation::{self, MAX_STRAIGHTENING};
-use stitch_domain::{CropHandle, CropSelection};
+use stitch_domain::{CropHandle, CropSelection, EditSettings};
 
-use crate::app::DucttapeApp;
 use crate::style;
-use crate::widgets::{prominent, secondary};
 
 /// Visual size of the crop handles and the thinnest usable border.
 const CROP_HANDLE_RADIUS: f32 = 7.0;
@@ -146,54 +144,20 @@ pub(crate) fn draw_crop_rect(painter: &egui::Painter, rect: egui::Rect, active: 
     }
 }
 
-impl DucttapeApp {
-    /// Opens crop mode, or closes it without its selection.
-    pub(crate) fn toggle_crop(&mut self) {
-        if self.workbench.is_cropping() {
-            self.workbench.leave_crop();
-        } else {
-            self.workbench.begin_crop();
-        }
-        self.picker = None;
-        self.straightening = false;
-    }
+/// The straighten slider: a fine turn around the nearest quarter turn, so the
+/// user can level the film edge against the crop grid.
+pub(crate) struct StraightenBar {
+    /// The edits with the angle that the user chose, if it changed.
+    pub(crate) edits: Option<EditSettings>,
+    /// True while the user drags the slider.
+    pub(crate) dragged: bool,
+}
 
-    /// Moves crop mode to the photo on the canvas, or closes it.
-    pub(crate) fn follow_crop(&mut self) -> bool {
-        let moved = self.workbench.follow_crop();
-        if moved {
-            self.straightening = false;
-        }
-        moved
-    }
-
-    /// Crop is a temporary editing state: the toolbar shows only its
-    /// controls, with Cancel and Done. The straighten slider is below the
-    /// photo.
-    pub(crate) fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        ui.horizontal_centered(|ui| {
-            self.orientation_buttons(ui);
-            ui.add_space(8.0);
-            if ui.add(secondary("Select All")).clicked() {
-                self.workbench.select_whole_photo();
-            }
-            ui.add_space(8.0);
-            if ui.add(secondary("Cancel")).clicked() {
-                self.workbench.cancel_crop();
-            }
-            if ui.add(prominent("Done")).clicked() {
-                self.workbench.finish_crop();
-            }
-        })
-        .response
-    }
-
-    /// The straighten slider: a fine turn around the nearest quarter turn,
-    /// so the user can level the film edge against the crop grid.
-    pub(crate) fn straighten_bar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let edits = self.workbench.current_edits();
+impl StraightenBar {
+    pub(crate) fn show(ui: &mut egui::Ui, rect: egui::Rect, edits: EditSettings) -> Self {
         let mut fine = orientation::straightening(&edits);
         let mut target = None;
+        let mut dragged = false;
         let palette = style::palette(ui.visuals());
         let builder = egui::UiBuilder::new()
             .max_rect(rect)
@@ -208,7 +172,7 @@ impl DucttapeApp {
                     ui.horizontal(|ui| {
                         ui.label("Straighten");
                         let slider = ui.add(straighten_slider(&mut fine));
-                        self.straightening = slider.dragged();
+                        dragged = slider.dragged();
                         if slider.changed() {
                             target = Some(fine);
                         }
@@ -221,9 +185,9 @@ impl DucttapeApp {
                     });
                 });
         });
-        if let Some(degrees) = target {
-            self.workbench
-                .update_current_edits(orientation::straightened(edits, degrees));
+        Self {
+            edits: target.map(|degrees| orientation::straightened(edits, degrees)),
+            dragged,
         }
     }
 }
