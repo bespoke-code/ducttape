@@ -115,12 +115,9 @@ impl DucttapeApp {
             }
             Command::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
             Command::ToggleInspector => self.inspector.visible = !self.inspector.visible,
-            Command::ZoomIn => self.preview.zoom = (self.preview.zoom * 1.25).min(20.0),
-            Command::ZoomOut => self.preview.zoom = (self.preview.zoom / 1.25).max(0.1),
-            Command::ZoomToFit => {
-                self.preview.zoom = 1.0;
-                self.preview.pan = egui::Vec2::ZERO;
-            }
+            Command::ZoomIn => self.canvas.zoom_in(),
+            Command::ZoomOut => self.canvas.zoom_out(),
+            Command::ZoomToFit => self.canvas.zoom_to_fit(),
             Command::ReportProblem => (self.report_problem)(),
         }
     }

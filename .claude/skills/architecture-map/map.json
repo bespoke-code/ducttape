@@ -52,10 +52,10 @@
     },
     {
       "group": "cycles",
-      "title": "Window: three files around one struct",
-      "cycle": ["ui-egui/app", "ui-egui/arrange", "ui-egui/canvas"],
-      "text": "Two files add methods to `DucttapeApp`, and `app.rs` imports them back. `run_command`, `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `inspector`, `sidebar` and `export_sheet` avoid this: they return what the user asked for.",
-      "fix": "Let canvas, arrange and agent return actions, as the sidebar does."
+      "title": "Window: Rough Arrange and the app",
+      "cycle": ["ui-egui/app", "ui-egui/arrange"],
+      "text": "`arrange` adds methods to `DucttapeApp`, and `app.rs` imports it back. `run_command`, `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `canvas`, `inspector`, `sidebar` and `export_sheet` avoid this: they return what the user asked for.",
+      "fix": "Let arrange and agent return actions, as the sidebar does."
     },
     {
       "group": "look",

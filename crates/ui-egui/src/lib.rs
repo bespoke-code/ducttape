@@ -26,6 +26,7 @@ mod run_command;
 mod settings;
 mod sheet;
 mod sidebar;
+mod stage;
 mod style;
 mod toolbar;
 mod widgets;

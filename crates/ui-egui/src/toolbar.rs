@@ -250,22 +250,8 @@ impl DucttapeApp {
         }
     }
 
-    pub(crate) fn tooltip(&self, command: Command) -> String {
-        let title = self.menu_title(command);
-        match command.shortcut() {
-            Some((modifiers, key)) => {
-                let shortcut =
-                    egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key);
-                let mac = cfg!(target_os = "macos");
-                let names = if mac {
-                    &egui::ModifierNames::SYMBOLS
-                } else {
-                    &egui::ModifierNames::NAMES
-                };
-                format!("{title}  {}", shortcut.format(names, mac))
-            }
-            None => title.to_owned(),
-        }
+    fn tooltip(&self, command: Command) -> String {
+        command.tooltip(self.menu_title(command))
     }
 
     /// The roll name, renamed in place like a document title.

@@ -127,6 +127,24 @@ impl Command {
         }
     }
 
+    /// `title` with the shortcut behind it.
+    pub(crate) fn tooltip(self, title: &str) -> String {
+        match self.shortcut() {
+            Some((modifiers, key)) => {
+                let shortcut =
+                    egui::KeyboardShortcut::new(modifiers | egui::Modifiers::COMMAND, key);
+                let mac = cfg!(target_os = "macos");
+                let names = if mac {
+                    &egui::ModifierNames::SYMBOLS
+                } else {
+                    &egui::ModifierNames::NAMES
+                };
+                format!("{title}  {}", shortcut.format(names, mac))
+            }
+            None => title.to_owned(),
+        }
+    }
+
     /// Command-key shortcut (Control on Linux) plus any Shift or Option.
     pub(crate) fn shortcut(self) -> Option<(egui::Modifiers, egui::Key)> {
         use egui::{Key, Modifiers};
