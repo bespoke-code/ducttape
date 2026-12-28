@@ -21,6 +21,7 @@ pub mod geometry;
 pub mod ids;
 pub mod image;
 pub mod levels;
+pub mod locator;
 pub mod metadata;
 pub mod naming;
 pub mod ports;
@@ -46,6 +47,7 @@ pub use levels::{
     ChannelLevels, CurvePoint, Curves, Levels, ToneChannel, ToneCurve, TonePoint, BLACK_RANGE,
     GAMMA_RANGE, MAX_TONE, WHITE_RANGE,
 };
+pub use locator::ImageLocator;
 pub use metadata::PhotoMetadata;
 pub use naming::{compare_names, file_stem, FILE_PREFIX, UNTITLED_ROLL};
 pub use ports::{
@@ -54,7 +56,7 @@ pub use ports::{
     SaveOptions, SharedRepository, DEFAULT_JPEG_QUALITY, JPEG_QUALITIES,
 };
 pub use quality::{laplacian_variance, FocusMap};
-pub use roll::{ImageLocator, LoadedFrame, Roll, SourceImage};
+pub use roll::{LoadedFrame, Roll, SourceImage};
 pub use roll_list::{Panorama, RollItem, RollList, MAX_PANORAMA_FRAMES};
 pub use scan::{fit_preview, PreviewCache, PreviewSize, Scan};
 pub use stitch::{

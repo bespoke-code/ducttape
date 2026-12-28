@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::features::{FeatureMatch, FeatureSet};
 use crate::geometry::Homography;
 use crate::image::{GrayImage, RgbaImage};
+use crate::locator::ImageLocator;
 use crate::metadata::PhotoMetadata;
-use crate::roll::ImageLocator;
 use crate::stitch::{
     HomographyEstimate, OverlapFit, Reach, StitchOptions, StitchProgress, WarpLayer, WarpOptions,
 };

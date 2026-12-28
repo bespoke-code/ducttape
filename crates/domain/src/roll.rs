@@ -1,61 +1,17 @@
 //! Roll aggregate: the frames of one film roll, grouped into panoramas or kept
 //! as single photos.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{ImageId, PanoramaId};
 use crate::image::RgbaImage;
+use crate::locator::ImageLocator;
 use crate::metadata::PhotoMetadata;
 use crate::naming::{self, UNTITLED_ROLL};
 use crate::ports::LoadedImage;
 use crate::roll_list::{Panorama, RollItem, RollList};
 use crate::scan::Scan;
-
-/// A UI- and platform-neutral reference to an image.
-///
-/// Native builds use filesystem paths, the web build uses URLs and tests use
-/// arbitrary keys. The domain only treats it as an opaque string.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ImageLocator(String);
-
-impl ImageLocator {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// A short name suitable for display in a list.
-    pub fn display_name(&self) -> String {
-        Path::new(&self.0)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| self.0.clone())
-    }
-}
-
-impl From<&str> for ImageLocator {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<String> for ImageLocator {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<&std::path::Path> for ImageLocator {
-    fn from(value: &std::path::Path) -> Self {
-        Self::new(value.to_string_lossy())
-    }
-}
 
 /// A scan of one frame of the roll.
 #[derive(Clone, Debug)]

@@ -45,13 +45,6 @@
     },
     {
       "group": "cycles",
-      "title": "Domain: three files",
-      "cycle": ["domain/ports", "domain/roll", "domain/scan"],
-      "text": "`ports`, `roll` and `scan` need each other. The cause is small: `ImageLocator` is defined in `roll.rs`, which itself imports `ports` and `scan`.",
-      "fix": "Move `ImageLocator` to a file of its own. That breaks the whole cycle."
-    },
-    {
-      "group": "cycles",
       "title": "UI core: workbench, crop mode and previews",
       "cycle": ["ui-core/crop", "ui-core/previews", "ui-core/workbench"],
       "text": "`workbench` stores crop mode from `crop` and the caches from `previews`, and both add methods to `Workbench`. They are one unit in three files. The roll with all edits (`document`) and undo (`history`) are outside of it.",
