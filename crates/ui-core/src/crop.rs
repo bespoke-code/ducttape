@@ -329,7 +329,7 @@ mod tests {
         workbench.update_current_edits(edits);
         assert_selection(&workbench, [0.0, 0.0, 0.5, 0.25]);
 
-        workbench.reset_current_edits();
+        workbench.update_current_edits(EditSettings::default());
         assert_selection(&workbench, [0.0, 0.0, 0.25, 0.5]);
         workbench.finish_crop();
         assert_eq!(shown_crop(&workbench), Some([0, 0, 50, 50]));

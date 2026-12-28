@@ -52,10 +52,10 @@
     },
     {
       "group": "cycles",
-      "title": "Window: seven files around one struct",
-      "cycle": ["ui-egui/app", "ui-egui/arrange", "ui-egui/canvas", "ui-egui/command", "ui-egui/crop", "ui-egui/inspector", "ui-egui/menu"],
-      "text": "Six files add methods to `DucttapeApp` or feed its commands, and `app.rs` imports most of them back. `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `sidebar` and `export_sheet` avoid this: they return what the user asked for.",
-      "fix": "Let the inspector, crop, canvas and agent return actions, as the sidebar does."
+      "title": "Window: four files around one struct",
+      "cycle": ["ui-egui/app", "ui-egui/arrange", "ui-egui/canvas", "ui-egui/crop"],
+      "text": "Three files add methods to `DucttapeApp`, and `app.rs` imports them back. `run_command`, `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `inspector`, `sidebar` and `export_sheet` avoid this: they return what the user asked for.",
+      "fix": "Let crop, canvas, arrange and agent return actions, as the sidebar does."
     },
     {
       "group": "look",

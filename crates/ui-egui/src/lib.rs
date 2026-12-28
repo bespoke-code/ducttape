@@ -22,6 +22,7 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod native;
 mod quit_question;
+mod run_command;
 mod settings;
 mod sheet;
 mod sidebar;
