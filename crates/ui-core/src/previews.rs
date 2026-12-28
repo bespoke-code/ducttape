@@ -6,12 +6,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use stitch_domain::{
-    fit_preview, sample_color, Crop, EditSettings, Histogram, PreviewSize, RgbaImage, RollItem,
-    Scan, TonePoint,
+    fit_preview, Crop, EditSettings, Histogram, PreviewSize, RgbaImage, RollItem, Scan,
 };
 
+use crate::document::Document;
 use crate::view::{CropPreview, PreviewInfo};
-use crate::workbench::Workbench;
 
 /// How large previews are, and the last ones that were made.
 #[derive(Clone, Debug)]
@@ -75,35 +74,54 @@ struct CropPreviewCache {
 }
 
 /// The unedited image the preview starts from.
-pub(crate) struct UneditedImage {
-    pub(crate) image: Arc<RgbaImage>,
-    pub(crate) label: String,
+struct UneditedImage {
+    image: Arc<RgbaImage>,
+    label: String,
     /// Size of the full-resolution image that `image` shows.
-    pub(crate) photo_size: (u32, u32),
+    photo_size: (u32, u32),
 }
 
-impl Workbench {
+/// The photo to show, and whether with its edits.
+pub(crate) struct Shown<'a> {
+    pub(crate) document: &'a Document,
+    pub(crate) photo: RollItem,
+    pub(crate) show_edits: bool,
+    /// Changes when the canvas must look different.
+    pub(crate) revision: u64,
+}
+
+impl Shown<'_> {
+    fn edits(&self) -> EditSettings {
+        self.document.photo(self.photo).edits
+    }
+
+    /// Size of the photo the preview shows: the full image after rotation
+    /// and crop, or untouched when the edits are hidden.
+    fn edited_size(&self, photo_size: (u32, u32)) -> (u32, u32) {
+        if self.show_edits {
+            self.edits().edited_size(photo_size)
+        } else {
+            photo_size
+        }
+    }
+}
+
+impl Previews {
     /// The preview of a photo with rotation and flips but without the crop
     /// and tone adjustments.
-    pub(crate) fn unedited_preview(&self, photo: RollItem) -> Option<PreviewInfo> {
+    pub(crate) fn unedited(&self, shown: &Shown<'_>) -> Option<PreviewInfo> {
         let UneditedImage {
             image,
             label,
             photo_size,
-        } = self.unedited_photo(photo)?;
-        let edits = self.photo_edits(photo);
+        } = self.source(shown)?;
+        let edits = shown.edits();
         Some(PreviewInfo {
             image: shared_oriented(&edits, &image),
             label,
-            revision: self.revision,
+            revision: shown.revision,
             size: RgbaImage::rotated_dimensions(photo_size.0, photo_size.1, edits.rotation),
         })
-    }
-
-    /// The film base that Auto sets, from the bright edge of the photo.
-    pub fn suggest_film_base(&self, photo: RollItem) -> Option<[u8; 3]> {
-        let preview = self.unedited_preview(photo)?;
-        Some(stitch_domain::suggest_film_base(&preview.image))
     }
 
     /// The photo as the preview shows it, only without the crop, downscaled
@@ -111,21 +129,21 @@ impl Workbench {
     ///
     /// The full rotated dimensions are returned so the UI can turn a
     /// normalized selection into source-pixel crop coordinates.
-    pub fn crop_preview(&self) -> Option<CropPreview> {
+    pub(crate) fn crop_preview(&self, shown: &Shown<'_>) -> Option<CropPreview> {
         let UneditedImage {
             image: unedited,
             label,
             photo_size,
-        } = self.unedited_image()?;
-        let edits = self.current_edits();
-        let tones =
-            (self.show_edits && !edits.same_tones(&EditSettings::default())).then(|| edits.clone());
-        let mut cache = self.previews.crop.borrow_mut();
+        } = self.source(shown)?;
+        let edits = shown.edits();
+        let tones = (shown.show_edits && !edits.same_tones(&EditSettings::default()))
+            .then(|| edits.clone());
+        let mut cache = self.crop.borrow_mut();
         let reusable = cache
             .take()
             .filter(|cache| Arc::ptr_eq(&cache.source, &unedited));
         let fitted = reusable.as_ref().map_or_else(
-            || fit_preview(&unedited, self.previews.crop_size),
+            || fit_preview(&unedited, self.crop_size),
             |cache| cache.fitted.clone(),
         );
         let oriented = match &reusable {
@@ -160,126 +178,61 @@ impl Workbench {
         Some(CropPreview {
             image,
             label,
-            revision: self.revision,
+            revision: shown.revision,
             source_width,
             source_height,
             photo_size,
         })
     }
 
-    pub(crate) fn unedited_image(&self) -> Option<UneditedImage> {
-        self.unedited_photo(self.shown_photo()?)
-    }
-
     /// The unedited image of a photo: its cached preview, which is smaller
     /// than the scan, or its thumbnail until the preview is ready.
-    fn unedited_photo(&self, photo: RollItem) -> Option<UneditedImage> {
-        let (scan, thumbnail) = self.document.picture(photo)?;
+    fn source(&self, shown: &Shown<'_>) -> Option<UneditedImage> {
+        let (scan, thumbnail) = shown.document.picture(shown.photo)?;
         Some(UneditedImage {
             image: self
                 .cached_preview(scan)
                 .unwrap_or_else(|| thumbnail.clone()),
-            label: self.photo_name(photo)?,
+            label: shown.document.photo_name(shown.photo)?,
             photo_size: (scan.width(), scan.height()),
         })
     }
 
-    /// The name of a panorama, or the file name of a frame.
-    fn photo_name(&self, photo: RollItem) -> Option<String> {
-        match photo {
-            RollItem::Panorama(id) => self.document.roll.panorama_name(id),
-            RollItem::Single(id) => self.document.roll.get(id).map(|frame| frame.name.clone()),
-        }
-    }
-
     fn cached_preview(&self, scan: &Scan) -> Option<Arc<RgbaImage>> {
-        scan.cached_preview(self.previews.size.of(scan.longest_side()))
+        scan.cached_preview(self.size.of(scan.longest_side()))
     }
 
-    pub(crate) fn scan_of(&self, photo: RollItem) -> Option<&Scan> {
-        self.document.picture(photo).map(|(scan, _)| scan)
-    }
-
-    /// The photo on the canvas when its preview is not in memory: the photo,
-    /// its scan and the preview size to decode. The canvas shows the
-    /// thumbnail until [`Self::preview_ready`].
-    pub fn pending_preview(&self) -> Option<(RollItem, Scan, u32)> {
-        let item = self.shown_photo()?;
-        let scan = self.scan_of(self.shown_photo()?)?;
-        let size = self.previews.size.of(scan.longest_side());
-        (scan.cached_preview(size).is_none() && !self.previews.unreadable.contains(&(item, size)))
-            .then(|| (item, scan.clone(), size))
-    }
-
-    /// Shows the preview of `item` that a worker decoded in place of its
-    /// thumbnail.
-    pub fn preview_ready(&mut self, item: RollItem) {
-        if self.shown_photo() == Some(item) {
-            self.bump_revision();
-        }
-    }
-
-    /// Keeps the thumbnail of `item` on the canvas because its file could
-    /// not be decoded at `size`.
-    pub fn preview_failed(&mut self, item: RollItem, size: u32) {
-        self.previews.unreadable.insert((item, size));
-    }
-
-    /// Whether the viewport has a photo to show.
-    pub fn has_preview(&self) -> bool {
-        self.shown
-            .is_some_and(|photo| self.document.picture(photo).is_some())
-    }
-
-    /// Stores the source color under a point of the preview as the film base.
-    ///
-    /// The point is in normalized coordinates of the shown preview.
-    pub fn pick_film_base(&mut self, x: f32, y: f32) -> bool {
-        let Some((image, x, y)) = self.source_point(x, y) else {
-            return false;
-        };
-        let pixel = image.pixel(x, y);
-        let mut settings = self.current_edits();
-        settings.film_base = Some([pixel[0], pixel[1], pixel[2]]);
-        self.update_current_edits(settings);
-        true
-    }
-
-    /// Makes the tone under a point of the preview pure black or pure white.
-    ///
-    /// The point is in normalized coordinates of the shown preview. A small
-    /// area is averaged so film grain does not decide the result.
-    pub fn pick_tone_point(&mut self, point: TonePoint, x: f32, y: f32) -> bool {
-        let Some((image, x, y)) = self.source_point(x, y) else {
-            return false;
-        };
-        let radius = (image.width().max(image.height()) / 1000).max(2);
-        let Some(sample) = sample_color(&image, x, y, radius) else {
-            return false;
-        };
-        let mut settings = self.current_edits();
-        settings.set_tone_point(point, sample);
-        self.update_current_edits(settings);
-        true
+    /// The scan of a photo and the preview size to decode, when that preview
+    /// is not in memory.
+    pub(crate) fn pending(&self, document: &Document, photo: RollItem) -> Option<(Scan, u32)> {
+        let (scan, _) = document.picture(photo)?;
+        let size = self.size.of(scan.longest_side());
+        (scan.cached_preview(size).is_none() && !self.unreadable.contains(&(photo, size)))
+            .then(|| (scan.clone(), size))
     }
 
     /// The full-resolution source pixel under a normalized preview point.
     ///
     /// With edits shown, the preview is the rotated and cropped source;
     /// "Original" shows the untouched source.
-    pub(crate) fn source_point(&self, x: f32, y: f32) -> Option<(Arc<RgbaImage>, u32, u32)> {
+    pub(crate) fn source_point(
+        &self,
+        shown: &Shown<'_>,
+        x: f32,
+        y: f32,
+    ) -> Option<(Arc<RgbaImage>, u32, u32)> {
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             return None;
         }
-        let (unedited, edits) = (self.unedited_image()?, self.current_edits());
-        let image = if self.show_edits {
+        let (unedited, edits) = (self.source(shown)?, shown.edits());
+        let image = if shown.show_edits {
             shared_oriented(&edits, &unedited.image)
         } else {
             unedited.image.clone()
         };
         let crop = edits
             .crop_rect((unedited.image.width(), unedited.image.height()))
-            .filter(|_| self.show_edits);
+            .filter(|_| shown.show_edits);
         let (left, top, width, height) = match crop {
             Some(crop) => (crop.x, crop.y, crop.width, crop.height),
             None => (0, 0, image.width(), image.height()),
@@ -289,25 +242,25 @@ impl Workbench {
         Some((image, px as u32, py as u32))
     }
 
-    pub fn preview(&self) -> Option<PreviewInfo> {
-        let (unedited, settings) = (self.unedited_image()?, self.current_edits());
-        let size = self.edited_size(unedited.photo_size);
+    pub(crate) fn preview(&self, shown: &Shown<'_>) -> Option<PreviewInfo> {
+        let (unedited, settings) = (self.source(shown)?, shown.edits());
+        let size = shown.edited_size(unedited.photo_size);
         let label = unedited.label;
-        let image = if self.show_edits && !settings.is_identity() {
-            if let Some(cache) = self.previews.developed.borrow().as_ref() {
-                if cache.revision == self.revision {
+        let image = if shown.show_edits && !settings.is_identity() {
+            if let Some(cache) = self.developed.borrow().as_ref() {
+                if cache.revision == shown.revision {
                     return Some(PreviewInfo {
                         image: cache.image.clone(),
                         label,
-                        revision: self.revision,
+                        revision: shown.revision,
                         size,
                     });
                 }
             }
-            let prepared = self.prepared_preview(&unedited.image, &settings);
+            let prepared = self.prepared(&unedited.image, &settings);
             let developed = Arc::new(settings.develop_tone(&prepared));
-            *self.previews.developed.borrow_mut() = Some(PreviewCache {
-                revision: self.revision,
+            *self.developed.borrow_mut() = Some(PreviewCache {
+                revision: shown.revision,
                 image: developed.clone(),
             });
             developed
@@ -317,29 +270,15 @@ impl Workbench {
         Some(PreviewInfo {
             image,
             label,
-            revision: self.revision,
+            revision: shown.revision,
             size,
         })
     }
 
-    /// Size of the photo the preview shows: the full image after rotation
-    /// and crop, or untouched when the edits are hidden.
-    pub(crate) fn edited_size(&self, photo_size: (u32, u32)) -> (u32, u32) {
-        if self.show_edits {
-            self.current_edits().edited_size(photo_size)
-        } else {
-            photo_size
-        }
-    }
-
     /// Rotation, flips, crop and fitting are expensive but do not change while a tone
     /// slider moves, so the result is cached per source image and geometry.
-    pub(crate) fn prepared_preview(
-        &self,
-        unedited: &Arc<RgbaImage>,
-        settings: &EditSettings,
-    ) -> Arc<RgbaImage> {
-        if let Some(cache) = self.previews.prepared.borrow().as_ref() {
+    fn prepared(&self, unedited: &Arc<RgbaImage>, settings: &EditSettings) -> Arc<RgbaImage> {
+        if let Some(cache) = self.prepared.borrow().as_ref() {
             if Arc::ptr_eq(&cache.source, unedited)
                 && cache.orientation.same_orientation(settings)
                 && cache.crop == settings.crop
@@ -350,12 +289,12 @@ impl Workbench {
         let prepared = settings.prepared(unedited);
         // A rotation makes the image larger.
         let longest = unedited.width().max(unedited.height());
-        let limit = longest.max(self.previews.size.min);
+        let limit = longest.max(self.size.min);
         let fitted = match prepared {
             Cow::Borrowed(_) => unedited.clone(),
             Cow::Owned(prepared) => fit_preview(&Arc::new(prepared), limit),
         };
-        *self.previews.prepared.borrow_mut() = Some(PreparedPreviewCache {
+        *self.prepared.borrow_mut() = Some(PreparedPreviewCache {
             source: unedited.clone(),
             orientation: settings.clone(),
             crop: settings.crop,
@@ -366,26 +305,26 @@ impl Workbench {
 
     /// Tone counts for the current preview, computed from the source before
     /// quantisation so exposure and contrast do not leave gaps in the curve.
-    pub fn histogram(&self) -> Option<Histogram> {
-        if let Some((revision, histogram)) = self.previews.histogram.borrow().as_ref() {
-            if *revision == self.revision {
+    pub(crate) fn histogram(&self, shown: &Shown<'_>) -> Option<Histogram> {
+        if let Some((revision, histogram)) = self.histogram.borrow().as_ref() {
+            if *revision == shown.revision {
                 return Some(histogram.clone());
             }
         }
-        let (unedited, settings) = (self.unedited_image()?, self.current_edits());
-        let histogram = if self.show_edits && !settings.is_identity() {
-            settings.histogram(&self.prepared_preview(&unedited.image, &settings))
+        let (unedited, settings) = (self.source(shown)?, shown.edits());
+        let histogram = if shown.show_edits && !settings.is_identity() {
+            settings.histogram(&self.prepared(&unedited.image, &settings))
         } else {
             Histogram::from_image(&unedited.image)
         };
-        *self.previews.histogram.borrow_mut() = Some((self.revision, histogram.clone()));
+        *self.histogram.borrow_mut() = Some((shown.revision, histogram.clone()));
         Some(histogram)
     }
 }
 
 /// The image after the rotation and flips of `edits`, shared when they
 /// leave it as it is.
-pub(crate) fn shared_oriented(edits: &EditSettings, image: &Arc<RgbaImage>) -> Arc<RgbaImage> {
+fn shared_oriented(edits: &EditSettings, image: &Arc<RgbaImage>) -> Arc<RgbaImage> {
     match edits.oriented(image) {
         Cow::Borrowed(_) => image.clone(),
         Cow::Owned(oriented) => Arc::new(oriented),

@@ -1,6 +1,6 @@
 //! Edits of frames and panoramas.
 
-use stitch_domain::{EditSettings, ImageId, RollItem};
+use stitch_domain::{EditSettings, ImageId, RollItem, Scan};
 
 use crate::crop::RoughMatch;
 use crate::document::references;
@@ -89,8 +89,11 @@ impl Workbench {
 
     /// Full pixel size of a photo before the rotation.
     pub(crate) fn photo_size(&self, photo: RollItem) -> Option<(u32, u32)> {
-        self.scan_of(photo)
-            .map(|scan| (scan.width(), scan.height()))
+        self.document.photo_size(photo)
+    }
+
+    pub(crate) fn scan_of(&self, photo: RollItem) -> Option<&Scan> {
+        self.document.picture(photo).map(|(scan, _)| scan)
     }
 
     pub fn update_current_edits(&mut self, settings: EditSettings) {

@@ -67,6 +67,20 @@ impl Document {
         }
     }
 
+    /// Full pixel size of a photo before the rotation.
+    pub(crate) fn photo_size(&self, photo: RollItem) -> Option<(u32, u32)> {
+        self.picture(photo)
+            .map(|(scan, _)| (scan.width(), scan.height()))
+    }
+
+    /// The name of a panorama, or the file name of a frame.
+    pub(crate) fn photo_name(&self, photo: RollItem) -> Option<String> {
+        match photo {
+            RollItem::Panorama(id) => self.roll.panorama_name(id),
+            RollItem::Single(id) => self.roll.get(id).map(|frame| frame.name.clone()),
+        }
+    }
+
     /// Changes every photo that has a picture: frames and stitched
     /// panoramas. Returns true when one is different then.
     pub(crate) fn change_all(&mut self, change: impl Fn(&mut Photo)) -> bool {

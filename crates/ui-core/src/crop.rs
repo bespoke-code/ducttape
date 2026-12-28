@@ -5,7 +5,7 @@ use stitch_domain::{
     EditSettings, Homography, ImageId, Orientation, RollItem,
 };
 
-use crate::workbench::Workbench;
+use crate::document::Document;
 
 /// A frame, its reference frame and its rough placement relative to it.
 pub(crate) type RoughMatch = (ImageId, ImageId, Homography);
@@ -25,6 +25,102 @@ pub(crate) struct CropSession {
 }
 
 impl CropSession {
+    pub(crate) fn open(document: &Document, photo: RollItem) -> Self {
+        let opened = document.photo(photo).edits;
+        Self {
+            photo,
+            photo_size: document.photo_size(photo),
+            selection: opened.crop,
+            drag: None,
+            opened,
+            placements: Vec::new(),
+        }
+    }
+
+    /// True while Done would apply another crop than the photo has.
+    pub(crate) fn changes_crop(&self, document: &Document) -> bool {
+        self.selection != document.photo(self.photo).edits.crop
+    }
+
+    /// The edits after Cancel: the crop, rotation and flips from the start,
+    /// with the tones and colors of now.
+    pub(crate) fn cancelled(&self, document: &Document) -> EditSettings {
+        let edits = document.photo(self.photo).edits;
+        let mut edits = edits.with_geometry_of(&self.opened);
+        // A panorama stitched again has other pixels than the crop.
+        let size = document.photo_size(self.photo);
+        if size.is_some() && size != self.photo_size {
+            edits.crop = None;
+        }
+        edits
+    }
+
+    /// The edits after Done, or `None` when the selection is too small.
+    pub(crate) fn finished(&self, document: &Document) -> Option<EditSettings> {
+        let mut edits = document.photo(self.photo).edits;
+        let (crop, size) = (self.selection?, document.photo_size(self.photo)?);
+        if !crop.is_usable(size, edits.orientation()) {
+            return None;
+        }
+        edits.crop = Some(crop);
+        Some(edits)
+    }
+
+    /// The selection as fractions of the rotated photo.
+    pub(crate) fn selection(&self, document: &Document) -> Option<CropSelection> {
+        let size = document.photo_size(self.photo)?;
+        Some(self.selection?.selection(size, self.orientation(document)))
+    }
+
+    pub(crate) fn select_whole_photo(&mut self, document: &Document) {
+        self.selection = Some(Crop::new(CropSelection::FULL, self.orientation(document)));
+    }
+
+    /// Starts a drag. `anchor` is a fraction of the rotated photo.
+    pub(crate) fn begin_drag(
+        &mut self,
+        document: &Document,
+        handle: CropHandle,
+        anchor: (f32, f32),
+    ) {
+        let drag = CropDrag {
+            handle,
+            origin: self.selection(document),
+            anchor,
+        };
+        self.drag = Some((drag, self.selection));
+    }
+
+    /// Moves the drag to `pointer`. See [`CropDrag::selection_at`].
+    pub(crate) fn drag_to(
+        &mut self,
+        document: &Document,
+        pointer: (f32, f32),
+        smallest: (f32, f32),
+    ) {
+        if let Some((drag, before)) = self.drag {
+            let selection = drag.selection_at(pointer, smallest);
+            // A click does not count as a new drawing.
+            self.selection = if pointer == drag.anchor || selection == drag.origin {
+                before
+            } else {
+                selection.map(|selection| Crop::new(selection, self.orientation(document)))
+            };
+        }
+    }
+
+    pub(crate) fn end_drag(&mut self) {
+        self.drag = None;
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn orientation(&self, document: &Document) -> Orientation {
+        document.photo(self.photo).edits.orientation()
+    }
+
     /// Ends the drag when the photo turns or mirrors. A turn without a
     /// selection selects the whole photo, so the crop has no empty corners.
     pub(crate) fn photo_turned(&mut self, before: Orientation, after: Orientation) {
@@ -63,149 +159,6 @@ impl CropSession {
     }
 }
 
-impl Workbench {
-    pub fn is_cropping(&self) -> bool {
-        self.crop_session.is_some()
-    }
-
-    /// True while the crop tool holds a selection that Done would apply.
-    pub(crate) fn has_open_crop(&self, photo: RollItem) -> bool {
-        self.crop_session.as_ref().is_some_and(|session| {
-            session.photo == photo && session.selection != self.photo_edits(photo).crop
-        })
-    }
-
-    /// Opens crop mode on the shown photo, if there is one.
-    pub fn begin_crop(&mut self) {
-        let photo = self.shown_photo().filter(|_| self.can_edit());
-        self.crop_session = photo.map(|photo| {
-            let opened = self.photo_edits(photo);
-            CropSession {
-                photo,
-                photo_size: self.photo_size(photo),
-                selection: opened.crop,
-                drag: None,
-                opened,
-                placements: Vec::new(),
-            }
-        });
-    }
-
-    /// Closes crop mode and puts back the crop, rotation, flips and rough
-    /// placements the photo had when it opened. Tones and colors stay.
-    pub fn cancel_crop(&mut self) {
-        let Some(session) = &self.crop_session else {
-            return;
-        };
-        let photo = session.photo;
-        let mut edits = self.photo_edits(photo).with_geometry_of(&session.opened);
-        // A panorama stitched again has other pixels than the crop.
-        let size = self.photo_size(photo);
-        if size.is_some() && size != session.photo_size {
-            edits.crop = None;
-        }
-        self.store_edits(photo, edits);
-        self.crop_session = None;
-    }
-
-    /// Closes crop mode and crops the photo to the selection. One that is too
-    /// small keeps the crop the photo had.
-    pub fn finish_crop(&mut self) {
-        let Some(session) = self.crop_session.take() else {
-            return;
-        };
-        let mut edits = self.photo_edits(session.photo);
-        let crop = session.selection.zip(self.photo_size(session.photo));
-        if let Some((crop, size)) = crop {
-            if crop.is_usable(size, edits.orientation()) {
-                edits.crop = Some(crop);
-                self.update_photo_edits(session.photo, edits);
-            }
-        }
-    }
-
-    /// Closes crop mode without its selection. The photo keeps its turns.
-    pub fn leave_crop(&mut self) {
-        self.crop_session = None;
-    }
-
-    /// Keeps crop mode on the shown photo. When another photo came to the
-    /// canvas, the first one keeps its turns and loses only the selection;
-    /// without a photo, crop mode closes. Returns true when that happened.
-    pub fn follow_crop(&mut self) -> bool {
-        let Some(session) = &self.crop_session else {
-            return false;
-        };
-        if self.can_edit() && self.shown_photo() == Some(session.photo) {
-            return false;
-        }
-        self.leave_crop();
-        self.begin_crop();
-        true
-    }
-
-    /// The selection in crop mode; otherwise the crop of the shown photo.
-    pub fn crop_selection(&self) -> Option<CropSelection> {
-        let edits = self.current_edits();
-        let crop = match &self.crop_session {
-            Some(session) => session.selection,
-            None => edits.crop,
-        };
-        let size = self.photo_size(self.shown_photo()?)?;
-        Some(crop?.selection(size, edits.orientation()))
-    }
-
-    /// Selects the whole photo in crop mode.
-    pub fn select_whole_photo(&mut self) {
-        let now = self.current_edits().orientation();
-        if let Some(session) = &mut self.crop_session {
-            session.selection = Some(Crop::new(CropSelection::FULL, now));
-        }
-    }
-
-    /// Starts a drag of the selection in crop mode. `anchor` is a fraction
-    /// of the rotated photo.
-    pub fn begin_crop_drag(&mut self, handle: CropHandle, anchor: (f32, f32)) {
-        let origin = self.crop_selection();
-        if let Some(session) = &mut self.crop_session {
-            let drag = CropDrag {
-                handle,
-                origin,
-                anchor,
-            };
-            session.drag = Some((drag, session.selection));
-        }
-    }
-
-    /// Moves the drag to `pointer`. See [`CropDrag::selection_at`].
-    pub fn drag_crop(&mut self, pointer: (f32, f32), smallest: (f32, f32)) {
-        let now = self.current_edits().orientation();
-        if let Some(session) = &mut self.crop_session {
-            if let Some((drag, before)) = session.drag {
-                let selection = drag.selection_at(pointer, smallest);
-                // A click does not count as a new drawing.
-                session.selection = if pointer == drag.anchor || selection == drag.origin {
-                    before
-                } else {
-                    selection.map(|selection| Crop::new(selection, now))
-                };
-            }
-        }
-    }
-
-    pub fn end_crop_drag(&mut self) {
-        if let Some(session) = &mut self.crop_session {
-            session.drag = None;
-        }
-    }
-
-    pub fn is_dragging_crop(&self) -> bool {
-        self.crop_session
-            .as_ref()
-            .is_some_and(|session| session.drag.is_some())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -227,9 +180,9 @@ mod tests {
         select(&mut workbench, (0.1, 0.2), (0.6, 0.9));
         workbench.finish_crop();
         assert_eq!(shown_crop(&workbench), Some([20, 20, 100, 70]));
+        workbench.begin_crop();
         assert_selection(&workbench, [0.1, 0.2, 0.6, 0.9]);
         // A selection under the minimum size keeps the crop.
-        workbench.begin_crop();
         select_tiny(&mut workbench);
         workbench.finish_crop();
         assert_eq!(shown_crop(&workbench), Some([20, 20, 100, 70]));
