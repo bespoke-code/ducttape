@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::image::RgbaImage;
+use crate::locator::ImageLocator;
 use crate::ports::ImageRepository;
-use crate::roll::ImageLocator;
 use crate::CoreResult;
 
 /// Previews of scans on disk, least recently used first out.

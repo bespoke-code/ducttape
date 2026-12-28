@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::features::{FeatureMatch, FeatureSet};
 use crate::geometry::Homography;
 use crate::image::{GrayImage, RgbaImage};
+use crate::locator::ImageLocator;
 use crate::metadata::PhotoMetadata;
-use crate::roll::ImageLocator;
 use crate::stitch::{
     HomographyEstimate, OverlapFit, Reach, StitchOptions, StitchProgress, WarpLayer, WarpOptions,
 };
@@ -56,8 +56,7 @@ pub struct LoadEstimate {
 
 /// Durable storage for source images and exported results.
 ///
-/// Native adapters use the filesystem, browser adapters use fetch/object URLs
-/// and tests use memory.
+/// The app uses the filesystem and tests use memory.
 pub trait ImageRepository: Send + Sync {
     fn load(&self, locator: &ImageLocator) -> CoreResult<LoadedImage>;
 
