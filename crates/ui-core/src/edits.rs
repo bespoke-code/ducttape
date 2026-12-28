@@ -125,10 +125,6 @@ impl Workbench {
             ));
         }
     }
-
-    pub fn reset_current_edits(&mut self) {
-        self.update_current_edits(EditSettings::default());
-    }
 }
 
 #[cfg(test)]
@@ -277,8 +273,8 @@ mod tests {
             camera: "Nikon FM2".to_owned(),
             ..PhotoMetadata::default()
         });
-        workbench.reset_current_edits();
-        workbench.reset_current_metadata();
+        workbench.update_current_edits(EditSettings::default());
+        workbench.update_current_metadata(PhotoMetadata::default());
         assert_eq!(workbench.current_edits(), EditSettings::default());
         assert_eq!(workbench.current_metadata(), PhotoMetadata::default());
     }

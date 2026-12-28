@@ -37,10 +37,6 @@ impl Workbench {
         }
     }
 
-    pub fn reset_current_metadata(&mut self) {
-        self.update_current_metadata(PhotoMetadata::default());
-    }
-
     /// Copies metadata to every frame and every stitched panorama.
     pub fn apply_metadata_to_all(&mut self, metadata: PhotoMetadata) {
         let metadata = metadata.bounded();

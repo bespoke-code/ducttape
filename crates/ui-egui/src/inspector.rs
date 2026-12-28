@@ -3,12 +3,11 @@
 use eframe::egui;
 use stitch_application::orientation;
 use stitch_domain::{
-    EditSettings, PanoramaId, StitchOptions, ToneChannel, TonePoint, BLACK_RANGE, CONTRAST_RANGE,
-    EXPOSURE_RANGE, GAMMA_RANGE, WHITE_RANGE,
+    EditSettings, PanoramaId, PhotoMetadata, StitchOptions, ToneChannel, TonePoint, BLACK_RANGE,
+    CONTRAST_RANGE, EXPOSURE_RANGE, GAMMA_RANGE, WHITE_RANGE,
 };
-use stitch_ui_core::StitchState;
+use stitch_ui_core::{StitchState, Workbench};
 
-use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::curve_editor::curve_editor;
 use crate::histogram::draw_histogram;
@@ -40,6 +39,26 @@ pub(crate) enum InspectorTab {
     Adjust,
     Info,
     Stitch,
+}
+
+/// What the user does in the inspector.
+pub(crate) enum InspectorAction {
+    Edit(EditSettings),
+    EditAll(EditSettings),
+    Describe(PhotoMetadata),
+    DescribeAll(PhotoMetadata),
+    Pick(Option<Picker>),
+    Rename(PanoramaId, String),
+    SetOptions(StitchOptions),
+    Run(Command),
+}
+
+/// What the inspector needs to know of the app.
+pub(crate) struct InspectorView<'a> {
+    pub(crate) workbench: &'a Workbench,
+    pub(crate) picker: Option<Picker>,
+    /// The commands that can run now.
+    pub(crate) enabled: &'a [Command],
 }
 
 /// What the inspector shows. The edits themselves are in the workbench.
@@ -130,13 +149,33 @@ fn draw_swatch(ui: &mut egui::Ui, color: [u8; 3]) {
     ui.label(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
 }
 
-impl DucttapeApp {
-    pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
+/// A picker in the inspector: on while it waits for a click in the photo.
+fn tool_toggle(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    picker: Picker,
+    active: Option<Picker>,
+    hint: &str,
+) -> Option<InspectorAction> {
+    let active = active == Some(picker);
+    icons::toolbar_button(ui, icon, active, true, hint)
+        .clicked()
+        .then(|| InspectorAction::Pick((!active).then_some(picker)))
+}
+
+impl Inspector {
+    /// Shows the inspector and returns what the user did there, in order.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &InspectorView<'_>,
+    ) -> Vec<InspectorAction> {
+        let mut actions = Vec::new();
         ui.add_space(10.0);
         centered(ui, |ui| {
             segmented(
                 ui,
-                &mut self.inspector.tab,
+                &mut self.tab,
                 &[
                     (InspectorTab::Adjust, "Adjust"),
                     (InspectorTab::Info, "Info"),
@@ -156,40 +195,36 @@ impl DucttapeApp {
                         top: 0,
                         bottom: 20,
                     })
-                    .show(ui, |ui| match self.inspector.tab {
-                        InspectorTab::Adjust => self.adjust_tab(ui),
-                        InspectorTab::Info => self.metadata(ui),
-                        InspectorTab::Stitch => self.stitch_tab(ui),
+                    .show(ui, |ui| match self.tab {
+                        InspectorTab::Adjust => self.adjust_tab(ui, view, &mut actions),
+                        InspectorTab::Info => metadata_tab(ui, view.workbench, &mut actions),
+                        InspectorTab::Stitch => self.stitch_tab(ui, view, &mut actions),
                     });
             });
-    }
-
-    /// A picker in the inspector: on while it waits for a click in the photo.
-    fn tool_toggle(&mut self, ui: &mut egui::Ui, icon: Icon, picker: Picker, hint: &str) {
-        let active = self.picker == Some(picker);
-        if icons::toolbar_button(ui, icon, active, true, hint).clicked() {
-            if !active && self.workbench.is_cropping() {
-                self.toggle_crop();
-            }
-            self.picker = (!active).then_some(picker);
-        }
+        actions
     }
 
     /// Histogram and disclosure groups: Negative, Light, Levels & Curves,
     /// Geometry.
-    fn adjust_tab(&mut self, ui: &mut egui::Ui) {
-        if !self.workbench.has_preview() {
+    fn adjust_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &InspectorView<'_>,
+        actions: &mut Vec<InspectorAction>,
+    ) {
+        let workbench = view.workbench;
+        if !workbench.has_preview() {
             ui.add_space(12.0);
             ui.vertical_centered(|ui| {
                 ui.weak("Select a photo or stitch a panorama to adjust it.");
             });
             return;
         }
-        if let Some(histogram) = self.workbench.histogram() {
+        if let Some(histogram) = workbench.histogram() {
             draw_histogram(ui, &histogram);
         }
 
-        let mut edits = self.workbench.current_edits();
+        let mut edits = workbench.current_edits();
         let mut changed = false;
 
         disclosure(ui, "Negative", true, |ui| {
@@ -211,15 +246,16 @@ impl DucttapeApp {
                         ui.weak("None");
                     }
                 }
-                self.tool_toggle(
+                actions.extend(tool_toggle(
                     ui,
                     Icon::Eyedropper,
                     Picker::FilmBase,
+                    view.picker,
                     "Pick the film base in the photo",
-                );
+                ));
                 if ui.button("Auto").clicked() {
-                    let photo = self.workbench.shown_photo();
-                    if let Some(base) = photo.and_then(|it| self.workbench.suggest_film_base(it)) {
+                    let photo = workbench.shown_photo();
+                    if let Some(base) = photo.and_then(|it| workbench.suggest_film_base(it)) {
                         edits.film_base = Some(base);
                         changed = true;
                     }
@@ -233,18 +269,20 @@ impl DucttapeApp {
 
         disclosure(ui, "Light", true, |ui| {
             form_row(ui, "Tone range", |ui| {
-                self.tool_toggle(
+                actions.extend(tool_toggle(
                     ui,
                     Icon::EyedropperBlack,
                     Picker::Tone(TonePoint::Black),
+                    view.picker,
                     "Pick the black point: click the darkest part of the photo",
-                );
-                self.tool_toggle(
+                ));
+                actions.extend(tool_toggle(
                     ui,
                     Icon::EyedropperWhite,
                     Picker::Tone(TonePoint::White),
+                    view.picker,
                     "Pick the white point: click the lightest part of the photo",
-                );
+                ));
                 if ui
                     .button("Reset")
                     .on_hover_text("Reset the black and white levels")
@@ -275,13 +313,13 @@ impl DucttapeApp {
         rule(ui, 14.0);
         let levels = egui::CollapsingHeader::new(egui::RichText::new("Levels & Curves").strong())
             .id_salt("levels-and-curves")
-            .open(self.inspector.levels_open.then_some(true))
+            .open(self.levels_open.then_some(true))
             .show(ui, |ui| {
                 changed |= self.tone_controls(ui, &mut edits);
             });
-        if self.inspector.levels_open {
+        if self.levels_open {
             levels.header_response.scroll_to_me(Some(egui::Align::TOP));
-            self.inspector.levels_open = false;
+            self.levels_open = false;
         }
 
         disclosure(ui, "Geometry", false, |ui| {
@@ -299,7 +337,7 @@ impl DucttapeApp {
             });
             form_row(ui, "Crop", |ui| {
                 if ui.button("Crop…").clicked() {
-                    self.toggle_crop();
+                    actions.push(InspectorAction::Run(Command::Crop));
                 }
                 if edits.crop.is_some() && ui.button("Reset").clicked() {
                     edits.crop = None;
@@ -309,100 +347,43 @@ impl DucttapeApp {
         });
 
         if changed {
-            self.workbench.update_current_edits(edits.clone());
+            actions.push(InspectorAction::Edit(edits.clone()));
         }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let others = self.workbench.roll().len() > 1 || self.workbench.result().is_some();
+            let others = workbench.roll().len() > 1 || workbench.result().is_some();
             if ui
                 .add_enabled(others, egui::Button::new("Copy to All"))
                 .on_hover_text("Copy tone and color settings to every photo and panorama")
                 .clicked()
             {
-                self.workbench.apply_edits_to_all(edits.clone());
+                actions.push(InspectorAction::EditAll(edits));
             }
             if ui.button("Reset All").clicked() {
-                self.workbench.reset_current_edits();
+                actions.push(InspectorAction::Edit(EditSettings::default()));
             }
         });
-    }
-
-    fn metadata(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        if !self.workbench.has_preview() {
-            ui.vertical_centered(|ui| {
-                ui.weak("Select a photo or stitch a panorama to add details.");
-            });
-            return;
-        }
-
-        let mut metadata = self.workbench.current_metadata();
-        let mut changed = false;
-        disclosure(ui, "Camera", true, |ui| {
-            changed |= metadata_field(ui, "Camera", "Nikon FM2", &mut metadata.camera);
-            changed |= metadata_field(ui, "Lens", "Nikkor 50mm f/1.8", &mut metadata.lens);
-            changed |= metadata_field(ui, "Focal length", "50 mm", &mut metadata.focal_length);
-        });
-        disclosure(ui, "Film", true, |ui| {
-            changed |= metadata_field(ui, "Film", "Kodak Portra 400", &mut metadata.film);
-            changed |= metadata_field(ui, "ISO", "400", &mut metadata.iso);
-        });
-        disclosure(ui, "Exposure", true, |ui| {
-            changed |= metadata_field(ui, "Aperture", "f/2.8", &mut metadata.aperture);
-            changed |= metadata_field(ui, "Shutter", "1/125", &mut metadata.shutter_speed);
-        });
-        disclosure(ui, "Date and Place", true, |ui| {
-            changed |= metadata_field(ui, "Date", "YYYY-MM-DD", &mut metadata.date);
-            changed |= metadata_field(ui, "Location", "", &mut metadata.location);
-        });
-        disclosure(ui, "Notes", true, |ui| {
-            changed |= ui
-                .add(
-                    egui::TextEdit::multiline(&mut metadata.notes)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Development, scanner, push process…"),
-                )
-                .changed();
-        });
-
-        let mut reset = false;
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let others = self.workbench.roll().len() > 1 || self.workbench.result().is_some();
-            if ui
-                .add_enabled(others, egui::Button::new("Copy to All"))
-                .on_hover_text("Copy these details to every photo and panorama")
-                .clicked()
-            {
-                self.workbench.apply_metadata_to_all(metadata.clone());
-            }
-            reset = ui.button("Reset").clicked();
-        });
-
-        if reset {
-            self.workbench.reset_current_metadata();
-        } else if changed {
-            self.workbench.update_current_metadata(metadata);
-        }
     }
 
     /// Name and stitch actions of the active panorama, then the batch.
     /// Diagnostics and tuning appear only with Show Stitching Details on.
-    fn stitch_tab(&mut self, ui: &mut egui::Ui) {
-        let view = self.workbench.roll_view();
-        let active = self
-            .workbench
-            .active_panorama()
-            .and_then(|id| view.panoramas.iter().find(|row| row.id == id));
-        let mut command = None;
+    fn stitch_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &InspectorView<'_>,
+        actions: &mut Vec<InspectorAction>,
+    ) {
+        let workbench = view.workbench;
+        let enabled = |command| view.enabled.contains(&command);
+        let roll = workbench.roll_view();
+        let active = workbench.active_panorama().and_then(|id| roll.panorama(id));
         disclosure(ui, "Panorama", true, |ui| match active {
             Some(row) => {
                 form_row(ui, "Name", |ui| {
                     let stored = if row.named { row.name.as_str() } else { "" };
                     if let Some(name) = panorama_name_field(ui, row.id, stored, &row.name) {
-                        self.workbench.rename_panorama(row.id, &name);
+                        actions.push(InspectorAction::Rename(row.id, name));
                     }
                 });
                 form_row(ui, "Frames", |ui| {
@@ -411,19 +392,16 @@ impl DucttapeApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(self.can_run(Command::Stitch), prominent("Stitch Panorama"))
+                        .add_enabled(enabled(Command::Stitch), prominent("Stitch Panorama"))
                         .clicked()
                     {
-                        command = Some(Command::Stitch);
+                        actions.push(InspectorAction::Run(Command::Stitch));
                     }
                     if ui
-                        .add_enabled(
-                            self.can_run(Command::RoughArrange),
-                            secondary("Rough Arrange…"),
-                        )
+                        .add_enabled(enabled(Command::RoughArrange), secondary("Rough Arrange…"))
                         .clicked()
                     {
-                        command = Some(Command::RoughArrange);
+                        actions.push(InspectorAction::Run(Command::RoughArrange));
                     }
                 });
             }
@@ -432,134 +410,70 @@ impl DucttapeApp {
             }
         });
 
-        let stitched = view
+        let stitched = roll
             .panoramas
             .iter()
             .filter(|row| row.state == StitchState::Stitched)
             .count();
         disclosure(ui, "All Panoramas", true, |ui| {
             form_row(ui, "Stitched", |ui| {
-                ui.label(format!("{stitched} of {}", view.panoramas.len()));
+                ui.label(format!("{stitched} of {}", roll.panoramas.len()));
             });
             ui.add_space(6.0);
             if ui
-                .add_enabled(self.can_run(Command::StitchAll), secondary("Stitch All"))
+                .add_enabled(enabled(Command::StitchAll), secondary("Stitch All"))
                 .clicked()
             {
-                command = Some(Command::StitchAll);
+                actions.push(InspectorAction::Run(Command::StitchAll));
             }
         });
 
-        if self.inspector.stitching_details {
-            disclosure(ui, "Diagnostics", true, |ui| self.diagnostics(ui));
-            disclosure(ui, "Stitch Tuning", false, |ui| self.settings(ui));
-        }
-        if let Some(command) = command {
-            let ctx = ui.ctx().clone();
-            self.run_command(&ctx, command);
+        if self.stitching_details {
+            disclosure(ui, "Diagnostics", true, |ui| diagnostics(ui, workbench));
+            disclosure(ui, "Stitch Tuning", false, |ui| {
+                self.settings(ui, workbench.options(), actions);
+            });
         }
     }
 
-    fn diagnostics(&self, ui: &mut egui::Ui) {
-        let monospace = |text: String| egui::RichText::new(text).monospace().small();
-        let Some(result) = self.workbench.result() else {
-            if let Some(StitchState::Failed(message)) = self
-                .workbench
-                .active_panorama()
-                .and_then(|id| self.workbench.panorama_state(id))
-            {
-                ui.label(monospace(message));
-            } else {
-                ui.weak("Stitch the panorama to see its diagnostics.");
-            }
-            return;
-        };
-        let diagnostics = &result.diagnostics;
-        ui.label(monospace(format!(
-            "canvas {}×{} · scale {:.0}% · {:.2} s",
-            diagnostics.output_width,
-            diagnostics.output_height,
-            diagnostics.output_scale * 100.0,
-            diagnostics.duration_ms as f64 / 1000.0
-        )));
-        ui.label(monospace(format!(
-            "features {}",
-            diagnostics
-                .features_per_image
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-        for pair in &diagnostics.pairs {
-            let from = self.workbench.frame_number(pair.from).unwrap_or(0);
-            let to = self.workbench.frame_number(pair.to).unwrap_or(0);
-            ui.label(monospace(format!(
-                "{from} → {to}  matches {}  inliers {}  rms {:.2} px{}",
-                pair.num_matches,
-                pair.num_inliers,
-                pair.rms_error,
-                if pair.used_for_alignment {
-                    ""
-                } else {
-                    "  rejected"
-                }
-            )));
-        }
-    }
-
-    fn settings(&mut self, ui: &mut egui::Ui) {
+    fn settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        applied: &StitchOptions,
+        actions: &mut Vec<InspectorAction>,
+    ) {
+        ui.add(egui::Slider::new(&mut self.options.match_ratio, 0.5..=0.95).text("Match ratio"));
+        ui.add(egui::Slider::new(&mut self.options.min_inliers, 6..=200).text("Minimum inliers"));
         ui.add(
-            egui::Slider::new(&mut self.inspector.options.match_ratio, 0.5..=0.95)
-                .text("Match ratio"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.inspector.options.min_inliers, 6..=200)
-                .text("Minimum inliers"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.inspector.options.ransac_threshold, 0.5..=20.0)
+            egui::Slider::new(&mut self.options.ransac_threshold, 0.5..=20.0)
                 .text("RANSAC threshold (px)"),
         );
         ui.add(
-            egui::Slider::new(
-                &mut self.inspector.options.max_analysis_dimension,
-                320..=4096,
-            )
-            .text("Analysis size (px)"),
+            egui::Slider::new(&mut self.options.max_analysis_dimension, 320..=4096)
+                .text("Analysis size (px)"),
         );
         ui.add(
-            egui::Slider::new(&mut self.inspector.options.max_features, 100..=8000)
+            egui::Slider::new(&mut self.options.max_features, 100..=8000)
                 .text("Features per image"),
         );
-        ui.add(
-            egui::Slider::new(&mut self.inspector.options.feather_fraction, 0.0..=0.5)
-                .text("Feather"),
-        );
+        ui.add(egui::Slider::new(&mut self.options.feather_fraction, 0.0..=0.5).text("Feather"));
         ui.checkbox(
-            &mut self.inspector.options.normalize_colors,
+            &mut self.options.normalize_colors,
             "Normalize color and exposure across frames",
         );
         ui.add(
-            egui::Slider::new(
-                &mut self.inspector.options.max_canvas_dimension,
-                512..=16_384,
-            )
-            .text("Max canvas side (px)"),
+            egui::Slider::new(&mut self.options.max_canvas_dimension, 512..=16_384)
+                .text("Max canvas side (px)"),
         );
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(
-                    *self.workbench.options() != self.inspector.options,
-                    egui::Button::new("Apply"),
-                )
+                .add_enabled(*applied != self.options, egui::Button::new("Apply"))
                 .clicked()
             {
-                self.workbench
-                    .update_options(self.inspector.options.clone());
+                actions.push(InspectorAction::SetOptions(self.options.clone()));
             }
             if ui.button("Reset").clicked() {
-                self.inspector.options = StitchOptions::default();
+                self.options = StitchOptions::default();
             }
         });
     }
@@ -567,13 +481,13 @@ impl DucttapeApp {
     fn tone_controls(&mut self, ui: &mut egui::Ui, edits: &mut EditSettings) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Red, "R");
-            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Green, "G");
-            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Blue, "B");
-            ui.selectable_value(&mut self.inspector.level_channel, ToneChannel::Gray, "Gray");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Red, "R");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Green, "G");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Blue, "B");
+            ui.selectable_value(&mut self.level_channel, ToneChannel::Gray, "Gray");
         });
 
-        let levels = edits.levels.channel_mut(self.inspector.level_channel);
+        let levels = edits.levels.channel_mut(self.level_channel);
         changed |= ui
             .add(
                 egui::Slider::new(&mut levels.black, BLACK_RANGE)
@@ -606,7 +520,7 @@ impl DucttapeApp {
             .on_hover_text("Arrow keys move 0.001. Drag or type the value for fine control.")
             .changed();
 
-        let curve = edits.curves.channel_mut(self.inspector.level_channel);
+        let curve = edits.curves.channel_mut(self.level_channel);
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Tone curve");
@@ -615,15 +529,122 @@ impl DucttapeApp {
                 changed = true;
             }
         });
-        let color = match self.inspector.level_channel {
+        let color = match self.level_channel {
             ToneChannel::Red => egui::Color32::from_rgb(230, 90, 90),
             ToneChannel::Green => egui::Color32::from_rgb(90, 220, 120),
             ToneChannel::Blue => egui::Color32::from_rgb(100, 150, 240),
             ToneChannel::Gray => egui::Color32::from_gray(210),
         };
-        changed |= curve_editor(ui, curve, &mut self.inspector.curve_drag, color);
+        changed |= curve_editor(ui, curve, &mut self.curve_drag, color);
         ui.weak("Click adds a point. Drag moves it. Right-click removes an inner point.");
         changed
+    }
+}
+
+fn metadata_tab(ui: &mut egui::Ui, workbench: &Workbench, actions: &mut Vec<InspectorAction>) {
+    ui.add_space(6.0);
+    if !workbench.has_preview() {
+        ui.vertical_centered(|ui| {
+            ui.weak("Select a photo or stitch a panorama to add details.");
+        });
+        return;
+    }
+
+    let mut metadata = workbench.current_metadata();
+    let mut changed = false;
+    disclosure(ui, "Camera", true, |ui| {
+        changed |= metadata_field(ui, "Camera", "Nikon FM2", &mut metadata.camera);
+        changed |= metadata_field(ui, "Lens", "Nikkor 50mm f/1.8", &mut metadata.lens);
+        changed |= metadata_field(ui, "Focal length", "50 mm", &mut metadata.focal_length);
+    });
+    disclosure(ui, "Film", true, |ui| {
+        changed |= metadata_field(ui, "Film", "Kodak Portra 400", &mut metadata.film);
+        changed |= metadata_field(ui, "ISO", "400", &mut metadata.iso);
+    });
+    disclosure(ui, "Exposure", true, |ui| {
+        changed |= metadata_field(ui, "Aperture", "f/2.8", &mut metadata.aperture);
+        changed |= metadata_field(ui, "Shutter", "1/125", &mut metadata.shutter_speed);
+    });
+    disclosure(ui, "Date and Place", true, |ui| {
+        changed |= metadata_field(ui, "Date", "YYYY-MM-DD", &mut metadata.date);
+        changed |= metadata_field(ui, "Location", "", &mut metadata.location);
+    });
+    disclosure(ui, "Notes", true, |ui| {
+        changed |= ui
+            .add(
+                egui::TextEdit::multiline(&mut metadata.notes)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Development, scanner, push process…"),
+            )
+            .changed();
+    });
+
+    let mut reset = false;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let others = workbench.roll().len() > 1 || workbench.result().is_some();
+        if ui
+            .add_enabled(others, egui::Button::new("Copy to All"))
+            .on_hover_text("Copy these details to every photo and panorama")
+            .clicked()
+        {
+            actions.push(InspectorAction::DescribeAll(metadata.clone()));
+        }
+        reset = ui.button("Reset").clicked();
+    });
+
+    if reset {
+        actions.push(InspectorAction::Describe(PhotoMetadata::default()));
+    } else if changed {
+        actions.push(InspectorAction::Describe(metadata));
+    }
+}
+
+fn diagnostics(ui: &mut egui::Ui, workbench: &Workbench) {
+    let monospace = |text: String| egui::RichText::new(text).monospace().small();
+    let Some(result) = workbench.result() else {
+        if let Some(StitchState::Failed(message)) = workbench
+            .active_panorama()
+            .and_then(|id| workbench.panorama_state(id))
+        {
+            ui.label(monospace(message));
+        } else {
+            ui.weak("Stitch the panorama to see its diagnostics.");
+        }
+        return;
+    };
+    let diagnostics = &result.diagnostics;
+    ui.label(monospace(format!(
+        "canvas {}×{} · scale {:.0}% · {:.2} s",
+        diagnostics.output_width,
+        diagnostics.output_height,
+        diagnostics.output_scale * 100.0,
+        diagnostics.duration_ms as f64 / 1000.0
+    )));
+    ui.label(monospace(format!(
+        "features {}",
+        diagnostics
+            .features_per_image
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )));
+    for pair in &diagnostics.pairs {
+        let from = workbench.frame_number(pair.from).unwrap_or(0);
+        let to = workbench.frame_number(pair.to).unwrap_or(0);
+        ui.label(monospace(format!(
+            "{from} → {to}  matches {}  inliers {}  rms {:.2} px{}",
+            pair.num_matches,
+            pair.num_inliers,
+            pair.rms_error,
+            if pair.used_for_alignment {
+                ""
+            } else {
+                "  rejected"
+            }
+        )));
     }
 }
 
@@ -665,6 +686,44 @@ mod tests {
     fn panorama_name_keeps_spaces_typed_between_words() {
         let typed = type_panorama_name(&["A", " ", "b", " ", " ", "c", " "]);
         assert_eq!(typed, "A b  c");
+    }
+
+    /// What a click on the picker of the film base picks next.
+    fn click_film_base(active: Option<Picker>) -> Option<Option<Picker>> {
+        let ctx = egui::Context::default();
+        let mut picked = None;
+        let mut place = egui::Pos2::ZERO;
+        for pressed in [None, Some(true), Some(false)] {
+            let button = pressed.map(|pressed| egui::Event::PointerButton {
+                pos: place,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let moved = egui::Event::PointerMoved(place);
+            let input = egui::RawInput {
+                events: [moved].into_iter().chain(button).collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let action = tool_toggle(ui, Icon::Eyedropper, Picker::FilmBase, active, "");
+                if let Some(InspectorAction::Pick(picker)) = action {
+                    picked = Some(picker);
+                }
+                place = ui.min_rect().center();
+            });
+            output.textures_delta.clear();
+        }
+        picked
+    }
+
+    #[test]
+    fn a_picker_turns_on_replaces_another_and_turns_off() {
+        let film_base = Some(Picker::FilmBase);
+        let black = Some(Picker::Tone(TonePoint::Black));
+        assert_eq!(click_film_base(None), Some(film_base));
+        assert_eq!(click_film_base(black), Some(film_base));
+        assert_eq!(click_film_base(film_base), Some(None));
     }
 
     fn developed(settings: EditSettings) -> RgbaImage {

@@ -17,7 +17,7 @@ use crate::arrange::ArrangeState;
 use crate::canvas::PreviewState;
 use crate::export_sheet::{ExportSheet, ExportSheetAction};
 use crate::file_panel::{FileChoice, FilePanel, FilePanelMode};
-use crate::inspector::{Inspector, Picker};
+use crate::inspector::{Inspector, InspectorAction, InspectorView, Picker};
 #[cfg(target_os = "macos")]
 use crate::menu;
 #[cfg(target_os = "macos")]
@@ -218,7 +218,16 @@ impl eframe::App for DucttapeApp {
                 .resizable(true)
                 .default_size(300.0)
                 .size_range(260.0..=420.0)
-                .show(ui, |ui| self.inspector(ui));
+                .show(ui, |ui| {
+                    let enabled = self.enabled_commands();
+                    let view = InspectorView {
+                        workbench: &self.workbench,
+                        picker: self.picker,
+                        enabled: &enabled,
+                    };
+                    let actions = self.inspector.show(ui, &view);
+                    self.handle_inspector(&ctx, actions);
+                });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.canvas))
@@ -501,6 +510,30 @@ impl DucttapeApp {
             };
             if let Err(error) = result {
                 self.workbench.notify(error.to_string());
+            }
+        }
+    }
+
+    fn handle_inspector(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
+        for action in actions {
+            match action {
+                InspectorAction::Edit(edits) => self.workbench.update_current_edits(edits),
+                InspectorAction::EditAll(edits) => self.workbench.apply_edits_to_all(edits),
+                InspectorAction::Describe(metadata) => {
+                    self.workbench.update_current_metadata(metadata);
+                }
+                InspectorAction::DescribeAll(metadata) => {
+                    self.workbench.apply_metadata_to_all(metadata);
+                }
+                InspectorAction::Pick(picker) => {
+                    if picker.is_some() && self.workbench.is_cropping() {
+                        self.toggle_crop();
+                    }
+                    self.picker = picker;
+                }
+                InspectorAction::Rename(id, name) => self.workbench.rename_panorama(id, &name),
+                InspectorAction::SetOptions(options) => self.workbench.update_options(options),
+                InspectorAction::Run(command) => self.run_command(ctx, command),
             }
         }
     }
