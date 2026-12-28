@@ -13,7 +13,7 @@ use crate::inspector::Picker;
 #[cfg(target_os = "macos")]
 use crate::native;
 use crate::style;
-use crate::widgets::{flip_buttons, plural, prominent, rotate_buttons};
+use crate::widgets::{flip_buttons, plural, prominent, rotate_buttons, secondary};
 
 /// Widest progress bar beside the roll title.
 const PROGRESS_WIDTH: f32 = 110.0;
@@ -439,9 +439,30 @@ impl DucttapeApp {
             .then_some(Command::Crop)
     }
 
+    /// Crop is a temporary editing state: the toolbar shows only its
+    /// controls, with Cancel and Done. The straighten slider is below the
+    /// photo.
+    fn crop_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        ui.horizontal_centered(|ui| {
+            self.orientation_buttons(ui);
+            ui.add_space(8.0);
+            if ui.add(secondary("Select All")).clicked() {
+                self.workbench.select_whole_photo();
+            }
+            ui.add_space(8.0);
+            if ui.add(secondary("Cancel")).clicked() {
+                self.workbench.cancel_crop();
+            }
+            if ui.add(prominent("Done")).clicked() {
+                self.workbench.finish_crop();
+            }
+        })
+        .response
+    }
+
     /// Rotate and flip the shown photo, also in crop mode. The original does
     /// not show a turn, so they are off then.
-    pub(crate) fn orientation_buttons(&mut self, ui: &mut egui::Ui) {
+    fn orientation_buttons(&mut self, ui: &mut egui::Ui) {
         let shows_turns = self.workbench.show_edits() || self.workbench.is_cropping();
         let enabled = self.workbench.has_preview() && shows_turns;
         icons::toolbar_group(ui, |ui| {

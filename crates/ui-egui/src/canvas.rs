@@ -9,7 +9,7 @@ use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::crop::{
     crop_cursor, crop_hit, draw_crop_grid, draw_crop_rect, position_in_photo, selection_on_screen,
-    smallest_selection,
+    smallest_selection, StraightenBar,
 };
 use crate::icons::{self, Icon};
 use crate::inspector::Picker;
@@ -21,6 +21,8 @@ pub(crate) struct PreviewState {
     pub(crate) pan: egui::Vec2,
     shown: Option<Shown>,
     fitted: egui::Vec2,
+    /// True while the user drags the straighten slider.
+    straightening: bool,
 }
 
 impl Default for PreviewState {
@@ -30,6 +32,7 @@ impl Default for PreviewState {
             pan: egui::Vec2::ZERO,
             shown: None,
             fitted: egui::Vec2::ZERO,
+            straightening: false,
         }
     }
 }
@@ -425,7 +428,7 @@ impl DucttapeApp {
                         ui.ctx().set_cursor_icon(cursor);
                     }
                 }
-                if self.straightening {
+                if self.preview.straightening {
                     draw_crop_grid(&painter, rect, 9);
                 } else if self.workbench.is_dragging_crop() {
                     draw_crop_grid(&painter, rect, 3);
@@ -453,9 +456,16 @@ impl DucttapeApp {
                     smallest_selection(image_rect),
                 );
             }
-            self.straighten_bar(ui, straighten_rect);
-        } else if response.dragged() {
-            self.preview.pan += response.drag_delta();
+            let bar = StraightenBar::show(ui, straighten_rect, self.workbench.current_edits());
+            self.preview.straightening = bar.dragged;
+            if let Some(edits) = bar.edits {
+                self.workbench.update_current_edits(edits);
+            }
+        } else {
+            self.preview.straightening = false;
+            if response.dragged() {
+                self.preview.pan += response.drag_delta();
+            }
         }
         if response.hovered() {
             let gesture = ViewGesture::read(ui);

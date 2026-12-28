@@ -57,8 +57,6 @@ pub struct DucttapeApp {
     pub(crate) preview: PreviewState,
     pub(crate) gpu_available: bool,
     pub(crate) picker: Option<Picker>,
-    /// True while the user drags the straighten slider.
-    pub(crate) straightening: bool,
     pub(crate) arrange: Option<ArrangeState>,
     pub(crate) sidebar: Sidebar,
     pub(crate) show_sidebar: bool,
@@ -232,7 +230,7 @@ impl eframe::App for DucttapeApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.canvas))
             .show(ui, |ui| {
-                if self.follow_crop() {
+                if self.workbench.follow_crop() {
                     // The toolbar is already drawn for the photo before.
                     ctx.request_repaint();
                 }
@@ -349,7 +347,6 @@ impl DucttapeApp {
             preview: PreviewState::default(),
             gpu_available,
             picker: None,
-            straightening: false,
             arrange: None,
             sidebar: Sidebar::new(),
             show_sidebar: true,
@@ -441,6 +438,16 @@ impl DucttapeApp {
         } else {
             self.workbench.settle_during_work()
         }
+    }
+
+    /// Opens crop mode, or closes it without its selection.
+    pub(crate) fn toggle_crop(&mut self) {
+        if self.workbench.is_cropping() {
+            self.workbench.leave_crop();
+        } else {
+            self.workbench.begin_crop();
+        }
+        self.picker = None;
     }
 
     pub(crate) fn group(&mut self, frames: Vec<ImageId>) {
