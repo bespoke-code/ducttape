@@ -1,6 +1,6 @@
 //! The workbench: one film roll and what the user does with it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use stitch_application::AppConfig;
@@ -333,13 +333,10 @@ impl Workbench {
     /// go on from there.
     pub fn remove_frames(&mut self, frames: &[ImageId]) -> CoreResult<()> {
         self.ensure_idle()?;
-        let roll = &self.document.roll;
-        if let Some(unknown) = frames.iter().find(|id| roll.get(**id).is_none()) {
-            return Err(CoreError::UnknownImage(unknown.0));
-        }
-        let next = self.next_after_removal(frames);
-        for id in frames.iter().collect::<BTreeSet<_>>() {
-            self.remove_image(*id)?;
+        let frames = self.document.roll.list().known(frames)?;
+        let next = self.next_after_removal(&frames);
+        for id in frames {
+            self.remove_image(id)?;
         }
         match next {
             Some(RollItem::Panorama(id)) => self.select_panorama(id),

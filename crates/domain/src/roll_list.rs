@@ -295,7 +295,7 @@ impl RollList {
     }
 
     /// Known frames in roll order, without duplicates.
-    fn known(&self, frames: &[ImageId]) -> CoreResult<Vec<ImageId>> {
+    pub fn known(&self, frames: &[ImageId]) -> CoreResult<Vec<ImageId>> {
         if let Some(unknown) = frames.iter().find(|id| !self.order.contains(id)) {
             return Err(CoreError::UnknownImage(unknown.0));
         }

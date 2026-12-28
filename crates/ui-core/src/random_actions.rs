@@ -90,6 +90,7 @@ impl Random {
 
     fn action(&mut self, workbench: &Workbench) -> Action {
         let roll = workbench.roll();
+        // One more than the last arm, so that each one gets its turn.
         match self.below(37) {
             0 | 1 => Action::BeginImport,
             2..=5 => Action::NextOfImport {
@@ -147,7 +148,8 @@ impl Random {
                 self.point(),
             ),
             35 => Action::Undo,
-            _ => Action::Redo,
+            36 => Action::Redo,
+            _ => unreachable!(),
         }
     }
 }
