@@ -14,7 +14,7 @@ use stitch_ui_core::{
 };
 
 use crate::arrange::ArrangeState;
-use crate::canvas::PreviewState;
+use crate::canvas::{Canvas, CanvasAction};
 use crate::export_sheet::{ExportSheet, ExportSheetAction};
 use crate::file_panel::{FileChoice, FilePanel, FilePanelMode};
 use crate::inspector::{Inspector, InspectorAction, InspectorView, Picker};
@@ -26,6 +26,7 @@ use crate::quit_question::QuitQuestion;
 use crate::settings::{advanced_section, pane_list, setup_sections, Settings, SettingsPane};
 use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
+use crate::stage::{show_stage, Stage};
 use crate::style::{self, Fonts};
 
 /// What the app needs from the outside.
@@ -54,7 +55,7 @@ pub struct DucttapeApp {
     /// The photo that the save panel is open for.
     photo_to_export: Option<RollItem>,
     pub(crate) thumbnails: HashMap<ImageId, egui::TextureHandle>,
-    pub(crate) preview: PreviewState,
+    pub(crate) canvas: Canvas,
     pub(crate) gpu_available: bool,
     pub(crate) picker: Option<Picker>,
     pub(crate) arrange: Option<ArrangeState>,
@@ -238,7 +239,8 @@ impl eframe::App for DucttapeApp {
                     return;
                 }
                 if self.gpu_available {
-                    self.preview_area(ui);
+                    let actions = self.canvas.show(ui, &self.workbench, self.picker);
+                    self.handle_canvas(&ctx, actions);
                 } else {
                     ui.centered_and_justified(|ui| {
                         ui.colored_label(
@@ -344,7 +346,7 @@ impl DucttapeApp {
             requested_panel: None,
             photo_to_export: None,
             thumbnails: HashMap::new(),
-            preview: PreviewState::default(),
+            canvas: Canvas::default(),
             gpu_available,
             picker: None,
             arrange: None,
@@ -545,6 +547,62 @@ impl DucttapeApp {
         }
     }
 
+    fn handle_canvas(&mut self, ctx: &egui::Context, actions: Vec<CanvasAction>) {
+        for action in actions {
+            match action {
+                CanvasAction::BeginCropDrag(handle, anchor) => {
+                    self.workbench.begin_crop_drag(handle, anchor);
+                }
+                CanvasAction::DragCrop(pointer, smallest) => {
+                    self.workbench.drag_crop(pointer, smallest);
+                }
+                CanvasAction::EndCropDrag => self.workbench.end_crop_drag(),
+                CanvasAction::Edit(edits) => self.workbench.update_current_edits(edits),
+                CanvasAction::Pick(x, y) => {
+                    let picked = match self.picker {
+                        Some(Picker::FilmBase) => self.workbench.pick_film_base(x, y),
+                        Some(Picker::Tone(point)) => self.workbench.pick_tone_point(point, x, y),
+                        None => false,
+                    };
+                    if picked {
+                        self.picker = None;
+                    }
+                }
+                CanvasAction::Run(command) => self.run_command(ctx, command),
+            }
+        }
+    }
+
+    /// Shows the frames of an unstitched panorama, or several selected ones.
+    /// Returns false when the canvas has a photo to show instead.
+    fn stage(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
+        let shown = match self.workbench.shown_photo() {
+            Some(RollItem::Panorama(id)) if self.workbench.result().is_none() => Some(id),
+            _ => None,
+        };
+        let selected = self.sidebar.selection.len();
+        if selected < 2 && shown.is_none() {
+            return false;
+        }
+        let view = self.workbench.roll_view();
+        let (stage, frames) = match shown.and_then(|id| view.panorama(id)) {
+            Some(row) if selected < 2 => {
+                let frames = row.frames.iter().map(|frame| frame.id).collect();
+                (Stage::Panorama(row), frames)
+            }
+            _ => (Stage::Selection(selected), self.sidebar.selection.clone()),
+        };
+        let textures: Vec<egui::TextureHandle> = frames
+            .into_iter()
+            .filter_map(|id| self.thumbnail_of(ctx, id))
+            .collect();
+        let enabled = self.enabled_commands();
+        if let Some(command) = show_stage(ui, &stage, &textures, self.progress(), &enabled) {
+            self.run_command(ctx, command);
+        }
+        true
+    }
+
     fn take_choice(&mut self, choice: FileChoice) {
         match choice {
             FileChoice::AddImages(paths) => self.jobs.add(paths),
@@ -579,11 +637,7 @@ impl DucttapeApp {
             .clone()
     }
 
-    pub(crate) fn thumbnail_of(
-        &mut self,
-        ctx: &egui::Context,
-        id: ImageId,
-    ) -> Option<egui::TextureHandle> {
+    fn thumbnail_of(&mut self, ctx: &egui::Context, id: ImageId) -> Option<egui::TextureHandle> {
         let image = self.workbench.roll().get(id)?.clone();
         Some(self.thumbnail(ctx, &image))
     }

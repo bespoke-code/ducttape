@@ -1,11 +1,10 @@
-//! The canvas: the photo on the GPU, zoom and pan, and the overlays.
+//! The canvas: the photo on the GPU, zoom and pan, crop mode and the overlays.
 
 use eframe::egui;
-use stitch_domain::{CropHandle, ImageId, RgbaImage};
+use stitch_domain::{CropHandle, EditSettings, RgbaImage};
 use stitch_renderer_wgpu::PreviewRenderer;
-use stitch_ui_core::{PreviewInfo, RollItem, StitchState};
+use stitch_ui_core::{PreviewInfo, RollItem, Workbench};
 
-use crate::app::DucttapeApp;
 use crate::command::Command;
 use crate::crop::{
     crop_cursor, crop_hit, draw_crop_grid, draw_crop_rect, position_in_photo, selection_on_screen,
@@ -14,18 +13,30 @@ use crate::crop::{
 use crate::icons::{self, Icon};
 use crate::inspector::Picker;
 use crate::style;
-use crate::widgets::{centered, prominent, secondary};
 
-pub(crate) struct PreviewState {
-    pub(crate) zoom: f32,
-    pub(crate) pan: egui::Vec2,
+/// What the user does on the canvas.
+pub(crate) enum CanvasAction {
+    BeginCropDrag(CropHandle, (f32, f32)),
+    /// The pointer and the smallest selection, as fractions of the photo.
+    DragCrop((f32, f32), (f32, f32)),
+    EndCropDrag,
+    Edit(EditSettings),
+    /// A click for the picker, as a fraction of the photo.
+    Pick(f32, f32),
+    Run(Command),
+}
+
+/// How the canvas shows the photo.
+pub(crate) struct Canvas {
+    zoom: f32,
+    pan: egui::Vec2,
     shown: Option<Shown>,
     fitted: egui::Vec2,
     /// True while the user drags the straighten slider.
     straightening: bool,
 }
 
-impl Default for PreviewState {
+impl Default for Canvas {
     fn default() -> Self {
         Self {
             zoom: 1.0,
@@ -61,12 +72,12 @@ impl Shown {
     }
 }
 
-impl PreviewState {
+impl Canvas {
     /// Fits another photo, or one with another size, into the canvas. Returns
     /// the size that a zoom of 1 fits into it. In crop mode the photo gets
     /// larger with each step of the straighten slider. A zoomed photo keeps
     /// the fit that it had, so that it only turns.
-    fn show(&mut self, shown: Shown) -> egui::Vec2 {
+    fn fit(&mut self, shown: Shown) -> egui::Vec2 {
         let same = self.shown.is_some_and(|before| {
             before.photo == shown.photo
                 && (before.size == shown.size || before.cropping && shown.cropping)
@@ -145,6 +156,9 @@ const MIN_PREVIEW_ZOOM: f32 = 0.1;
 
 const MAX_PREVIEW_ZOOM: f32 = 20.0;
 
+/// What one step of Zoom In multiplies.
+const ZOOM_STEP: f32 = 1.25;
+
 /// Trackpad and mouse input for a zoomable view, following macOS conventions:
 /// two-finger scrolling pans (with system momentum), pinching or
 /// Command-scrolling zooms, and a mouse wheel without a modifier zooms too,
@@ -201,14 +215,6 @@ fn rect_in_ndc(image_rect: egui::Rect, viewport: egui::Rect) -> [f32; 4] {
     ]
 }
 
-fn fit_size(texture: egui::Vec2, bounds: egui::Vec2) -> egui::Vec2 {
-    if texture.x <= 0.0 || texture.y <= 0.0 {
-        return bounds;
-    }
-    let scale = (bounds.x / texture.x).min(bounds.y / texture.y);
-    texture * scale
-}
-
 /// winit has no file drops on Wayland. It selects Wayland by these variables.
 fn on_wayland() -> bool {
     cfg!(target_os = "linux")
@@ -217,153 +223,38 @@ fn on_wayland() -> bool {
             .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
-impl DucttapeApp {
-    /// What the canvas shows when there is no photo to preview: the frames of
-    /// an unstitched panorama, or several selected frames, with a card that
-    /// offers the next step.
-    pub(crate) fn stage(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
-        let selection = self.sidebar.selection.clone();
-        let multiple = selection.len() > 1;
-        let panorama = match self.workbench.shown_photo() {
-            Some(RollItem::Panorama(id)) if self.workbench.result().is_none() => Some(id),
-            _ => None,
-        };
-        if !multiple && panorama.is_none() {
-            return false;
-        }
-        let view = self.workbench.roll_view();
-        let row = panorama.and_then(|id| view.panoramas.iter().find(|row| row.id == id));
-        let frames: Vec<ImageId> = if multiple {
-            selection.clone()
-        } else {
-            row.map(|row| row.frames.iter().map(|frame| frame.id).collect())
-                .unwrap_or_default()
-        };
-        let textures: Vec<egui::TextureHandle> = frames
-            .iter()
-            .filter_map(|id| self.thumbnail_of(ctx, *id))
-            .collect();
-        let mut command = None;
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.18).max(12.0));
-            let columns = textures.len().clamp(1, 4);
-            let cell = ((ui.available_width() - 80.0) / columns as f32).clamp(80.0, 180.0);
-            let tint = if multiple {
-                egui::Color32::WHITE
-            } else {
-                egui::Color32::from_white_alpha(150)
-            };
-            for row in textures.chunks(columns) {
-                let sizes: Vec<egui::Vec2> = row
-                    .iter()
-                    .map(|texture| fit_size(texture.size_vec2(), egui::vec2(cell, cell)))
-                    .collect();
-                let width =
-                    sizes.iter().map(|size| size.x).sum::<f32>() + 6.0 * (sizes.len() as f32 - 1.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
-                    for (texture, size) in row.iter().zip(sizes) {
-                        ui.add(egui::Image::new(texture).fit_to_exact_size(size).tint(tint));
-                    }
-                });
-            }
-            ui.add_space(16.0);
-            egui::Frame::group(ui.style())
-                .corner_radius(8)
-                .inner_margin(egui::Margin::symmetric(18, 14))
-                .show(ui, |ui| {
-                    ui.set_max_width(360.0);
-                    ui.vertical_centered(|ui| {
-                        if multiple {
-                            ui.strong(format!("{} frames selected", frames.len()));
-                            ui.label("Group them to stitch them into one photo.");
-                            if ui
-                                .add_enabled(
-                                    self.can_run(Command::NewPanorama),
-                                    prominent(Command::NewPanorama.menu_title()),
-                                )
-                                .clicked()
-                            {
-                                command = Some(Command::NewPanorama);
-                            }
-                            return;
-                        }
-                        let Some(row) = row else {
-                            return;
-                        };
-                        match &row.state {
-                            StitchState::Failed(_) => {
-                                ui.strong(format!("{} could not be stitched", row.name));
-                                ui.label(
-                                    "One frame shares no detail the app can match. \
-                                     Place the frames by hand, then stitch again.",
-                                );
-                                if ui.add(prominent("Rough Arrange…")).clicked() {
-                                    command = Some(Command::RoughArrange);
-                                }
-                            }
-                            StitchState::Queued | StitchState::Stitching => {
-                                ui.strong(if row.state == StitchState::Queued {
-                                    "Waiting to stitch…"
-                                } else {
-                                    "Stitching…"
-                                });
-                                if let (StitchState::Stitching, Some(progress)) =
-                                    (&row.state, self.progress())
-                                {
-                                    ui.add(egui::ProgressBar::new(progress).desired_width(220.0));
-                                }
-                                ui.weak("You can keep editing other photos.");
-                            }
-                            StitchState::NotStitched | StitchState::Stitched => {
-                                ui.strong("Not stitched yet");
-                                ui.label(format!(
-                                    "{} frames. The app finds how they fit together.",
-                                    row.frames.len()
-                                ));
-                                centered(ui, |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            self.can_run(Command::StitchAll),
-                                            secondary("Stitch All"),
-                                        )
-                                        .clicked()
-                                    {
-                                        command = Some(Command::StitchAll);
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            self.can_run(Command::Stitch),
-                                            prominent("Stitch Panorama"),
-                                        )
-                                        .clicked()
-                                    {
-                                        command = Some(Command::Stitch);
-                                    }
-                                });
-                            }
-                        }
-                    });
-                });
-        });
-        if let Some(command) = command {
-            self.run_command(ctx, command);
-        }
-        true
+impl Canvas {
+    pub(crate) fn zoom_in(&mut self) {
+        self.zoom = (self.zoom * ZOOM_STEP).min(MAX_PREVIEW_ZOOM);
     }
 
-    pub(crate) fn preview_area(&mut self, ui: &mut egui::Ui) {
-        let cropping = self.workbench.is_cropping();
+    pub(crate) fn zoom_out(&mut self) {
+        self.zoom = (self.zoom / ZOOM_STEP).max(MIN_PREVIEW_ZOOM);
+    }
+
+    pub(crate) fn zoom_to_fit(&mut self) {
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
+    }
+
+    /// Shows the photo and returns what the user did there, in order.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        workbench: &Workbench,
+        picker: Option<Picker>,
+    ) -> Vec<CanvasAction> {
+        let mut actions = Vec::new();
+        let cropping = workbench.is_cropping();
         let crop_preview = if cropping {
-            self.workbench.crop_preview()
+            workbench.crop_preview()
         } else {
             None
         };
         let preview = if cropping {
             crop_preview.as_ref().map(|preview| preview.info())
         } else {
-            self.workbench.preview()
+            workbench.preview()
         };
         let Some(preview) = preview else {
             ui.centered_and_justified(|ui| {
@@ -375,23 +266,23 @@ impl DucttapeApp {
                     "Drag scans here, or click Add Images in the toolbar."
                 });
             });
-            return;
+            return actions;
         };
 
         let available = ui.available_size();
-        let shown = Shown::new(self.workbench.shown_photo(), &preview, cropping);
+        let shown = Shown::new(workbench.shown_photo(), &preview, cropping);
         let photo_size = shown.size;
-        let fitted = self.preview.show(shown);
+        let fitted = self.fit(shown);
 
         let (response, painter) = ui.allocate_painter(available, egui::Sense::click_and_drag());
         let viewport = response.rect;
 
         let fit = (viewport.size() / fitted).min_elem().max(0.0001);
-        let scale = fit * self.preview.zoom;
+        let scale = fit * self.zoom;
         // How large the fitted view shows a pixel of the picture.
         let pixel = fit * photo_size.x / preview.image.width() as f32;
         let display = photo_size * scale;
-        let center = viewport.center() + self.preview.pan;
+        let center = viewport.center() + self.pan;
         let image_rect = egui::Rect::from_center_size(center, display);
 
         let visible = image_rect.intersect(viewport);
@@ -415,8 +306,7 @@ impl DucttapeApp {
             let pointer = ui
                 .input(|input| input.pointer.latest_pos())
                 .filter(|position| !straighten_rect.contains(*position));
-            let selection = self
-                .workbench
+            let selection = workbench
                 .crop_selection()
                 .map(|selection| selection_on_screen(selection, image_rect));
             if let Some(rect) = selection {
@@ -428,9 +318,9 @@ impl DucttapeApp {
                         ui.ctx().set_cursor_icon(cursor);
                     }
                 }
-                if self.preview.straightening {
+                if self.straightening {
                     draw_crop_grid(&painter, rect, 9);
-                } else if self.workbench.is_dragging_crop() {
+                } else if workbench.is_dragging_crop() {
                     draw_crop_grid(&painter, rect, 3);
                 }
                 draw_crop_rect(&painter, rect, true);
@@ -444,95 +334,90 @@ impl DucttapeApp {
                     let handle = selection
                         .and_then(|rect| crop_hit(rect, position))
                         .unwrap_or(CropHandle::New);
-                    self.workbench
-                        .begin_crop_drag(handle, position_in_photo(position, image_rect));
+                    actions.push(CanvasAction::BeginCropDrag(
+                        handle,
+                        position_in_photo(position, image_rect),
+                    ));
                 }
             }
             if !ui.input(|input| input.pointer.primary_down()) {
-                self.workbench.end_crop_drag();
+                actions.push(CanvasAction::EndCropDrag);
             } else if let Some(position) = pointer {
-                self.workbench.drag_crop(
+                actions.push(CanvasAction::DragCrop(
                     position_in_photo(position, image_rect),
                     smallest_selection(image_rect),
-                );
+                ));
             }
-            let bar = StraightenBar::show(ui, straighten_rect, self.workbench.current_edits());
-            self.preview.straightening = bar.dragged;
-            if let Some(edits) = bar.edits {
-                self.workbench.update_current_edits(edits);
-            }
+            let bar = StraightenBar::show(ui, straighten_rect, workbench.current_edits());
+            self.straightening = bar.dragged;
+            actions.extend(bar.edits.map(CanvasAction::Edit));
         } else {
-            self.preview.straightening = false;
+            self.straightening = false;
             if response.dragged() {
-                self.preview.pan += response.drag_delta();
+                self.pan += response.drag_delta();
             }
         }
         if response.hovered() {
             let gesture = ViewGesture::read(ui);
             let anchor = gesture.pointer.unwrap_or(viewport.center());
-            let mut zoom = self.preview.zoom * gesture.zoom;
-            if response.double_clicked() && !cropping && self.picker.is_none() {
+            let mut zoom = self.zoom * gesture.zoom;
+            if response.double_clicked() && !cropping && picker.is_none() {
                 // Like Photos and Preview: double-click toggles between the
                 // fitted view and actual pixels around the clicked point.
                 let actual = (1.0 / pixel).max(1.0);
-                zoom = if self.preview.zoom < actual * 0.99 {
+                zoom = if self.zoom < actual * 0.99 {
                     actual
                 } else {
                     1.0
                 };
             }
             zoom = zoom.clamp(MIN_PREVIEW_ZOOM, (8.0 / pixel).max(MAX_PREVIEW_ZOOM));
-            if zoom != self.preview.zoom {
-                let ratio = zoom / self.preview.zoom;
-                let image_center = viewport.center() + self.preview.pan;
+            if zoom != self.zoom {
+                let ratio = zoom / self.zoom;
+                let image_center = viewport.center() + self.pan;
                 let center = anchor - (anchor - image_center) * ratio;
-                self.preview.pan = center - viewport.center();
-                self.preview.zoom = zoom;
+                self.pan = center - viewport.center();
+                self.zoom = zoom;
             }
-            self.preview.pan += gesture.pan;
+            self.pan += gesture.pan;
             if zoom <= 1.0 && gesture.zoom < 1.0 {
                 // Zooming out past the fitted view recentres the photo.
-                self.preview.pan *= 0.8;
+                self.pan *= 0.8;
             }
         }
         // Keep part of the photo in view, however far it is dragged.
-        let display = photo_size * fit * self.preview.zoom;
+        let display = photo_size * fit * self.zoom;
         let limit = (display + viewport.size()) * 0.5 - egui::vec2(48.0, 48.0);
-        self.preview.pan = self
-            .preview
+        self.pan = self
             .pan
             .clamp(-limit.max(egui::Vec2::ZERO), limit.max(egui::Vec2::ZERO));
 
-        if self.picker.is_some() && !cropping && response.hovered() {
+        if picker.is_some() && !cropping && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        if let Some(picker) = self.picker.filter(|_| !cropping && response.clicked()) {
+        if picker.is_some() && !cropping && response.clicked() {
             if let Some(position) = response.interact_pointer_pos() {
                 if image_rect.contains(position) {
                     let x = (position.x - image_rect.left()) / image_rect.width();
                     let y = (position.y - image_rect.top()) / image_rect.height();
-                    let picked = match picker {
-                        Picker::FilmBase => self.workbench.pick_film_base(x, y),
-                        Picker::Tone(point) => self.workbench.pick_tone_point(point, x, y),
-                    };
-                    if picked {
-                        self.picker = None;
-                    }
+                    actions.push(CanvasAction::Pick(x, y));
                 }
             }
         }
-        self.canvas_overlays(ui, viewport, &preview.label, photo_size);
+        let command = self.overlays(ui, viewport, &preview.label, photo_size);
+        actions.extend(command.map(CanvasAction::Run));
+        actions
     }
 
     /// A chip naming the photo and a HUD with the zoom controls, floating
     /// over the canvas.
-    fn canvas_overlays(
-        &mut self,
+    fn overlays(
+        &self,
         ui: &mut egui::Ui,
         viewport: egui::Rect,
         label: &str,
         size: egui::Vec2,
-    ) {
+    ) -> Option<Command> {
         let palette = style::palette(ui.visuals());
         let overlay = |radius: u8, margin: egui::Margin| {
             egui::Frame::new()
@@ -575,7 +460,7 @@ impl DucttapeApp {
                             Icon::ZoomOut,
                             false,
                             true,
-                            &self.tooltip(Command::ZoomOut),
+                            &Command::ZoomOut.tooltip(Command::ZoomOut.menu_title()),
                         )
                         .clicked()
                         {
@@ -584,7 +469,7 @@ impl DucttapeApp {
                         ui.add_sized(
                             [44.0, 28.0],
                             egui::Label::new(
-                                egui::RichText::new(format!("{:.0}%", self.preview.zoom * 100.0))
+                                egui::RichText::new(format!("{:.0}%", self.zoom * 100.0))
                                     .size(12.0)
                                     .color(palette.secondary),
                             ),
@@ -593,8 +478,14 @@ impl DucttapeApp {
                             (Icon::ZoomIn, Command::ZoomIn),
                             (Icon::Fit, Command::ZoomToFit),
                         ] {
-                            if icons::toolbar_button(ui, icon, false, true, &self.tooltip(zoom))
-                                .clicked()
+                            if icons::toolbar_button(
+                                ui,
+                                icon,
+                                false,
+                                true,
+                                &zoom.tooltip(zoom.menu_title()),
+                            )
+                            .clicked()
                             {
                                 command = Some(zoom);
                             }
@@ -602,10 +493,7 @@ impl DucttapeApp {
                     });
                 });
         });
-        if let Some(command) = command {
-            let ctx = ui.ctx().clone();
-            self.run_command(&ctx, command);
-        }
+        command
     }
 }
 
@@ -623,51 +511,51 @@ mod tests {
 
     #[test]
     fn a_zoomed_photo_keeps_its_view_while_it_is_straightened() {
-        let mut view = PreviewState::default();
+        let mut view = Canvas::default();
         let upright = shown(true, 2000.0, 1000.0);
-        view.show(upright);
+        view.fit(upright);
         view.zoom = 2.5;
         view.pan = egui::vec2(120.0, -40.0);
         // The box around the photo grows with the angle.
         for (width, height) in [(2017.0, 1035.0), (2060.0, 1500.0), (2121.0, 2121.0)] {
-            assert_eq!(view.show(shown(true, width, height)), upright.size);
+            assert_eq!(view.fit(shown(true, width, height)), upright.size);
             assert_eq!((view.zoom, view.pan), (2.5, egui::vec2(120.0, -40.0)));
         }
 
         // Zoom Out and Zoom In as often is the fitted view again.
         view.zoom = 0.999_999_9;
-        assert_eq!(view.show(shown(true, 2060.0, 1500.0)).y, 1500.0);
+        assert_eq!(view.fit(shown(true, 2060.0, 1500.0)).y, 1500.0);
 
         // A slow pinch starts with a tiny step.
         view.zoom = 1.0005;
-        view.show(shown(true, 2060.0, 1500.0));
+        view.fit(shown(true, 2060.0, 1500.0));
         assert_eq!(view.zoom, 1.0005);
 
         // Zoom to Fit fits the photo as it lies now.
         view.zoom = 1.0;
-        assert_eq!(view.show(shown(true, 2121.0, 2121.0)).y, 2121.0);
+        assert_eq!(view.fit(shown(true, 2121.0, 2121.0)).y, 2121.0);
 
         view.zoom = 2.5;
         let another = Shown {
-            photo: Some(RollItem::Single(ImageId(1))),
+            photo: Some(RollItem::Single(stitch_domain::ImageId(1))),
             ..upright
         };
-        view.show(another);
+        view.fit(another);
         assert_eq!((view.zoom, view.pan), (1.0, egui::Vec2::ZERO));
 
         // Done shows another part of the photo.
-        view.show(upright);
+        view.fit(upright);
         view.zoom = 2.5;
-        view.show(shown(false, 900.0, 700.0));
+        view.fit(shown(false, 900.0, 700.0));
         assert_eq!((view.zoom, view.pan), (1.0, egui::Vec2::ZERO));
     }
 
     #[test]
     fn a_fitted_photo_stays_fitted_while_it_is_straightened() {
-        let mut view = PreviewState::default();
+        let mut view = Canvas::default();
         for (width, height) in [(2000.0, 1000.0), (2060.0, 1500.0)] {
             assert_eq!(
-                view.show(shown(true, width, height)),
+                view.fit(shown(true, width, height)),
                 egui::vec2(width, height)
             );
             assert_eq!(view.zoom, 1.0);
@@ -677,7 +565,7 @@ mod tests {
     #[test]
     fn a_zoomed_photo_keeps_its_view_when_a_sharper_picture_arrives() {
         for cropping in [false, true] {
-            let mut view = PreviewState::default();
+            let mut view = Canvas::default();
             let views = [320, 2400].map(|width| {
                 let height = width * 2 / 3;
                 let pixels = vec![0; (width * height * 4) as usize];
@@ -687,7 +575,7 @@ mod tests {
                     revision: 0,
                     size: (3000, 2000),
                 };
-                let fitted = view.show(Shown::new(None, &preview, cropping));
+                let fitted = view.fit(Shown::new(None, &preview, cropping));
                 if width == 320 {
                     view.zoom = 3.0;
                 }
