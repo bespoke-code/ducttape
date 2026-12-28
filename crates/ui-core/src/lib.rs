@@ -35,6 +35,8 @@ mod workbench;
 
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod random_actions;
 
 pub use agent::{agent_channel, Activity, Agent, AgentNews, Question};
 pub use agent_door::AgentDoor;
