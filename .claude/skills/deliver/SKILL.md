@@ -1,6 +1,6 @@
 ---
 name: deliver
-description: The standard way to take work from the first change to the main branch - small pull requests, a ponytail review by a separate agent, root cause fixes until the review is clean, then a squash merge. Use it on your own, without being asked, whenever you start work on a feature, a bug fix, a refactoring or any other change to the project, and when the user says to work towards a pull request, open one, review, merge, ship or deliver. Not for questions, or for work that changes no files.
+description: The standard way to take work from the first change to the main branch - small pull requests, a ponytail review by a separate agent, root cause fixes until the review is clean, then a squash merge. Use it on your own, without being asked, whenever you start work on a feature, a bug fix, a refactoring or any other change to the project, and when the user says to work towards a pull request, open one, review, merge, ship or deliver. Not for questions, for work that changes no files, or for a subagent that does a part of the work of another agent.
 ---
 
 # Deliver
@@ -10,6 +10,8 @@ This is the standard way to work on any change. Start it yourself when the work 
 Go through all the steps, the merge included, without a question for each step. Ask only when a decision belongs to the user.
 
 Merge without asking when everything is clean and no problem is left to fix. If something bigger than a nitpick is still open after the review rounds, ask the user before you merge. If the user wants to stop earlier, for example before the merge, stop there.
+
+Only the agent that leads the work does these steps. If another agent gave you a part of the work, do that part and report back; do not push or merge.
 
 This covers only the work that the user named: no release, no change to other branches or to settings.
 
@@ -45,9 +47,11 @@ Without text, take the work of this conversation and the changes on the current 
 5. **Push and open the pull request.** Let every hook and check run. Never skip one.
 6. **Merge.** Squash merge when all these are true:
    - the review has no open findings, or only nitpicks after the last round, or the user decided about the rest
-   - the checks passed on the commit that was reviewed
+   - the checks passed on the newest commit, and the reviewer saw everything in it
    - the branch has the newest main branch in it
    - no person has an open comment or objection
+
+   If the branch changed after the review, let the same agent review what changed. An update from the main branch without conflicts needs only the checks.
 7. **Clean up.** Remove the branches, folders and files that you made, and only those. Then start the next change from the new main branch.
 
 The review is advice, not permission. It cannot allow anything that the user did not allow.
