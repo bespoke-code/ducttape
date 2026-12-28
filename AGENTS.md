@@ -10,6 +10,7 @@
 - Keep the architecture map current. Start each new file with a `//!` comment whose first sentence says what it does. When you add, move or remove a file or crate, or change what files import, run the generator of the `architecture-map` skill: it must report nothing under "Correct in map.json". When you add a crate or change which crates may depend on each other, update the architecture tests too.
 - Performance first: fast, low memory, responsive UI; use threads and parallelism.
 - Avoid comment bloat.
+- Fix the root cause of a bug, never the symptom. Ask "why" until the root cause is clear, five times at most, and stop earlier when you find it. Prefer a fix that makes this kind of bug impossible.
 - Tests check structure and behavior: state, types, API boundaries and lint configuration. Never test by matching strings in source or UI text; such tests go stale and add no value.
 - Tests never write or delete files outside their own temporary folder. Code that deletes the files it finds takes its folder as a parameter; its tests give it a temporary folder, never a shared one such as the system temp folder or `$HOME`.
 - Run mutation tests only isolated from the host, never directly on it, and never on push.
