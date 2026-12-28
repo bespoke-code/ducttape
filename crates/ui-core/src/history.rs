@@ -199,6 +199,25 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_with_a_new_group_drops_a_stale_placement() {
+        let mut workbench = Workbench::new();
+        add(&mut workbench, &repo_with(4), 4);
+        let ids = frame_ids(&workbench);
+        workbench.set_manual_placement(ids[2], Homography::translation(5.0, 4.0));
+        workbench.settle();
+        // Crop mode makes both changes settle together.
+        workbench.begin_crop();
+        workbench.update_photo_edits(ids[0], exposed(0.5));
+        workbench.group_frames(&ids[2..]).unwrap();
+        workbench.follow_crop();
+        workbench.leave_crop();
+        workbench.settle();
+        workbench.undo();
+        assert_eq!(workbench.roll().panoramas().len(), 1);
+        assert!(workbench.document.manual.is_empty());
+    }
+
+    #[test]
     fn a_new_roll_keeps_the_camera_for_its_frames() {
         let (mut workbench, ids, _) = roll();
         let camera = "Pentax 67".to_owned();

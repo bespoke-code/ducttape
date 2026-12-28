@@ -333,9 +333,10 @@ impl Workbench {
     /// go on from there.
     pub fn remove_frames(&mut self, frames: &[ImageId]) -> CoreResult<()> {
         self.ensure_idle()?;
-        let next = self.next_after_removal(frames);
+        let frames = self.document.roll.list().known(frames)?;
+        let next = self.next_after_removal(&frames);
         for id in frames {
-            self.remove_image(*id)?;
+            self.remove_image(id)?;
         }
         match next {
             Some(RollItem::Panorama(id)) => self.select_panorama(id),

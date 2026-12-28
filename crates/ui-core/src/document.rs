@@ -95,7 +95,13 @@ impl Document {
         let roll = &self.roll;
         self.photos.retain(|photo, _| roll.has(*photo));
         self.stitches.retain(|id, _| roll.panorama(*id).is_some());
-        let (before, after) = (references(before), references(roll));
+        self.drop_stale_placements(before);
+    }
+
+    /// Drops the rough placements whose reference frame is another one than
+    /// in `before`.
+    fn drop_stale_placements(&mut self, before: &Roll) {
+        let (before, after) = (references(before), references(&self.roll));
         self.manual.retain(|frame, _| {
             after
                 .get(frame)
@@ -191,6 +197,7 @@ impl Document {
             then.map(|then| photo.clone_from(then)).is_some()
         });
         state.manual.clone_from(&before.manual);
+        state.drop_stale_placements(&before.roll);
         state.gear.clone_from(&before.gear);
         for panorama in before.roll.panoramas() {
             let name = panorama.name().unwrap_or_default();
