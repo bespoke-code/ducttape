@@ -51,11 +51,11 @@
       "fix": "Let the previews and crop mode work on a `Document` and a photo instead of the whole workbench."
     },
     {
-      "group": "cycles",
-      "title": "Window: Rough Arrange and the app",
-      "cycle": ["ui-egui/app", "ui-egui/arrange"],
-      "text": "`arrange` adds methods to `DucttapeApp`, and `app.rs` imports it back. `run_command`, `toolbar` and `agent` add methods as well; `app.rs` calls them without an import, so the map cannot show that they belong to the same knot. `canvas`, `inspector`, `sidebar` and `export_sheet` avoid this: they return what the user asked for.",
-      "fix": "Let arrange and agent return actions, as the sidebar does."
+      "group": "look",
+      "title": "The app struct in four files",
+      "files": ["ui-egui/app", "ui-egui/agent", "ui-egui/run_command", "ui-egui/toolbar"],
+      "text": "`toolbar`, `agent` and `run_command` add methods to `DucttapeApp`, so they can read and change every part of the window. `app.rs` calls them without an import, so no arrow shows it. The other parts of the window return what the user asked for.",
+      "fix": "Leave `run_command`, which is the app itself. Let the toolbar and the agent menu return actions when they change next."
     },
     {
       "group": "look",

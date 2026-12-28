@@ -13,7 +13,7 @@ use stitch_ui_core::{
     Agent, AgentSetup, DropEffect, Jobs, RollItem, Wake, Workbench, WorkbenchStatus,
 };
 
-use crate::arrange::ArrangeState;
+use crate::arrange::{ArrangeAction, ArrangeState};
 use crate::canvas::{Canvas, CanvasAction};
 use crate::export_sheet::{ExportSheet, ExportSheetAction};
 use crate::file_panel::{FileChoice, FilePanel, FilePanelMode};
@@ -28,6 +28,7 @@ use crate::sheet;
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::stage::{show_stage, Stage};
 use crate::style::{self, Fonts};
+use crate::widgets::texture;
 
 /// What the app needs from the outside.
 pub struct Services {
@@ -280,16 +281,7 @@ fn ends_a_move(input: &egui::InputState) -> bool {
 }
 
 fn load_thumbnail(ctx: &egui::Context, image: &SourceImage) -> egui::TextureHandle {
-    let thumbnail = image.thumbnail.as_ref();
-    let color = egui::ColorImage::from_rgba_unmultiplied(
-        [thumbnail.width() as usize, thumbnail.height() as usize],
-        thumbnail.pixels(),
-    );
-    ctx.load_texture(
-        format!("thumbnail-{}", image.id.0),
-        color,
-        egui::TextureOptions::LINEAR,
-    )
+    texture(ctx, format!("thumbnail-{}", image.id.0), &image.thumbnail)
 }
 
 /// Width kept free for the close, minimize and zoom buttons when the toolbar
@@ -626,20 +618,33 @@ impl DucttapeApp {
         }
     }
 
-    pub(crate) fn thumbnail(
-        &mut self,
-        ctx: &egui::Context,
-        image: &SourceImage,
-    ) -> egui::TextureHandle {
-        self.thumbnails
-            .entry(image.id)
-            .or_insert_with(|| load_thumbnail(ctx, image))
-            .clone()
+    pub(crate) fn open_arrange(&mut self, ctx: &egui::Context) {
+        let thumbnails = &mut self.thumbnails;
+        self.arrange = Some(ArrangeState::new(ctx, &self.workbench, |image| {
+            let load = || load_thumbnail(ctx, image);
+            thumbnails.entry(image.id).or_insert_with(load).clone()
+        }));
+    }
+
+    pub(crate) fn close_arrange(&mut self) {
+        self.arrange = None;
+    }
+
+    fn arrange_window(&mut self, ctx: &egui::Context) {
+        let action = self.arrange.as_mut().and_then(|window| window.show(ctx));
+        if action.is_some() {
+            self.close_arrange();
+        }
+        if let Some(ArrangeAction::Stitch(placements)) = action {
+            self.workbench.set_rough_placements(&placements);
+            self.jobs.stitch(&mut self.workbench);
+        }
     }
 
     fn thumbnail_of(&mut self, ctx: &egui::Context, id: ImageId) -> Option<egui::TextureHandle> {
-        let image = self.workbench.roll().get(id)?.clone();
-        Some(self.thumbnail(ctx, &image))
+        let image = self.workbench.roll().get(id)?;
+        let load = || load_thumbnail(ctx, image);
+        Some(self.thumbnails.entry(id).or_insert_with(load).clone())
     }
 
     pub(crate) fn open_settings(&mut self, pane: SettingsPane) {
