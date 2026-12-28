@@ -3,6 +3,7 @@
 use eframe::egui;
 use stitch_application::Turn;
 use stitch_domain::edit::Flip;
+use stitch_domain::RgbaImage;
 
 use crate::icons::{self, Icon};
 use crate::style;
@@ -299,6 +300,15 @@ pub(crate) fn flip_buttons(ui: &mut egui::Ui, enabled: bool) -> Option<Flip> {
             (Icon::FlipVertical, "Flip Vertical", Flip::Vertical),
         ],
     )
+}
+
+/// Hands a picture to the GPU.
+pub(crate) fn texture(ctx: &egui::Context, name: String, image: &RgbaImage) -> egui::TextureHandle {
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.pixels(),
+    );
+    ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
 }
 
 fn clicked_button<T>(ui: &mut egui::Ui, enabled: bool, buttons: [(Icon, &str, T); 2]) -> Option<T> {

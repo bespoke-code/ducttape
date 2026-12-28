@@ -4,27 +4,28 @@
 use eframe::egui;
 use stitch_application::orientation::{quarter_turn, Turn};
 use stitch_domain::{
-    normalized_rotation, rotation_is_identity, ImageId, RgbaImage, RoughPlacement, SourceImage,
+    normalized_rotation, rotation_is_identity, ImageId, RoughPlacement, SourceImage,
 };
+use stitch_ui_core::Workbench;
 
-use crate::app::DucttapeApp;
 use crate::sheet;
+use crate::widgets::texture;
 
 /// Default horizontal overlap when a rough layout starts.
 const ARRANGE_OVERLAP: f32 = 0.15;
 
-pub(crate) struct ArrangeItem {
-    pub(crate) id: ImageId,
-    pub(crate) name: String,
+struct ArrangeItem {
+    id: ImageId,
+    name: String,
     /// Top-left corner of the transformed bounds in reference-image pixels.
-    pub(crate) position: egui::Vec2,
+    position: egui::Vec2,
     /// Source image size after the edit rotation, in pixels.
-    pub(crate) source_size: egui::Vec2,
+    source_size: egui::Vec2,
     /// Clockwise placement rotation in degrees.
-    pub(crate) rotation: f32,
+    rotation: f32,
     /// Placement scale relative to the source pixels.
-    pub(crate) zoom: f32,
-    pub(crate) texture: egui::TextureHandle,
+    zoom: f32,
+    texture: egui::TextureHandle,
 }
 
 impl ArrangeItem {
@@ -46,27 +47,28 @@ impl ArrangeItem {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArrangeLayout {
+enum ArrangeLayout {
     Horizontal,
     Vertical,
 }
 
 pub(crate) struct ArrangeState {
-    pub(crate) items: Vec<ArrangeItem>,
-    pub(crate) scale: f32,
-    pub(crate) view_zoom: f32,
+    items: Vec<ArrangeItem>,
+    scale: f32,
+    view_zoom: f32,
     /// Scroll offset to apply on the next frame, set by a pinch.
-    pub(crate) scroll_to: Option<egui::Vec2>,
-    pub(crate) scene: egui::Rect,
-    pub(crate) drag: Option<usize>,
-    pub(crate) selected: Option<usize>,
-    pub(crate) layout: ArrangeLayout,
+    scroll_to: Option<egui::Vec2>,
+    scene: egui::Rect,
+    drag: Option<usize>,
+    selected: Option<usize>,
+    layout: ArrangeLayout,
 }
 
-#[derive(Default)]
-struct ArrangeAction {
-    pub(crate) reset: Option<ArrangeLayout>,
-    pub(crate) confirm: bool,
+/// How the user leaves the window.
+pub(crate) enum ArrangeAction {
+    Close,
+    /// Stitches with these placements.
+    Stitch(Vec<(ImageId, RoughPlacement)>),
 }
 
 impl ArrangeState {
@@ -112,14 +114,6 @@ impl ArrangeState {
             bounds.height() * 0.25 + 200.0,
         ));
     }
-}
-
-fn texture_from_rgba(ctx: &egui::Context, name: String, image: &RgbaImage) -> egui::TextureHandle {
-    let color = egui::ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.pixels(),
-    );
-    ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
 }
 
 fn arrange_corners(item: &ArrangeItem, origin: egui::Pos2, scale: f32) -> [egui::Pos2; 4] {
@@ -309,32 +303,28 @@ fn draw_arrange(ui: &mut egui::Ui, state: &mut ArrangeState) {
     }
 }
 
-impl DucttapeApp {
-    pub(crate) fn close_arrange(&mut self) {
-        self.arrange = None;
-    }
-
-    pub(crate) fn open_arrange(&mut self, ctx: &egui::Context) {
-        let roll = self.workbench.roll();
-        let images: Vec<SourceImage> = self
-            .workbench
+impl ArrangeState {
+    /// The frames that a stitch works on now. `thumbnail` gives the picture
+    /// of a frame that is not rotated.
+    pub(crate) fn new(
+        ctx: &egui::Context,
+        workbench: &Workbench,
+        mut thumbnail: impl FnMut(&SourceImage) -> egui::TextureHandle,
+    ) -> Self {
+        let roll = workbench.roll();
+        let images: Vec<&SourceImage> = workbench
             .arrange_frames()
             .into_iter()
-            .filter_map(|id| roll.get(id).cloned())
+            .filter_map(|id| roll.get(id))
             .collect();
-        if images.len() < 2 {
-            self.workbench
-                .notify("Group at least two frames before arranging them.");
-            return;
-        }
         let rotations: Vec<f32> = images
             .iter()
-            .map(|image| self.workbench.photo_edits(image.id).rotation)
+            .map(|image| workbench.photo_edits(image.id).rotation)
             .collect();
         let sizes: Vec<egui::Vec2> = images
             .iter()
             .map(|image| {
-                let (width, height) = self.workbench.arranged_size(image.id).unwrap_or_default();
+                let (width, height) = workbench.arranged_size(image.id).unwrap_or_default();
                 egui::vec2(width, height)
             })
             .collect();
@@ -343,8 +333,7 @@ impl DucttapeApp {
         let mut items = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
             let source_size = sizes[index];
-            let placement = self
-                .workbench
+            let placement = workbench
                 .rough_placement(image.id)
                 .unwrap_or(RoughPlacement {
                     x: cursor,
@@ -360,13 +349,13 @@ impl DucttapeApp {
             cursor = position.x
                 + placement.bounds((source_size.x, source_size.y)).0 * (1.0 - ARRANGE_OVERLAP);
             let texture = if rotation_is_identity(rotations[index]) {
-                self.thumbnail(ctx, image)
+                thumbnail(image)
             } else {
-                let thumbnail = image.thumbnail.rotated(rotations[index]);
-                texture_from_rgba(
+                let rotated = image.thumbnail.rotated(rotations[index]);
+                texture(
                     ctx,
                     format!("arrange-{}-{}", image.id.0, rotations[index].to_bits()),
-                    &thumbnail,
+                    &rotated,
                 )
             };
             items.push(ArrangeItem {
@@ -396,73 +385,66 @@ impl DucttapeApp {
             layout: ArrangeLayout::Horizontal,
         };
         state.rebuild_scene();
-        self.arrange = Some(state);
+        state
     }
 
-    fn apply_arrangement(&mut self, state: &ArrangeState) {
-        let placements: Vec<(ImageId, RoughPlacement)> = state
-            .items
-            .iter()
-            .map(|item| (item.id, item.placement()))
-            .collect();
-        self.workbench.set_rough_placements(&placements);
-        self.jobs.stitch(&mut self.workbench);
-    }
-
-    pub(crate) fn arrange_window(&mut self, ctx: &egui::Context) {
-        let Some(mut state) = self.arrange.take() else {
-            return;
-        };
-        let mut open = true;
-        let mut action = ArrangeAction::default();
+    /// Shows the window and returns how the user leaves it, once they do.
+    pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<ArrangeAction> {
+        let mut action = None;
         sheet::window(ctx, "Rough Arrange")
             .default_size(egui::vec2(860.0, 620.0))
             .resizable(true)
             .show(ctx, |ui| {
-                open = !sheet::window_title(ui, "Rough Arrange");
+                if sheet::window_title(ui, "Rough Arrange") {
+                    action = Some(ArrangeAction::Close);
+                }
                 ui.weak("Drag the frames until they overlap. The first frame stays in place.");
+                let mut layout = None;
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Row").clicked() {
-                        action.reset = Some(ArrangeLayout::Horizontal);
+                        layout = Some(ArrangeLayout::Horizontal);
                     }
                     if ui.button("Column").clicked() {
-                        action.reset = Some(ArrangeLayout::Vertical);
+                        layout = Some(ArrangeLayout::Vertical);
                     }
                     if ui.button("Apply and Stitch").clicked() {
-                        action.confirm = true;
+                        action = Some(ArrangeAction::Stitch(self.placements()));
                     }
                 });
-                if let Some(layout) = action.reset {
-                    state.layout = layout;
-                    state.reset_layout();
+                if let Some(layout) = layout {
+                    self.layout = layout;
+                    self.reset_layout();
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label("View Zoom");
                     if ui.button("−").clicked() {
-                        state.view_zoom = (state.view_zoom / 1.25).clamp(0.1, 4.0);
+                        self.view_zoom = (self.view_zoom / 1.25).clamp(0.1, 4.0);
                     }
                     ui.add(
-                        egui::Slider::new(&mut state.view_zoom, 0.1..=4.0)
+                        egui::Slider::new(&mut self.view_zoom, 0.1..=4.0)
                             .logarithmic(true)
                             .show_value(false),
                     );
                     if ui.button("+").clicked() {
-                        state.view_zoom = (state.view_zoom * 1.25).clamp(0.1, 4.0);
+                        self.view_zoom = (self.view_zoom * 1.25).clamp(0.1, 4.0);
                     }
                     if ui.button("Fit").clicked() {
-                        state.view_zoom = 1.0;
+                        self.view_zoom = 1.0;
                     }
                 });
-                if arrange_frame_controls(ui, &mut state) {
-                    state.rebuild_scene();
+                if arrange_frame_controls(ui, self) {
+                    self.rebuild_scene();
                 }
                 ui.separator();
-                draw_arrange(ui, &mut state);
+                draw_arrange(ui, self);
             });
-        if action.confirm {
-            self.apply_arrangement(&state);
-        } else if open {
-            self.arrange = Some(state);
-        }
+        action
+    }
+
+    fn placements(&self) -> Vec<(ImageId, RoughPlacement)> {
+        self.items
+            .iter()
+            .map(|item| (item.id, item.placement()))
+            .collect()
     }
 }
