@@ -328,7 +328,8 @@ pub(crate) fn shown_crop(workbench: &Workbench) -> Option<[u32; 4]> {
 
 /// The unedited preview of the photo on the canvas.
 pub(crate) fn shown_unedited(workbench: &Workbench) -> Option<PreviewInfo> {
-    workbench.unedited_preview(workbench.shown_photo()?)
+    let shown = workbench.showing(workbench.shown_photo()?);
+    workbench.previews.unedited(&shown)
 }
 
 pub(crate) fn frame(id: u64) -> FrameRow {

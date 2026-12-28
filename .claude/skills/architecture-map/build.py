@@ -70,8 +70,13 @@ if len(by_name) != len(drawn):
     sys.exit('Two files of one crate have the same name. Extend build.py first.')
 
 
+# The files that their crate declares only for tests.
+test_modules = {modules[c][name] for c, f in root.items() if f
+                for name in re.findall(r'#\[cfg\(test\)\]\s*mod (\w+);', src[f])}
+
+
 def is_test_file(f):
-    return layer[crate(f)] == 'tests' or '/src/' not in f or stem(f) == 'fixtures'
+    return layer[crate(f)] == 'tests' or '/src/' not in f or f in test_modules
 
 
 def test_regions(s):
